@@ -1313,6 +1313,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-http"
+version = "0.1.0"
+dependencies = [
+ "reqwest",
+ "rustls",
+ "webpki-roots",
+]
+
+[[package]]
 name = "obsidian-images"
 version = "0.1.0"
 dependencies = [
@@ -1323,6 +1332,7 @@ dependencies = [
  "image",
  "obsidian-cache",
  "obsidian-fs",
+ "obsidian-http",
  "obsidian-markdown",
  "obsidian-vaults",
  "percent-encoding",
@@ -1336,7 +1346,6 @@ dependencies = [
  "tower",
  "tracing",
  "url",
- "webpki-roots",
 ]
 
 [[package]]
@@ -1398,6 +1407,7 @@ dependencies = [
  "obsidian-markdown",
  "obsidian-sync",
  "obsidian-vaults",
+ "obsidian-videos",
  "percent-encoding",
  "schemars",
  "serde",
@@ -1434,6 +1444,20 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+]
+
+[[package]]
+name = "obsidian-videos"
+version = "0.1.0"
+dependencies = [
+ "obsidian-cache",
+ "obsidian-http",
+ "obsidian-markdown",
+ "reqwest",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
 ]
 
 [[package]]

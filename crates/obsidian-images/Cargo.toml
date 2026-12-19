@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 obsidian-fs.workspace = true
+obsidian-http.workspace = true
 async-openai.workspace = true
 base64.workspace = true
 cap-std.workspace = true
@@ -24,7 +25,6 @@ tokio = { workspace = true, features = ["time"] }
 tower.workspace = true
 tracing.workspace = true
 url.workspace = true
-webpki-roots.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

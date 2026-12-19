@@ -1,6 +1,6 @@
 //! Shared certificate roots and redirect policy. Credentials and network
 //! settings belong to the individual client, never to this builder.
-pub(crate) fn client() -> Result<reqwest::ClientBuilder, &'static str> {
+pub fn client() -> Result<reqwest::ClientBuilder, &'static str> {
     // The slim reader image does not require a system CA bundle.
     let tls = rustls::ClientConfig::builder_with_provider(
         rustls::crypto::aws_lc_rs::default_provider().into(),

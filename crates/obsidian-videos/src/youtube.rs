@@ -1,0 +1,217 @@
+//! YouTube Data API v3. Only an ID reaches the fixed videos.list endpoint.
+use super::{Activity, Metadata};
+use reqwest::header::HeaderValue;
+use serde::Deserialize;
+use std::{
+    io::Read,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
+
+const ENDPOINT: &str = "https://youtube.googleapis.com/youtube/v3/videos";
+const FIELDS: &str = "items(id,snippet(title,description,channelTitle,channelId,publishedAt,tags),contentDetails(duration))";
+const MAX_RESPONSE: usize = 64 * 1024;
+
+pub(super) struct Client {
+    key: PathBuf,
+    runtime: tokio::runtime::Handle,
+    http: reqwest::Client,
+    paused: Option<Instant>,
+}
+
+impl Client {
+    pub(super) fn new(key: PathBuf) -> Result<Self, &'static str> {
+        Ok(Self {
+            key,
+            runtime: tokio::runtime::Handle::try_current()
+                .map_err(|_| "Video metadata requires Tokio")?,
+            http: obsidian_http::client()?
+                .no_proxy()
+                .https_only(true)
+                .timeout(Duration::from_secs(12))
+                .build()
+                .map_err(|_| "Cannot initialize YouTube client")?,
+            paused: None,
+        })
+    }
+
+    pub(super) fn fetch(
+        &mut self,
+        id: &str,
+        activity: &mut Activity,
+    ) -> Result<Option<Metadata>, &'static str> {
+        if self.paused.is_some_and(|until| until > Instant::now()) {
+            return Err("provider_paused");
+        }
+        let mut key = String::new();
+        std::fs::File::open(&self.key)
+            .and_then(|f| f.take(1025).read_to_string(&mut key))
+            .map_err(|_| "key_unavailable")?;
+        if key.len() > 1024 || key.trim().is_empty() {
+            return Err("key_unavailable");
+        }
+        let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;
+        secret.set_sensitive(true);
+        activity.requested = true;
+        let result = self
+            .runtime
+            .block_on(request(&self.http, ENDPOINT, id, secret));
+        if let Err(error) = result {
+            let seconds = if error == "authorization_or_quota" {
+                900
+            } else {
+                30
+            };
+            self.paused = Some(Instant::now() + Duration::from_secs(seconds));
+        }
+        result
+    }
+}
+
+async fn request(
+    http: &reqwest::Client,
+    endpoint: &str,
+    id: &str,
+    key: HeaderValue,
+) -> Result<Option<Metadata>, &'static str> {
+    let mut response = http
+        .get(endpoint)
+        .header("x-goog-api-key", key)
+        .query(&[
+            ("id", id),
+            ("part", "snippet,contentDetails"),
+            ("fields", FIELDS),
+        ])
+        .send()
+        .await
+        .map_err(|_| "transport_error")?;
+    match response.status().as_u16() {
+        200 => (),
+        400 | 401 | 403 | 429 => return Err("authorization_or_quota"),
+        _ => return Err("provider_error"),
+    }
+    let mut data = Vec::new();
+    while let Some(bytes) = response.chunk().await.map_err(|_| "transport_error")? {
+        if data.len() + bytes.len() > MAX_RESPONSE {
+            return Err("invalid_response");
+        }
+        data.extend_from_slice(&bytes);
+    }
+    decode(id, &data)
+}
+
+#[derive(Deserialize)]
+struct Response {
+    items: Vec<Item>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Item {
+    id: String,
+    snippet: Snippet,
+    content_details: Details,
+}
+#[derive(Deserialize)]
+struct Details {
+    duration: Option<String>,
+}
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Snippet {
+    title: String,
+    description: String,
+    channel_title: String,
+    channel_id: String,
+    published_at: String,
+    #[serde(default)]
+    tags: Vec<String>,
+}
+
+fn decode(id: &str, data: &[u8]) -> Result<Option<Metadata>, &'static str> {
+    let mut response: Response = serde_json::from_slice(data).map_err(|_| "invalid_response")?;
+    let Some(item) = response.items.pop() else {
+        return Ok(None);
+    };
+    if !response.items.is_empty() || item.id != id {
+        return Err("invalid_response");
+    }
+    let s = item.snippet;
+    Ok(Some(Metadata {
+        title: s.title,
+        description: s.description,
+        channel: s.channel_title,
+        channel_id: s.channel_id,
+        published_at: s.published_at,
+        tags: s.tags,
+        duration: item.content_details.duration,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        io::{BufRead, BufReader, Write},
+        net::TcpListener,
+    };
+
+    const VIDEO: &str = r#"{"items":[{"id":"aBc_1234-XY","snippet":{"title":"Ocean","description":"A reef","publishedAt":"2024-01-02T03:04:05Z","channelId":"channel","channelTitle":"Diving","tags":["fish"]},"contentDetails":{"duration":"PT1M2S"}}]}"#;
+
+    #[tokio::test]
+    async fn sends_only_id_and_field_selection_and_handles_provider_errors() {
+        let http = obsidian_http::client().unwrap().no_proxy().build().unwrap();
+        for (status, body, expected) in [
+            (200, VIDEO, None),
+            (200, "bad", Some("invalid_response")),
+            (
+                403,
+                "private provider error",
+                Some("authorization_or_quota"),
+            ),
+            (302, "", Some("provider_error")),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let endpoint = format!(
+                "http://{}/youtube/v3/videos",
+                listener.local_addr().unwrap()
+            );
+            let thread = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
+                let line = lines.next().unwrap();
+                assert!(line.starts_with(
+                    "GET /youtube/v3/videos?id=aBc_1234-XY&part=snippet%2CcontentDetails&fields="
+                ));
+                assert!(!line.contains("dummy"));
+                assert!(
+                    lines
+                        .take_while(|line| !line.is_empty())
+                        .any(|s| s == "x-goog-api-key: dummy")
+                );
+                write!(stream,"HTTP/1.1 {status} Mock\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+            });
+            let result = request(
+                &http,
+                &endpoint,
+                "aBc_1234-XY",
+                HeaderValue::from_static("dummy"),
+            )
+            .await;
+            thread.join().unwrap();
+            if let Some(error) = expected {
+                assert_eq!(result.unwrap_err(), error);
+            } else {
+                let data = result.unwrap().unwrap();
+                assert_eq!(data.searchable_text(), "Ocean\nDiving\nA reef\nfish");
+                assert_eq!(data.duration.as_deref(), Some("PT1M2S"));
+            }
+        }
+    }
+
+    #[test]
+    fn distinguishes_absent_videos_from_mismatched_and_malformed_payloads() {
+        assert!(decode("other", br#"{"items":[]}"#).unwrap().is_none());
+        assert!(decode("other", VIDEO.as_bytes()).is_err());
+        assert!(decode("other", b"{}").is_err());
+    }
+}

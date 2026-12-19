@@ -5,7 +5,6 @@ mod openai;
 mod preview;
 mod remote;
 mod source;
-mod transport;
 pub use openai::{Analyzer, Settings};
 pub use preview::Preview;
 pub use remote::{RemoteImages, RemoteOrigin};

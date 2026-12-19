@@ -19,7 +19,7 @@ pub(super) struct ChatClient {
 
 impl ChatClient {
     pub(super) fn new() -> Result<Self, &'static str> {
-        let http = crate::transport::client()?
+        let http = obsidian_http::client()?
             .timeout(Duration::from_secs(45))
             .build()
             .map_err(|_| "Cannot initialize OpenAI transport")?;

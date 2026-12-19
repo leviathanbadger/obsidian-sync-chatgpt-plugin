@@ -108,7 +108,7 @@ async fn download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
     let host = url.host_str().ok_or(Failure::Denied)?;
     // A fresh client avoids stale pooled sockets and implicit second lookups.
     // Preserve the DNS name for Host, SNI and certificate verification.
-    let client = crate::transport::client()
+    let client = obsidian_http::client()
         .map_err(|_| Failure::Network)?
         .no_proxy()
         .no_gzip()
