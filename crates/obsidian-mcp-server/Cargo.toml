@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-images.workspace = true
 jiff.workspace = true
 mcp-probe.workspace = true
 obsidian-markdown.workspace = true

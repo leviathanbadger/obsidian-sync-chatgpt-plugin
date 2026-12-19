@@ -115,8 +115,8 @@ fn audit_catches_same_stamp_edit_without_advancing_idle_generations() {
 fn incomplete_walk_is_not_an_empty_vault_and_recovers_independently() {
     let (tmp, vaults, mut watcher, search) = fixture();
     let failed_walk = || Snapshot {
-        files: Vec::new(),
         failures: 1,
+        ..Default::default()
     };
     watcher.scan("A", &vaults["A"], failed_walk(), true);
     let failed = search.status("A").unwrap();

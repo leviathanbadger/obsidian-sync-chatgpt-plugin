@@ -3,6 +3,13 @@ use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 use crate::{Block, Heading, Image, Lines, Structure};
 
 fn wiki_image(target: &str) -> bool {
+    if let Some((scheme, _)) = target.split_once(':')
+        && ["http", "https", "data"]
+            .iter()
+            .any(|s| scheme.eq_ignore_ascii_case(s))
+    {
+        return true;
+    }
     let path = target.split(['?', '#']).next().unwrap_or_default();
     path.rsplit_once('.').is_some_and(|(_, ext)| {
         matches!(

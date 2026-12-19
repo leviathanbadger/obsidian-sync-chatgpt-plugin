@@ -53,7 +53,9 @@ struct Block {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Image {
-    /// Literal destination in the note. Neither resolved nor fetched.
+    /// Zero-based image index in the note for read_image, independent of pagination.
+    image_index: usize,
+    /// Literal destination. Inline image payloads are omitted.
     target: String,
     syntax: String,
     start_line: usize,
@@ -104,9 +106,19 @@ impl GetOutline {
                     end_line: b.lines.end,
                 });
             } else {
-                let image = &doc.images[i - doc.headings.len() - doc.blocks.len()];
+                let image_index = i - doc.headings.len() - doc.blocks.len();
+                let image = &doc.images[image_index];
                 page.images.push(Image {
-                    target: image.target.clone(),
+                    image_index,
+                    target: if image
+                        .target
+                        .get(..5)
+                        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                    {
+                        "data:[omitted]".into()
+                    } else {
+                        image.target.clone()
+                    },
                     syntax: if image.wiki { "wiki" } else { "markdown" }.into(),
                     start_line: image.lines.start,
                     end_line: image.lines.end,

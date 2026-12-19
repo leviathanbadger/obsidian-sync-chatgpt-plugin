@@ -21,7 +21,7 @@ export function atomic(path, data) {
 }
 
 // Only the worker writes the export. Walk the private replica after ob exits.
-// Ignore all dot directories (including .obsidian), symlinks and non-note files.
+// Ignore all dot directories (including .obsidian), symlinks and unrelated files.
 // Match the watcher independently of filesystem ordering or modification times.
 // Hash each relative UTF-8 path, NUL and exact bytes, then hash sorted digests.
 export async function exportNotes(source, target, signal, beforeChange = () => {}, progress = () => {}) {
@@ -55,12 +55,24 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
       }
       await reconcile(from, to, prefix + name + "/", checkpoint, beforeChange, entries);
     } else {
-      if (!entry.isFile() || !/\.md$/i.test(name)) continue;
+      const image = /\.(png|jpe?g|webp|gif)$/i.test(name);
+      if (!entry.isFile() || !(image || /\.md$/i.test(name))) continue;
       const stat = lstatSync(from);
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > 256 * 1024) continue;
+      const limit = image ? 8 * 1024 * 1024 : 256 * 1024;
+      if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) continue;
       const data = readFileSync(from);
-      if (data.includes(0) || !isUtf8(data)) continue;
-      entries.push(createHash("sha256").update(prefix + name + "\0").update(data).digest());
+      // Only text participates in the reader's required initial search digest.
+      if (image) {
+        const magic = data.subarray(0, 12).toString("hex");
+        const valid = {
+          png: /^89504e470d0a1a0a/, jpg: /^ffd8ff/, jpeg: /^ffd8ff/,
+          webp: /^52494646.{8}57454250/, gif: /^474946383[79]61/,
+        };
+        if (!valid[name.split(".").pop().toLowerCase()].test(magic)) continue;
+      } else {
+        if (data.includes(0) || !isUtf8(data)) continue;
+        entries.push(createHash("sha256").update(prefix + name + "\0").update(data).digest());
+      }
       if (!old?.isFile() || !data.equals(readFileSync(to))) {
         beforeChange();
         if (old?.isDirectory()) rmSync(to, { recursive: true });

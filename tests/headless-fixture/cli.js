@@ -22,6 +22,8 @@ switch (args[0]) {
     break;
   case "sync-config":
     assert.equal(arg("--mode"), "pull-only");
+    assert.equal(arg("--file-types"), "image");
+    assert.equal(arg("--configs"), "");
     fs.writeFileSync("/private/mode", "pull-only");
     break;
   case "sync-status":

@@ -7,7 +7,7 @@ const replica = "/private/replica";
 const vault = process.env.VAULT;
 if (!vault || /^[.]|[/:\\]/.test(vault)) throw new Error("Invalid alias");
 const status = "/status/" + vault + ".json";
-const configured = "/private/configured";
+const configured = "/private/configured-images-v1";
 let lastSuccess = null;
 let revision = null;
 function progress() {
@@ -112,7 +112,8 @@ async function pull() {
       await run("node", "/opt/bootstrap.mjs", "sync-setup");
       writeFileSync("/private/linked", "");
     }
-    await run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "");
+    // Upgrade existing linked replicas locally without relinking or uploading.
+    await run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "image");
     await verify(run, id);
     writeFileSync(configured, "");
   }

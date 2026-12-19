@@ -9,13 +9,14 @@ use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
     handler::server::wrapper::Parameters,
-    model::{ServerCapabilities, ServerConfig},
+    model::{ContentBlock, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
 
 use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
+    image::ReadImage,
     outline::{GetOutline, Outline},
     search::{SearchNotes, SearchResults},
     section::{ReadSection, Section},
@@ -195,6 +196,22 @@ impl Server {
     ) -> Result<Json<DirectoryPage>, String> {
         self.in_vault(request.vault.clone(), move |vault| request.run(vault))
             .await
+    }
+
+    #[tool(
+        description = "Return a local PNG, JPEG, WebP or GIF up to 8 MiB as MCP image content. Supply a vault and image path, or a note path with image_index and optional note revision for a local or inline embed. Never fetches remote URLs.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_image(
+        &self,
+        Parameters(request): Parameters<ReadImage>,
+    ) -> Result<ContentBlock, String> {
+        let search = self.search.clone();
+        self.in_vault(request.vault.clone(), move |vault| {
+            request.run(vault, &search)
+        })
+        .await
+        .map(|Json(image)| image)
     }
 
     #[tool(

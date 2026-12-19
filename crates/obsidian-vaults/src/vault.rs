@@ -6,6 +6,17 @@ use cap_std::fs::{Dir, OpenOptions};
 use crate::{NoteInfo, VaultError, content_revision, daily::DailyNotes};
 
 const MAX_BYTES: u64 = 256 * 1024;
+pub const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+
+pub fn image_type(path: &str) -> Option<&'static str> {
+    match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "webp" => Some("image/webp"),
+        "gif" => Some("image/gif"),
+        _ => None,
+    }
+}
 
 #[derive(Debug)]
 pub struct Vault {
@@ -29,6 +40,7 @@ pub struct FileStamp {
 #[derive(Default)]
 pub struct Snapshot {
     pub files: Vec<(String, FileStamp)>,
+    pub images: std::collections::BTreeMap<String, FileStamp>,
     pub failures: usize,
 }
 
@@ -119,26 +131,37 @@ impl Vault {
                     snapshot.failures += 1;
                     return;
                 };
-                if !meta.is_file() || meta.len() > MAX_BYTES {
+                let image = image_type(&entry.path).is_some();
+                if !meta.is_file() || meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
                     return;
                 }
                 let Ok(modified) = meta.modified() else {
                     snapshot.failures += 1;
                     return;
                 };
-                snapshot.files.push((
-                    entry.path,
-                    FileStamp {
-                        modified: modified.into_std(),
-                        size: meta.len(),
-                    },
-                ));
+                let stamp = FileStamp {
+                    modified: modified.into_std(),
+                    size: meta.len(),
+                };
+                if image {
+                    snapshot.images.insert(entry.path, stamp);
+                } else {
+                    snapshot.files.push((entry.path, stamp));
+                }
             });
             if walk.is_err() {
                 snapshot.failures += 1;
             }
         }
         snapshot
+    }
+
+    pub fn read_image_bytes(&self, path: &str) -> Result<Vec<u8>, VaultError> {
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        if path.starts_with('/') || !visible(name) || image_type(name).is_none() {
+            return Err(VaultError::InvalidPath);
+        }
+        read_bytes(&self.directory(parent)?, name, MAX_IMAGE_BYTES).map(|(bytes, _)| bytes)
     }
 
     fn read_with_metadata(
@@ -177,6 +200,19 @@ pub(super) fn read_text(
     dir: &Dir,
     name: &str,
 ) -> Result<(String, cap_std::fs::Metadata), VaultError> {
+    let (bytes, metadata) = read_bytes(dir, name, MAX_BYTES)?;
+    if bytes.contains(&0) {
+        return Err(VaultError::NotText);
+    }
+    let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText)?;
+    Ok((text, metadata))
+}
+
+fn read_bytes(
+    dir: &Dir,
+    name: &str,
+    limit: u64,
+) -> Result<(Vec<u8>, cap_std::fs::Metadata), VaultError> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -189,19 +225,15 @@ pub(super) fn read_text(
     if !metadata.is_file() {
         return Err(VaultError::NotText);
     }
-    if metadata.len() > MAX_BYTES {
+    if metadata.len() > limit {
         return Err(VaultError::TooLarge);
     }
     let mut bytes = Vec::new();
-    file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_BYTES {
+    file.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
         return Err(VaultError::TooLarge);
     }
-    if bytes.contains(&0) {
-        return Err(VaultError::NotText);
-    }
-    let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText)?;
-    Ok((text, metadata))
+    Ok((bytes, metadata))
 }
 
 #[cfg(test)]

@@ -8,6 +8,27 @@ import { join } from "node:path";
 import test from "node:test";
 import { atomic, exportNotes } from "../tools/headless/export.mjs";
 
+test("export bounded raster images without changing the note digest", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-image-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "private");
+  const dest = join(root, "output");
+  mkdirSync(source);
+  mkdirSync(dest);
+  const initial = await exportNotes(source, dest);
+  const png = Buffer.from("89504e470d0a1a0a00", "hex");
+  writeFileSync(join(source, "Test.PNG"), png);
+  writeFileSync(join(source, ".hidden.png"), png);
+  writeFileSync(join(source, "fake.png"), "text");
+  writeFileSync(join(source, "over.png"), Buffer.concat([png, Buffer.alloc(8*1024*1024)]));
+  assert.equal(await exportNotes(source, dest), initial);
+  assert.deepEqual(readdirSync(dest), ["Test.PNG"]);
+  assert.deepEqual(readFileSync(join(dest, "Test.PNG")), png);
+  unlinkSync(join(source, "Test.PNG"));
+  await exportNotes(source, dest);
+  assert.deepEqual(readdirSync(dest), []);
+});
+
 test("a failed atomic replacement leaves no abandoned copy", t => {
   const root = mkdtempSync(join(tmpdir(), "headless-atomic-"));
   t.after(() => rmSync(root, { recursive: true }));

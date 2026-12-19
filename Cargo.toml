@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 obsidian-cache = { path = "crates/obsidian-cache" }
+obsidian-images = { path = "crates/obsidian-images" }
 mcp-probe = { path = "crates/mcp-probe" }
 obsidian-mcp-server = { path = "crates/obsidian-mcp-server" }
 obsidian-markdown = { path = "crates/obsidian-markdown" }
@@ -18,6 +19,11 @@ obsidian-vaults = { path = "crates/obsidian-vaults" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }
 cap-fs-ext = "4"
+base64 = "0.23"
+percent-encoding = "2"
+url = "2"
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
 cap-std = "4"
 jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"

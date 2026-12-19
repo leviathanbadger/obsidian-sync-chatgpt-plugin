@@ -1,5 +1,6 @@
 pub(crate) mod directory;
 pub(crate) mod files;
+pub(crate) mod image;
 pub(crate) mod note;
 pub(crate) mod outline;
 pub(crate) mod search;
