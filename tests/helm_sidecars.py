@@ -59,6 +59,7 @@ def verify_health(test, call, port, pod):
             ("list_directory", {}), ("read_file", {"path": path}),
             ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
+            ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
         ]:
             result = call(tool, vault="First", **args)
             assert result["isError"] and "temporarily unavailable" in str(result["content"])
@@ -185,6 +186,10 @@ def main():
             nested = name == "Second"
             assert read("get_index_status")["eligible_files"] == (3 if nested else 2)
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name
+            outline = read("get_outline", path="Notes/Example.md")
+            assert outline["line_count"] == 1 and not outline["headings"]
+            section = read("read_section", path="Notes/Example.md", start_line=1, revision=outline["revision"])
+            assert section["content"] == "Synthetic " + name
             root = {e["path"] for e in read("list_directory")["entries"]}
             assert root == ({"Notes", "2024-02-29.md"} | ({"Daily Notes"} if nested else set()))
             path = ("Daily Notes/2024/02/" if nested else "") + "2024-02-29.md"

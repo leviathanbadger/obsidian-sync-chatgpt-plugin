@@ -1,0 +1,118 @@
+use obsidian_search::{FileId, WatchedIndex};
+use obsidian_vaults::Vault;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
+
+use super::note::Note;
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GetOutline {
+    pub vault: String,
+    /// Vault-relative file path.
+    path: String,
+    /// Reject the read if the file has changed since this revision.
+    revision: Option<String>,
+    /// Use next_offset from the previous page. Defaults to zero.
+    offset: Option<usize>,
+    /// Combined entries per page, default 100.
+    #[schemars(range(min = 1, max = 200))]
+    limit: Option<usize>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub(crate) struct Outline {
+    vault: String,
+    path: String,
+    revision: String,
+    line_count: usize,
+    /// Entries are paged in groups, headings first, then blocks, then images.
+    headings: Vec<Heading>,
+    blocks: Vec<Block>,
+    images: Vec<Image>,
+    next_offset: Option<usize>,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct Heading {
+    level: u8,
+    title: String,
+    /// Starting line of the parent heading, or null for a root.
+    parent_line: Option<usize>,
+    start_line: usize,
+    /// Last line of the section, including its descendants.
+    end_line: usize,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct Block {
+    block_id: String,
+    start_line: usize,
+    end_line: usize,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+struct Image {
+    /// Literal destination in the note. Neither resolved nor fetched.
+    target: String,
+    syntax: String,
+    start_line: usize,
+    end_line: usize,
+}
+
+impl GetOutline {
+    pub fn run(self, vault: &Vault, search: &WatchedIndex) -> Result<Outline, String> {
+        let limit = self.limit.unwrap_or(100);
+        if !(1..=200).contains(&limit) {
+            return Err("Use an outline limit between 1 and 200.".into());
+        }
+        let file = FileId {
+            vault: self.vault.clone(),
+            path: self.path.clone(),
+        };
+        let note = Note::read(vault, search, file, self.revision)?;
+        let doc = note.structure;
+        let offset = self.offset.unwrap_or(0);
+        let total = doc.headings.len() + doc.blocks.len() + doc.images.len();
+        if offset > total {
+            return Err("Offset exceeds the outline length.".into());
+        }
+        let end = (offset + limit).min(total);
+        let mut page = Outline {
+            vault: self.vault,
+            path: self.path,
+            revision: note.revision,
+            line_count: doc.line_count(),
+            headings: Vec::new(),
+            blocks: Vec::new(),
+            images: Vec::new(),
+            next_offset: (end < total).then_some(end),
+        };
+        for i in offset..end {
+            if let Some(h) = doc.headings.get(i) {
+                page.headings.push(Heading {
+                    level: h.level,
+                    title: h.title.clone(),
+                    parent_line: h.parent.map(|p| doc.headings[p].lines.start),
+                    start_line: h.lines.start,
+                    end_line: h.lines.end,
+                });
+            } else if let Some(b) = doc.blocks.get(i - doc.headings.len()) {
+                page.blocks.push(Block {
+                    block_id: b.id.clone(),
+                    start_line: b.lines.start,
+                    end_line: b.lines.end,
+                });
+            } else {
+                let image = &doc.images[i - doc.headings.len() - doc.blocks.len()];
+                page.images.push(Image {
+                    target: image.target.clone(),
+                    syntax: if image.wiki { "wiki" } else { "markdown" }.into(),
+                    start_line: image.lines.start,
+                    end_line: image.lines.end,
+                });
+            }
+        }
+        Ok(page)
+    }
+}

@@ -37,7 +37,9 @@ of `python` so the hidden prompt can read from the console.
 | `get_sync_status` | `{"vault":"Example"}` | Last reported Obsidian Sync state and independent local index progress. Never triggers a sync. |
 | `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
-| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
+| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
+| `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
+| `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
 | `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
@@ -52,6 +54,37 @@ Reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 files return errors without truncation. The tools exclude dot-prefixed entries,
 symlinks, absolute paths and parent traversal. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Precise reads
+
+Use `get_outline` to navigate a note. A heading's `parent_line` points to
+its parent, and `end_line` includes all subsections. Pages contain up to
+100 entries by default (1–200), counting headings first, then blocks, then
+images. Pass `next_offset` as `offset` with the same `revision` to continue.
+
+For `read_section`, supply `vault`, `path` and one selector.
+
+| Selector | Example | Selection |
+| --- | --- | --- |
+| Heading | `"heading_path":["Launch","Review"]` | Exact case-sensitive titles from root to leaf. A single title matches at any depth. Includes the heading itself. |
+| Block | `"block_id":"decision-1"` | Paragraph or list item with a trailing `^decision-1`, or a block followed by that marker on its own. |
+| Lines | `"start_line":25,"end_line":30` | One-based inclusive range. Omit `end_line` for a single line. |
+
+For context around a search result, pass its `vault`, `path`, `revision` and
+non-null `line` as `start_line`. Add `context_lines` (0–50) on each side.
+Both tools reopen the current file and reject a supplied revision if the
+bytes changed. Omitting `revision` reads the latest local copy.
+
+The `found` result preserves original line endings and reports the actual
+returned range. An `ambiguous` result gives the match count and up to 32
+alternative ranges. Retry with a chosen range and the returned revision.
+The 256 KiB limit applies to the entire source file.
+
+The outline records Markdown images, including reference links, and
+Obsidian image embeds such as `![[diagram.png|300]]`. Targets are untrusted
+text. The reader never fetches them or sends images to an external API.
+The parser skips frontmatter, fenced code and comments when extracting
+structure. A section read still returns the exact selected source.
 
 ### Checking local freshness
 
@@ -164,6 +197,7 @@ HTTP dependency.
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
+| [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs and image locations with no file or network access. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
 | [crates/obsidian-sync](crates/obsidian-sync/src) | Validate bounded, versioned status snapshots from an optional read-only mount. |
 | [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |

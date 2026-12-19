@@ -119,6 +119,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
+            "get_outline", "read_section",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -265,7 +266,74 @@ class LocalMcp(unittest.TestCase):
         ]:
             self.assertTrue(call(name, vault="Example", **params)["isError"])
         self.check_search(call, vault, path)
+        self.check_sections(call, vault)
         self.assertEqual(docker("logs", container), "")
+
+    def check_sections(self, call, vault):
+        name = "Plan.md"
+        note = vault / name
+        lines = [
+            "# Café", "## Review", "First paragraph", "decisionkeyword ^decision-1",
+            "![[diagram.png|200]] ![chart](chart.jpg)", "### Detail", "child",
+            "## Review", "~~~", "# Ignored", "~~~", "# Final", "last",
+        ]
+        text = "\r\n".join(lines)
+        note.write_bytes(text.encode())
+
+        def read(tool="read_section", **args):
+            return call(tool, vault="Example", path=name, **args)["structuredContent"]
+
+        outline = read("get_outline", limit=2)
+        revision = outline["revision"]
+        self.assertEqual(revision, "sha256:" + hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(outline["headings"][1], {
+            "title": "Review", "level": 2, "parent_line": 1, "start_line": 2, "end_line": 7,
+        })
+        more = read("get_outline", offset=outline["next_offset"], revision=revision)
+        self.assertEqual([h["title"] for h in more["headings"]], ["Detail", "Review", "Final"])
+        self.assertEqual(more["blocks"], [{"block_id": "decision-1", "start_line": 3, "end_line": 4}])
+        self.assertEqual([i["target"] for i in more["images"]], ["diagram.png", "chart.jpg"])
+        self.assertIsNone(more["next_offset"])
+        duplicate = read(heading_path=["Café", "Review"])
+        self.assertEqual(duplicate["status"], "ambiguous")
+        self.assertNotIn("content", duplicate)
+        self.assertEqual(duplicate["alternatives"], [
+            {"start_line": 2, "end_line": 7}, {"start_line": 8, "end_line": 11},
+        ])
+        first = read(**duplicate["alternatives"][0], revision=revision)
+        self.assertEqual(first["content"], "\r\n".join(lines[1:7]) + "\r\n")
+        self.assertEqual(first["heading_path"], ["Café", "Review"])
+        self.assertEqual(read(heading_path=["Café", "Review", "Detail"])["content"], "### Detail\r\nchild\r\n")
+        self.assertEqual(read(block_id="^decision-1")["content"], "First paragraph\r\ndecisionkeyword ^decision-1\r\n")
+        self.assertEqual(read(start_line=13, context_lines=1)["content"], "# Final\r\nlast")
+        for args in [{}, {"start_line": 1, "block_id": "decision-1"}, {"heading_path": ["Ignored"]},
+                     {"end_line": 2}, {"start_line": 0}, {"start_line": 2, "end_line": 1},
+                     {"start_line": 14}, {"start_line": 1, "context_lines": 51}, {"unknown": 1}]:
+            self.assertTrue(call("read_section", vault="Example", path=name, **args)["isError"])
+        for tool, args in [("get_outline", {}), ("read_section", {"start_line": 1})]:
+            for invalid in [".obsidian/Hidden.md", "../Other/Secret.md", "missing.md"]:
+                self.assertTrue(call(tool, vault="Example", path=invalid, **args)["isError"])
+        for args in [{"limit": 0}, {"limit": 201}, {"offset": 1000}]:
+            self.assertTrue(call("get_outline", vault="Example", path=name, **args)["isError"])
+        deadline = time.monotonic() + 15
+        while True:
+            hits = call("search_notes", vault="Example", query="decisionkeyword")["structuredContent"]["results"]
+            if hits:
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.2)
+        hit, = hits
+        self.assertEqual((hit["revision"], hit["line"]), (revision, 4))
+        passage = read(start_line=hit["line"], context_lines=1, revision=hit["revision"])
+        self.assertEqual(passage["content"], "\r\n".join(lines[2:5]) + "\r\n")
+        note.write_bytes(("moved\r\n" + text).encode())
+        for tool, args in [("read_section", {"start_line": 4}), ("get_outline", {"offset": 2})]:
+            stale = call(tool, vault="Example", path=name, revision=revision, **args)
+            self.assertTrue(stale["isError"])
+            self.assertIn("Revision mismatch", str(stale["content"]))
+        self.assertEqual(read(block_id="decision-1")["start_line"], 4)
+        note.unlink()
+        self.assertTrue(call("get_outline", vault="Example", path=name)["isError"])
 
     def check_search(self, call, vault, path):
         def search(query, **kwargs):

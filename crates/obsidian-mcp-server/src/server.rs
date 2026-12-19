@@ -16,7 +16,9 @@ use rmcp::{
 use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
+    outline::{GetOutline, Outline},
     search::{SearchNotes, SearchResults},
+    section::{ReadSection, Section},
     status::{GetIndexStatus, IndexStatus, NoteInfo},
     sync::SyncStatus,
     vaults::VaultList,
@@ -71,7 +73,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Search note titles and text using natural language, English inflections, synonyms and typo correction. Returns ranked excerpts across all configured vaults or one named vault. Use read_file to get a full match.",
+        description = "Search note titles and text using natural language, English inflections, synonyms and typo correction. Returns ranked excerpts across all configured vaults or one named vault. Pass a hit's line as start_line and its revision to read_section for context.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn search_notes(
@@ -104,6 +106,36 @@ impl Server {
         Json(VaultList {
             vaults: self.vaults.keys().cloned().collect(),
         })
+    }
+
+    #[tool(
+        description = "Get a note's revision and one-based source ranges for headings, block IDs and image references. Follow next_offset with the same revision for more. No image is fetched.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_outline(
+        &self,
+        Parameters(request): Parameters<GetOutline>,
+    ) -> Result<Json<Outline>, String> {
+        let search = self.search.clone();
+        self.in_vault(request.vault.clone(), move |vault| {
+            request.run(vault, &search)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read exact source by heading_path (including subsections), block_id or inclusive start_line and optional end_line. Supply revision from search or get_outline to reject stale locations. For duplicate matches retry with an alternative line range and revision.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_section(
+        &self,
+        Parameters(request): Parameters<ReadSection>,
+    ) -> Result<Json<Section>, String> {
+        let search = self.search.clone();
+        self.in_vault(request.vault.clone(), move |vault| {
+            request.run(vault, &search)
+        })
+        .await
     }
 
     #[tool(

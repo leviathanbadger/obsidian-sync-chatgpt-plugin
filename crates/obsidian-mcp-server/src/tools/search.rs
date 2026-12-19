@@ -24,6 +24,8 @@ pub(crate) struct SearchResults {
 struct Match {
     vault: String,
     path: String,
+    /// Indexed revision to pass with line to read_section.
+    revision: String,
     /// Relative relevance for this query, highest first.
     score: f64,
     matched_terms: Vec<String>,
@@ -40,6 +42,7 @@ impl SearchNotes {
             .map(|hit| Match {
                 vault: hit.file.vault,
                 path: hit.file.path,
+                revision: hit.revision,
                 score: (hit.score * 1000.0).round() / 1000.0,
                 matched_terms: hit.matched_terms,
                 line: hit.line,
