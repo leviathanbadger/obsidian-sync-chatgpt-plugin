@@ -1,8 +1,8 @@
 # Obsidian MCP roadmap
 
-**Steps 1 through 3 are implemented.** The reader reports [local freshness and note
+**Steps 1 through 3a are implemented.** The reader reports [local freshness and note
 revisions](../README.md#checking-local-freshness), [Sync observations](headless-proof.md)
-and [precise reads](../README.md#precise-reads). Next, add optional image descriptions.
+and [precise reads](../README.md#precise-reads). [Optional image descriptions](../README.md#optional-image-analysis) are available per vault.
 Keep changes to real vault contents behind a separate, optional integration.
 
 The [README](../README.md#read-only-tools) lists what works today. Names and
@@ -19,7 +19,7 @@ The last column is the check to pass before moving on.
 | 1 | **Done — freshness and note identity.** `get_index_status(vault)` and `get_note_info(vault, path)` report local scan state and compare on-disk and indexed content revisions. | Failed walks are distinguishable from empty folders. A timestamp-preserving edit changes the disk revision immediately and the indexed revision after the audit. A healthy local scan makes no claim about Sync. |
 | 2 | **Done — isolated Sync proof.** `get_sync_status(vault)` reads an optional snapshot. Two [Headless clients](headless-proof.md) used a disposable remote vault. Desktop status collection remains optional future work. | Confirm remote creation, edit, rename and deletion in the replica and search. Verify disconnection, recovery, snapshot expiry and operation without an observer. |
 | 3 | **Done — precise reads.** `get_outline` and `read_section` support heading paths, block IDs, inclusive line ranges and context around a search hit. | Duplicate headings return selectable alternatives. A moved section cannot return unrelated text against an old revision. Test CRLF, Unicode, nested headings and fenced code. |
-| 3a | **Optional image descriptions.** Index OpenAI-generated descriptions alongside the referring note and line. | Find a synthetic image by subject when its name, alt text and note give no clues. Prove zero image requests when disabled. |
+| 3a | **Done - optional image descriptions.** Index OpenAI-generated descriptions alongside the referring note and line. | Find a synthetic image by subject when its name, alt text and note give no clues. Prove zero image requests when disabled. |
 | 4 | **Note discovery.** Add `find_notes` for titles, aliases and paths, `list_recent_notes` for modification time, and `list_daily_notes` plus `read_daily_notes` for explicit date ranges. | Return stable pages, exact paths and missing dates. Preserve per-item errors and bulk limits. A missing day never creates a note. |
 | 5 | **Properties, tags and filtered search.** Extend `get_note_info` with aliases, tags and typed frontmatter. Add `list_tags` and `list_properties` with counts. Extend `search_notes` with optional folder, tag, property, time range, literal phrase and exclusion filters. | Combine filters before ranking and limiting. Distinguish nested tags from prefix collisions. Preserve today's natural-language results when filters are omitted. |
 | 6 | **Links and context.** Add `resolve_link`, `get_links`, `get_backlinks`, then `get_note_context` for a bounded one-hop neighborhood with excerpts. Include unresolved links, embeds and attachment references. | Follow Wiki and Markdown links, aliases, headings and blocks. Rename a target and verify both directions refresh, including formerly unresolved links. Never cross vaults. |
@@ -31,26 +31,6 @@ The [Headless sidecar](obsidian-sync.md#unattended-pilot) is available per
 vault. Steps 3–7 work with either desktop mounts or Headless exports.
 History depends on the selected Sync client.
 Write work can stop at local previews indefinitely.
-
-## Next up — optional image descriptions
-
-The [Markdown parser](../crates/obsidian-markdown/src) already records each
-image's target, syntax, source lines and byte range. The watcher stores this
-structure with the indexed revision. Reuse it when a note or attachment
-changes. The current Headless worker exports only Markdown, so attachment
-access will need an explicit design for replicas.
-
-- Keep the feature off by default and opt in per vault. Resolve only local,
-  visible images through bounded vault access. Never fetch URLs from notes.
-  Keep credentials separate from note content and the tunnel key.
-- Process approved images asynchronously with byte, request and spending
-  limits. Use the [persistent cache](../README.md#persistent-result-cache)
-  with `CacheKey::image` and `ResultCache::get_or_compute`. Defer paid work
-  if the reservation fails. A failed description must leave ordinary note
-  search usable.
-- Mark generated descriptions clearly and link hits to the original note,
-  revision and embed line. Invalidate stale associations on changes, moves
-  or deletion of either source. Keep generated text out of exact source reads.
 
 ## Smaller additions that reuse the same work
 

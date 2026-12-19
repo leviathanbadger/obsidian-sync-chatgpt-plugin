@@ -28,7 +28,7 @@ case. A separate device follows the published guidance most closely.
   them read-only because it never runs Sync.
 - Give each Headless worker a fresh private claim and a distinct device
   name. For testing, use a disposable remote and pull-only mode. Share
-  only the read-only Markdown export and sanitized status with the reader.
+  only the read-only Markdown and raster image export and sanitized status with the reader.
   Never synchronize the two local copies with a separate copying job.
 - This avoids two clients managing the same files. It remains an experiment
   because the guide does not explicitly endorse this Docker setup. Run the

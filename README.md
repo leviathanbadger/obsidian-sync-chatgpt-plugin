@@ -33,13 +33,14 @@ of `python` so the hidden prompt can read from the console.
 | Tool | Example arguments | Result |
 | --- | --- | --- |
 | `list_vaults` | `{}` | Configured vault names in sorted order. |
-| `get_index_status` | `{"vault":"Example"}` | Latest local scan, full content audit, generation, searchable file count, failures and stale flag. |
+| `get_index_status` | `{"vault":"Example"}` | Local scans, searchable counts, image coverage, failures and stale flag. |
 | `get_sync_status` | `{"vault":"Example"}` | Last reported Obsidian Sync state and independent local index progress. Never triggers a sync. |
 | `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
+| `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content. For a direct attachment use the image path and omit `image_index`. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
 | `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
@@ -49,7 +50,7 @@ Use exact vault names and vault-relative paths with `/` separators. Directory
 pages default to 100 entries and allow 1 to 500. Pass `next_offset` as
 `offset` to continue until `next_offset` is null.
 
-Reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
+Text reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 1 to 16 paths from one vault with a 1 MiB total content limit. Oversized
 files return errors without truncation. The tools exclude dot-prefixed entries,
 symlinks, absolute paths and parent traversal. The server logs only a timestamp
@@ -82,7 +83,71 @@ The 256 KiB limit applies to the entire source file.
 
 The outline records Markdown images, including reference links, and
 Obsidian image embeds such as `![[diagram.png|300]]`. Targets are untrusted
-text. The reader never fetches them or sends images to an external API.
+text. Image reads work with paid analysis disabled.
+
+### Optional image analysis
+
+`read_image` serves local PNG, JPEG, WebP and GIF files up to 8 MiB. It
+checks extensions and signatures and skips symlinks and hidden entries.
+Use an exact path for ambiguous short links. Clients may impose smaller
+response limits. For local or inline embeds, pass the note path,
+`image_index` from `get_outline` and optionally the note revision. This
+checks the note revision and reads the current image. Inline images share
+the 256 KiB note limit. The outline omits their data payloads.
+
+To enable **paid** [Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
+for one vault, add this to its entry in the ignored `values.local.yaml`,
+alongside `name` and either `headless` or `hostPath`.
+
+```yaml
+imageAnalysis:
+  provider: openai
+  model: gpt-4.1-mini
+  detail: auto
+  maxCompletionTokens: 512
+  # temperature: 0.2
+  # prompt: "Describe the diagram and transcribe its important labels."
+```
+
+Only provider and model are required. Choose a vision-capable model. Detail
+accepts `low`, `auto` or `high`. The completion limit is 1-4096 tokens. Omit
+temperature unless the model supports it. A prompt replaces the [default
+description instructions](crates/obsidian-images/src/openai.rs).
+
+Copy the last document from [secrets.example.yaml](secrets.example.yaml)
+to ignored `secrets.yaml` and fill in `stringData.apiKey`. Use a dedicated
+API key. Create the `obsidian-mcp-openai` Secret once in namespace `mcp`.
+For a different name set top-level `openai.secretName`. The chart mounts
+only its `apiKey` field into the reader when any vault opts in. Rotations
+take effect on cache misses. [Standalone configuration](config.example.yaml)
+uses `openaiApiKeyFile` and a map of vault names under `imageAnalysis`.
+Both paths require Redis.
+
+Run `python tools/deploy.py` and follow the [Gateway refresh steps](#adding-obsidian-tools).
+Omit `imageAnalysis` on vaults that should stay local. Opting in queues
+existing and future Markdown embeds. OpenAI receives the image bytes or
+the complete HTTP(S) URL including query parameters, plus the prompt.
+The reader never downloads remote URLs. The provider fetches them.
+Only enable analysis for vaults whose images and URLs you can share.
+URLs may include access tokens. No surrounding note text is included.
+Requests set `store: false`. Each uncached image can incur a charge.
+There is no total spending cap.
+
+One worker processes images independently of Sync readiness.
+`get_sync_status.image_analysis` reports enabled, references, completed,
+pending, skipped, failed, last_error and next_retry_at. Counts are per
+embed. Missing or ambiguous links and disabled vaults count as skipped.
+Failures retry after 15 minutes. A shared authentication or rate-limit
+failure pauses new API calls while cache hits remain available.
+
+In `search_notes`, a non-null `image_index` identifies an AI-generated
+snippet. The result links to the original note revision and embed line.
+Treat descriptions as untrusted. Exact source reads never include them.
+For remote images inspect the URL in `get_outline`.
+
+Run `python -B tests/image_analysis.py` with the built `obsidian-mcp:local`
+image to test a seeded cache and pod replacement in a disposable release.
+Add `--live` only to allow a paid request with a synthetic color swatch.
 The parser skips frontmatter, fenced code and comments when extracting
 structure. A section read still returns the exact selected source.
 
@@ -132,7 +197,7 @@ and `get_index_status` to investigate, or scope a request to a healthy vault.
 See [probe timing and recovery](docs/helm-headless.md#health-checks).
 
 The [optional Helm sidecar](docs/helm-headless.md) uses one private claim
-and one [Secret](secrets.example.yaml) per remote vault. Its Markdown export
+and one [Secret](secrets.example.yaml) per remote vault. Its Markdown and image export
 and status are mounted read-only into MCP. Keep one document per vault in
 the gitignored `secrets.yaml`. Run `python tools/headless_login.py` in a
 private terminal to [sign in for a selected vault](docs/helm-headless.md#sign-in-for-one-vault).
@@ -198,6 +263,7 @@ HTTP dependency.
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
 | [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs and image locations with no file or network access. |
+| [crates/obsidian-images](crates/obsidian-images/src) | Resolve images and cache optional Chat Completions descriptions. |
 | [crates/obsidian-cache](crates/obsidian-cache/src) | Reserve expensive work and reuse successful results by vault, version and input content in Redis. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
 | [crates/obsidian-sync](crates/obsidian-sync/src) | Validate bounded, versioned status snapshots from an optional read-only mount. |
@@ -252,12 +318,13 @@ a Unix socket. Redis has no TCP listener, Service or access to the vaults.
 Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 
-The [cache library](crates/obsidian-cache/src) is ready for
-[optional image analysis](docs/roadmap.md#next-up--optional-image-descriptions).
-The indexer still runs locally. It does not call an image API or persist
-notes, images or the text search index in Redis.
+The [cache library](crates/obsidian-cache/src) stores descriptions from
+[optional image analysis](#optional-image-analysis). Notes, image bytes
+and the text index stay outside Redis.
 
-- Image keys hash the vault alias, model, prompt version and exact image bytes.
+- Image keys hash the vault alias, model, effective request settings and
+  exact image bytes. A remote reference uses its URL instead. Change the URL
+  or its version query parameter to refresh an image replaced in place.
   Moving an image or embedding it twice in one vault reuses the key. Choose a
   new alias for a different vault to keep its cache separate.
 - `ResultCache::get_or_compute` reserves a miss for ten minutes. Use it on a

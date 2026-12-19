@@ -9,7 +9,7 @@ in the reader pod, with this data flow.
 ```text
 Obsidian Sync  →  pull-only worker  →  private PVC (keys, raw replica)
                          │
-                         ├── approved Markdown → shared emptyDir → reader (read-only)
+                         ├── Markdown and raster images → shared emptyDir → reader (read-only)
                          └── sanitized status  → shared emptyDir → get_sync_status
 ```
 
@@ -146,8 +146,13 @@ Verify that `read_daily_note` returns the same path and content as `read_file`.
 The [worker](../tools/headless/worker.mjs) checks remote ID, path, device
 and pull-only mode before every one-shot sync. It checks the CLI result
 and completion message, then [exports](../tools/headless/export.mjs) only
-visible UTF-8 Markdown up to 256 KiB, excluding links, hidden directories,
-settings and attachments. The export is atomic per file.
+visible UTF-8 Markdown up to 256 KiB and PNG, JPEG, GIF and WebP attachments
+up to 8 MiB. A one-time configuration upgrade enables image downloads on every pull.
+Allow space for image downloads on each claim and for the exported copy.
+Links, hidden directories, settings and other attachments stay private.
+The export is atomic per file. Only text participates in the required search
+digest. [Image analysis](../README.md#optional-image-analysis) runs separately
+when explicitly configured for that vault.
 Status describes the last attempt. Search can lag a completed pull.
 
 After success the worker waits 30 seconds. Failures back off to 90 seconds
