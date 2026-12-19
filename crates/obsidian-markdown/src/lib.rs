@@ -4,7 +4,9 @@ mod parse;
 mod properties;
 mod sections;
 mod tags;
+mod tasks;
 pub use tags::normalize_tag;
+pub use tasks::{Task, TaskDates};
 mod spans;
 
 pub use frontmatter::Frontmatter;

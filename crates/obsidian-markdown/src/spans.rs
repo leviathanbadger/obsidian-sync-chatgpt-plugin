@@ -60,6 +60,9 @@ pub struct Structure {
     pub frontmatter: crate::Frontmatter,
     /// Sorted, distinct names without the leading hash.
     pub tags: std::collections::BTreeSet<String>,
+    pub tasks: Vec<crate::Task>,
+    /// Tags inherited by every task, kept separate from sibling inline tags.
+    pub property_tags: Vec<String>,
     pub headings: Vec<Heading>,
     pub blocks: Vec<Block>,
     pub images: Vec<Image>,

@@ -95,6 +95,11 @@ impl Structure {
                     let tail = &text[start + 1..];
                     let end = tail.find(|c| !tag_char(c)).unwrap_or(tail.len());
                     if let Some(tag) = normalize_tag(&tail[..end]) {
+                        if let Some(task) = self.tasks.last_mut()
+                            && task.body.contains(&start)
+                        {
+                            task.tags.insert(tag.clone());
+                        }
                         self.add_tag(tag);
                     }
                 }

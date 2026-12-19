@@ -62,6 +62,9 @@ impl Structure {
         let offset = text.len() - markdown.len();
         result.body_start = offset;
         result.collect_property_tags();
+        if !result.tags.is_empty() && markdown.contains('[') {
+            result.property_tags.extend(result.tags.iter().cloned());
+        }
         let mut link_depth = 0usize;
         let mut hidden_target = None;
         let mut labels = Vec::<Option<usize>>::new();
@@ -159,7 +162,11 @@ impl Structure {
                     if blocks.is_empty() {
                         visible_block = false;
                     }
-                    blocks.push(result.line_at(span.start));
+                    let line = result.line_at(span.start);
+                    if matches!(event, Event::Start(Tag::Item)) && !comment {
+                        result.collect_task(text, span.start, line);
+                    }
+                    blocks.push(line);
                 }
                 Event::End(
                     TagEnd::Paragraph
@@ -275,6 +282,13 @@ impl Structure {
                     for (part, segment) in value[skip..].split("%%").enumerate() {
                         if part > 0 {
                             comment = !comment;
+                        }
+                        if !comment
+                            && link_depth == 0
+                            && let Some(task) = result.tasks.last_mut()
+                            && span.start < task.body.end
+                        {
+                            task.dates.collect(segment);
                         }
                         visible_block |= !comment && !segment.trim().is_empty();
                         if !comment && let Some(i) = title {
