@@ -84,13 +84,7 @@ impl Index {
                 .unwrap()
                 .0;
             let fields = &note.frontmatter;
-            let heading = note
-                .headings
-                .iter()
-                .find(|h| h.level == 1)
-                .map(|h| h.title.as_str())
-                .filter(|s| !s.is_empty() && s.len() <= 512);
-            let title = fields.title.as_deref().or(heading).unwrap_or(stem);
+            let title = note.title().unwrap_or(stem);
             let rank = if let Some(query) = &query {
                 let Some(best) = [stem, title, &file.path]
                     .into_iter()

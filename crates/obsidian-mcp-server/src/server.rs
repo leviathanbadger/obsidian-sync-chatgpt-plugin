@@ -5,9 +5,9 @@ use std::{collections::BTreeSet, sync::Arc};
 
 use mcp_probe::{Probe, Receipt};
 use obsidian_images::Analyzer;
-use obsidian_search::{FileId, WatchedIndex};
+use obsidian_search::WatchedIndex;
 use obsidian_sync::StatusReader;
-use obsidian_vaults::{MountedVaults, Vault, VaultError};
+use obsidian_vaults::{FileId, MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},

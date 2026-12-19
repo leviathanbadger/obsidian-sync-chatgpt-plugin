@@ -109,9 +109,9 @@ impl View<'_> {
             if let Some(other) = self.graph.notes.get(name) {
                 let anchor = connection.incoming.or_else(|| {
                     let fragment = connection.outgoing?.fragment.as_deref()?;
-                    let ranges = anchors(&other.structure, fragment);
+                    let ranges = other.structure.fragment(fragment, 2);
                     if ranges.len() == 1 {
-                        Some(ranges[0].start_line)
+                        Some(ranges[0].start)
                     } else {
                         None
                     }

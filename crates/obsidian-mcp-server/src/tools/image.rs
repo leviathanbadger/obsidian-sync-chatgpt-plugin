@@ -1,7 +1,7 @@
 use super::note::Note;
 use obsidian_images::Picture;
-use obsidian_search::{FileId, WatchedIndex};
-use obsidian_vaults::Vault;
+use obsidian_search::WatchedIndex;
+use obsidian_vaults::{FileId, Vault};
 use rmcp::{model::ContentBlock, schemars};
 use serde::Deserialize;
 

@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use obsidian_markdown::Structure;
-use obsidian_search::{FileId, WatchedIndex};
-use obsidian_vaults::{Vault, content_revision};
+use obsidian_search::WatchedIndex;
+use obsidian_vaults::{FileId, Vault, content_revision};
 
 pub(super) struct Note {
     pub text: String,

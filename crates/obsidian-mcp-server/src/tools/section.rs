@@ -1,6 +1,6 @@
 use obsidian_markdown::{Lines, Structure};
-use obsidian_search::{FileId, WatchedIndex};
-use obsidian_vaults::Vault;
+use obsidian_search::WatchedIndex;
+use obsidian_vaults::{FileId, Vault};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
@@ -62,33 +62,25 @@ struct Alternative {
 }
 
 impl ReadSection {
-    fn matches(&self, doc: &Structure) -> Result<Vec<Lines>, String> {
+    fn matches(&self, doc: &Structure) -> Result<(usize, Vec<Lines>), String> {
+        // Count every match, but materialize only the alternatives we return.
+        fn collect(matches: impl Iterator<Item = Lines>) -> (usize, Vec<Lines>) {
+            let mut matches = matches;
+            let first: Vec<_> = matches.by_ref().take(32).collect();
+            (first.len() + matches.count(), first)
+        }
         match (
             &self.heading_path,
             &self.block_id,
             self.start_line,
             self.end_line,
         ) {
-            (Some(path), None, None, None) if (1..=6).contains(&path.len()) => Ok(doc
-                .headings
-                .iter()
-                .filter(|h| {
-                    if path.len() == 1 {
-                        h.title == path[0]
-                    } else {
-                        doc.heading_path(h.lines.start) == *path
-                    }
-                })
-                .map(|h| h.lines)
-                .collect()),
+            (Some(path), None, None, None) if (1..=6).contains(&path.len()) => {
+                Ok(collect(doc.sections(path)))
+            }
             (None, Some(id), None, None) => {
                 let id = id.strip_prefix('^').unwrap_or(id);
-                Ok(doc
-                    .blocks
-                    .iter()
-                    .filter(|b| b.id == id)
-                    .map(|b| b.lines)
-                    .collect())
+                Ok(collect(doc.blocks_named(id)))
             }
             (None, None, Some(start), end) => {
                 let end = end.unwrap_or(start);
@@ -97,7 +89,7 @@ impl ReadSection {
                         "Invalid line range. Use one-based inclusive lines within the note.".into(),
                     );
                 }
-                Ok(vec![Lines { start, end }])
+                Ok((1, vec![Lines { start, end }]))
             }
             _ => Err(
                 "Choose one selector: heading_path (1-6 titles), block_id, or start_line \
@@ -118,7 +110,7 @@ impl ReadSection {
         };
         let note = Note::read(vault, search, file, self.revision.take())?;
         let doc = &note.structure;
-        let matches = self.matches(doc)?;
+        let (total, matches) = self.matches(doc)?;
         let result = match matches.as_slice() {
             [] => {
                 return Err("Section not found. Check get_outline for available locations.".into());
@@ -143,10 +135,9 @@ impl ReadSection {
                 }
             }
             _ => Selection::Ambiguous {
-                total: matches.len(),
+                total,
                 alternatives: matches
                     .iter()
-                    .take(32)
                     .map(|hit| Alternative {
                         start_line: hit.start,
                         end_line: hit.end,

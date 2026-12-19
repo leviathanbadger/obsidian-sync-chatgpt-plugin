@@ -2,6 +2,12 @@ use std::{fmt::Write, time::SystemTime};
 
 use sha2::{Digest, Sha256};
 
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct FileId {
+    pub vault: String,
+    pub path: String,
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub struct NoteInfo {
     pub size_bytes: usize,

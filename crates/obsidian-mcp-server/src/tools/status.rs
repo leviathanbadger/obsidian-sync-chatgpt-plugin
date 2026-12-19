@@ -1,7 +1,7 @@
 use std::time::SystemTime;
 
-use obsidian_search::{FileId, WatchedIndex};
-use obsidian_vaults::Vault;
+use obsidian_search::WatchedIndex;
+use obsidian_vaults::{FileId, Vault};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 

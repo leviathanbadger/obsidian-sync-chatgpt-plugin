@@ -2,6 +2,7 @@
 mod frontmatter;
 mod parse;
 mod properties;
+mod sections;
 mod tags;
 pub use tags::normalize_tag;
 mod spans;

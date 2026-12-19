@@ -8,11 +8,7 @@ use crate::language::{roots, words};
 use obsidian_markdown::Structure;
 use obsidian_vaults::content_revision;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct FileId {
-    pub vault: String,
-    pub path: String,
-}
+pub use obsidian_vaults::FileId;
 
 #[derive(Default)]
 pub(crate) struct Posting {

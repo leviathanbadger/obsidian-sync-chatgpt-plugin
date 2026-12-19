@@ -1,10 +1,8 @@
+use obsidian_markdown::Structure;
 mod context;
-use super::{
-    Choice, Destination, Edge, Graph, Note, Path,
-    resolve::{MAX_CHOICES, fold},
-};
+use super::{Choice, Destination, Edge, Graph, Note, Path, resolve::MAX_CHOICES};
 use crate::{Index, index::Document};
-use obsidian_markdown::{Lines, Structure};
+use obsidian_markdown::Lines;
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -93,41 +91,6 @@ pub struct View<'a> {
     graph: &'a Graph,
 }
 
-fn anchors(note: &Structure, fragment: &str) -> Vec<Range> {
-    if let Some(id) = fragment.strip_prefix('^') {
-        return note
-            .blocks
-            .iter()
-            .filter(|b| b.id == id)
-            .take(MAX_CHOICES + 1)
-            .map(|b| b.lines.into())
-            .collect();
-    }
-    let parts: Vec<_> = fragment.split('#').map(|s| fold(s.trim())).collect();
-    if parts.len() > 6 || parts.iter().any(String::is_empty) {
-        return vec![];
-    }
-    note.headings
-        .iter()
-        .filter(|h| {
-            if fold(&h.title) != *parts.last().unwrap() {
-                return false;
-            }
-            let mut parent = h.parent;
-            for expected in parts.iter().rev().skip(1) {
-                let Some(i) = parent else { return false };
-                if fold(&note.headings[i].title) != *expected {
-                    return false;
-                }
-                parent = note.headings[i].parent;
-            }
-            true
-        })
-        .take(MAX_CHOICES + 1)
-        .map(|h| h.lines.into())
-        .collect()
-}
-
 impl<'a> View<'a> {
     pub(crate) fn new(index: &'a Index, graph: &'a Graph) -> Self {
         Self { index, graph }
@@ -213,15 +176,16 @@ impl<'a> View<'a> {
                     result.kind = Some("note");
                     result.revision = Some(self.document(note).metadata.revision.clone());
                     if let Some(fragment) = &dest.fragment {
-                        let mut matches = anchors(&note.structure, fragment);
+                        let mut matches = note.structure.fragment(fragment, MAX_CHOICES + 1);
                         match matches.len() {
                             0 => result.status = "missing_fragment",
-                            1 => result.range = matches.pop(),
+                            1 => result.range = matches.pop().map(Into::into),
                             _ => {
                                 result.status = "ambiguous_fragment";
                                 result.more_candidates = matches.len() > MAX_CHOICES;
                                 matches.truncate(MAX_CHOICES);
-                                result.candidate_ranges = matches;
+                                result.candidate_ranges =
+                                    matches.into_iter().map(Into::into).collect();
                             }
                         }
                     }
