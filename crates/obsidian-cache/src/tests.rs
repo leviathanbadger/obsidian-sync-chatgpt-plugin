@@ -17,6 +17,7 @@ fn redis_full_cache() {
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     let key = CacheKey::new("Example", "model", "v1", b"synthetic image");
     let miss = CacheKey::new("Example", "model", "v3", b"new");
+    assert_eq!(cache.spend_daily(&miss, 1), Err(CacheError::Unavailable));
     let never = || panic!("unexpected paid call");
     assert_eq!(
         cache.get_or_compute(&key, never).unwrap(),
@@ -34,6 +35,20 @@ fn redis_reservations_and_results() {
     let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     assert!(cache.healthy());
+    let budget = CacheKey::new("Example", "analysis-budget", "v1", b"");
+    assert_eq!(cache.spend_daily(&budget, 2), Ok(None));
+    assert_eq!(cache.clone().spend_daily(&budget, 2), Ok(None));
+    let wait = cache.spend_daily(&budget, 2).unwrap().unwrap().as_secs();
+    assert!((1..=86400).contains(&wait));
+    let expiry: u64 = cmd("TTL")
+        .arg(format!("daily:{}", budget.0))
+        .query(&mut cache.connect().unwrap())
+        .unwrap();
+    assert!(expiry.abs_diff(wait) <= 1);
+    assert_eq!(
+        cache.spend_daily(&CacheKey::new("Other", "analysis-budget", "v1", b""), 2),
+        Ok(None)
+    );
     let stats = cache.stats().unwrap();
     assert!(stats.memory > 0 && stats.clients > 0);
     let key = CacheKey::new("Example", "model", "v1", b"synthetic image");

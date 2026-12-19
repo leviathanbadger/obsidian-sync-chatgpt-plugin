@@ -85,6 +85,26 @@ impl ResultCache {
         Ok(connection)
     }
 
+    /// Atomically spend one attempt, resetting at UTC midnight on Redis's
+    /// clock. Timeouts and failed requests intentionally do not refund it.
+    /// Returns the wait until reset if the budget is already exhausted.
+    pub fn spend_daily(&self, key: &CacheKey, limit: u32) -> Result<Option<Duration>, CacheError> {
+        const SPEND: &str = r#"
+local wait = 86400 - tonumber(redis.call('TIME')[1]) % 86400
+local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+if count >= tonumber(ARGV[1]) then return wait end
+redis.call('SET', KEYS[1], count + 1, 'EX', wait)
+return 0
+"#;
+        let wait: u64 = cmd("EVAL")
+            .arg(SPEND)
+            .arg(1)
+            .arg(format!("daily:{}", key.0))
+            .arg(limit)
+            .query(&mut self.connect()?)?;
+        Ok((wait > 0).then(|| Duration::from_secs(wait)))
+    }
+
     pub fn healthy(&self) -> bool {
         self.connect().is_ok_and(|mut connection| {
             cmd("PING")
