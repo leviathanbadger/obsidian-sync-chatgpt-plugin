@@ -11,11 +11,12 @@ vaults:
 # videoAnalysis:
 #   Example:
 #     provider: gemini
-#     model: gemini-3.1-flash-lite
-#     maxDurationSeconds: 900
-#     maxVideosPerDay: 5
-#     maxVideoSecondsPerDay: 1800  # Optional, independent of the request cap.
-#     maxOutputTokens: 2048
+#     model: gemini-3.8-flash
+#     referenceMode: auto  # auto, static or agentic
+#     maxDurationSeconds: 7200
+#     maxVideosPerDay: 60
+#     maxVideoSecondsPerDay: 21600
+#     maxOutputTokens: 8192
 
 # Optional read_image origins by vault. Mount a private transient volume
 # writable by the reader at /run/obsidian-images.

@@ -10,12 +10,12 @@ vaults:
     # Optional paid analysis of public YouTube recordings. Requires videoMetadata above.
     # videoAnalysis:
     #   provider: gemini
-    #   model: gemini-3.1-flash-lite
-    #   maxDurationSeconds: 900
-    #   maxVideosPerDay: 5
-    #   maxVideoSecondsPerDay: 1800  # Optional, independent of the request cap.
-    #   maxOutputTokens: 2048
-    #   prompt: "Summarize the recording for full-text search."
+    #   model: gemini-3.8-flash
+    #   referenceMode: auto  # auto, static or agentic
+    #   maxDurationSeconds: 7200
+    #   maxVideosPerDay: 60
+    #   maxVideoSecondsPerDay: 21600
+    #   maxOutputTokens: 8192
     # Optional per vault. Omit imageAnalysis to disable image analysis.
     # Optional read_image allowlist. Use dedicated, trusted image servers only.
     # remoteImages:

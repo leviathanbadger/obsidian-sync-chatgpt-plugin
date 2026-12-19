@@ -2,7 +2,7 @@
 use super::{Metadata, gemini, read_key};
 use obsidian_cache::{CacheKey, DailyLimit, KeyPrefix, ResultCache};
 use obsidian_markdown::VideoId;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     path::PathBuf,
@@ -18,6 +18,8 @@ pub struct Settings {
     provider: Provider,
     #[serde(default = "model")]
     pub model: String,
+    #[serde(default)]
+    pub reference_mode: ReferenceMode,
     #[serde(default = "prompt")]
     pub prompt: String,
     #[serde(default = "tokens")]
@@ -26,7 +28,30 @@ pub struct Settings {
     pub max_duration_seconds: u32,
     #[serde(default = "daily")]
     pub max_videos_per_day: u32,
-    pub max_video_seconds_per_day: Option<u32>,
+    #[serde(default = "daily_seconds")]
+    pub max_video_seconds_per_day: u32,
+}
+
+/// Per-video processing policy, independent of how the request is submitted.
+#[derive(
+    Clone, Copy, Debug, Default, Deserialize, Serialize, schemars::JsonSchema, PartialEq, Eq,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum ReferenceMode {
+    #[default]
+    Auto,
+    Static,
+    Agentic,
+}
+
+impl ReferenceMode {
+    pub(super) fn api_value(self) -> &'static str {
+        match self {
+            Self::Auto => "AUTO",
+            Self::Static => "STATIC",
+            Self::Agentic => "AGENTIC",
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -36,19 +61,22 @@ enum Provider {
 }
 
 fn model() -> String {
-    "gemini-3.1-flash-lite".into()
+    "gemini-3.8-flash".into()
 }
 fn prompt() -> String {
     PROMPT.into()
 }
 fn tokens() -> u32 {
-    2048
+    8192
 }
 fn duration() -> u32 {
-    900
+    7200
 }
 fn daily() -> u32 {
-    5
+    60
+}
+fn daily_seconds() -> u32 {
+    21600
 }
 
 impl Settings {
@@ -64,17 +92,16 @@ impl Settings {
             && (128..=8192).contains(&self.max_output_tokens)
             && (1..=7200).contains(&self.max_duration_seconds)
             && (1..=1000).contains(&self.max_videos_per_day)
-            && self
-                .max_video_seconds_per_day
-                .is_none_or(|v| (1..=7_200_000).contains(&v))
+            && (1..=7_200_000).contains(&self.max_video_seconds_per_day)
     }
 
     fn key(&self, vault: &str, id: &VideoId, seconds: u32) -> CacheKey {
         KeyPrefix::new(&[
-            b"gemini-video:v1",
+            b"gemini-video:v2",
             vault.as_bytes(),
             id.provider().as_bytes(),
             self.model.as_bytes(),
+            self.reference_mode.api_value().as_bytes(),
             self.prompt.as_bytes(),
             &self.max_output_tokens.to_be_bytes(),
             &seconds.to_be_bytes(),
@@ -174,10 +201,7 @@ impl Analyzer {
                         activity.retry_after = Some(wait);
                         return Err("provider_paused");
                     }
-                    if settings
-                        .max_video_seconds_per_day
-                        .is_some_and(|limit| seconds > limit)
-                    {
+                    if seconds > settings.max_video_seconds_per_day {
                         return Err("exceeds_daily_duration");
                     }
                     let secret = read_key(&self.key)?;
@@ -188,7 +212,7 @@ impl Analyzer {
                             &budget,
                             settings.max_videos_per_day,
                             seconds,
-                            settings.max_video_seconds_per_day,
+                            Some(settings.max_video_seconds_per_day),
                         )
                         .map_err(|_| "cache_unavailable")?
                     {
@@ -270,11 +294,20 @@ mod tests {
         let id = VideoId::Youtube("aBc_1234-XY".into());
         let k = s.key("A", &id, 120);
         assert!(k != s.key("B", &id, 120));
-        assert_eq!(s.max_video_seconds_per_day, None);
+        assert_eq!(s.model, "gemini-3.8-flash");
+        assert_eq!(s.prompt, PROMPT);
+        assert_eq!(s.reference_mode, ReferenceMode::Auto);
+        assert_eq!(s.max_output_tokens, 8192);
+        assert_eq!(s.max_duration_seconds, 7200);
+        assert_eq!(s.max_videos_per_day, 60);
+        assert_eq!(s.max_video_seconds_per_day, 21600);
+        s.reference_mode = ReferenceMode::Agentic;
+        assert!(k != s.key("A", &id, 120));
+        s.reference_mode = ReferenceMode::Auto;
         s.max_videos_per_day = 7;
-        s.max_video_seconds_per_day = Some(0);
+        s.max_video_seconds_per_day = 0;
         assert!(!s.valid());
-        s.max_video_seconds_per_day = Some(1800);
+        s.max_video_seconds_per_day = 1800;
         assert!(s.valid());
         assert!(k == s.key("A", &id, 120));
         s.prompt.push('!');

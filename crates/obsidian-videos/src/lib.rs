@@ -2,7 +2,7 @@
 mod analysis;
 mod gemini;
 mod youtube;
-pub use analysis::{Analyzer, Attempt, MAX_ANALYSIS_BYTES, Settings};
+pub use analysis::{Analyzer, Attempt, MAX_ANALYSIS_BYTES, ReferenceMode, Settings};
 use reqwest::header::HeaderValue;
 use std::io::Read;
 

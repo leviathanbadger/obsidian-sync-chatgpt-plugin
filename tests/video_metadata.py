@@ -64,7 +64,11 @@ def check(deployment, note):
         wait_for(lambda: progress()["analysis"]["ready"] == 1)
         assert progress()["analysis"]["cache_hits"] == 1
         assert progress()["analysis"]["max_video_seconds_per_day"] == 180
-        assert progress()["analysis"]["model"] == "gemini-3.1-flash-lite"
+        assert progress()["analysis"]["model"] == "gemini-3.8-flash"
+        assert progress()["analysis"]["reference_mode"] == "auto"
+        assert progress()["analysis"]["max_output_tokens"] == 8192
+        assert progress()["analysis"]["max_videos_per_day"] == 60
+        assert progress()["analysis"]["max_duration_seconds"] == 7200
         assert progress()["ready"] == 1
         assert progress()["tracked"] == 1 and progress()["cache_hits"] == 1
         outline = read("get_outline", path=note.name)
@@ -97,7 +101,7 @@ def check(deployment, note):
 
         # Old metadata lacking visibility and overlong videos must not reach Gemini.
         for record, reason in [(dict(DATA, public_recording=None), "public_recording_required"),
-                               (dict(DATA, duration="PT16M"), "duration_limit"),
+                               (dict(DATA, duration="PT2H1S"), "duration_limit"),
                                (dict(DATA, duration="PT3M1S"), "exceeds_daily_duration"),
                                (DATA, "key_unavailable")]:
             other = "zzzzz12345X"
@@ -155,8 +159,8 @@ def main():
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         seed(deployment)
-        store(deployment, [b"gemini-video:v1", b"Fixture", b"youtube", b"gemini-3.1-flash-lite", b"Describe",
-                           struct.pack(">I", 2048), struct.pack(">I", 180), VIDEO.encode()], SUMMARY)
+        store(deployment, [b"gemini-video:v2", b"Fixture", b"youtube", b"gemini-3.8-flash", b"AUTO",
+                           b"Describe", struct.pack(">I", 8192), struct.pack(">I", 180), VIDEO.encode()], SUMMARY)
         note = folder / "Test.md"
         note.write_text(f"# Video\n![](https://youtu.be/{VIDEO}?t=7)\n![](https://youtube.com/watch?v={VIDEO})",
                         encoding="utf-8")

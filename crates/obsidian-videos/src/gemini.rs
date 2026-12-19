@@ -56,7 +56,9 @@ fn payload(settings: &Settings, id: &VideoId, seconds: u32) -> Result<Value, &'s
     };
     Ok(json!({
         "contents":[{"role":"user","parts":[
-            {"fileData":{"fileUri":uri},"videoMetadata":{"endOffset":format!("{seconds}s")}},
+            {"fileData":{"fileUri":uri, "mimeType":"video/mp4"},
+             "mediaProcessing":settings.reference_mode.api_value(),
+             "videoMetadata":{"endOffset":format!("{seconds}s")}},
             {"text":settings.prompt}
         ]}],
         "generationConfig":{"maxOutputTokens":settings.max_output_tokens,"candidateCount":1}
@@ -135,8 +137,9 @@ mod tests {
         let body = payload(&settings, &VideoId::Youtube("aBc_1234-XY".into()), 120).unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!(
-            "http://{}/v1beta/models/gemini-3.1-flash-lite:generateContent",
-            listener.local_addr().unwrap()
+            "http://{}/v1beta/models/{}:generateContent",
+            listener.local_addr().unwrap(),
+            settings.model
         );
         let thread = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
@@ -144,7 +147,7 @@ mod tests {
             let mut lines = reader.by_ref().lines().map_while(Result::ok);
             assert_eq!(
                 lines.next().unwrap(),
-                "POST /v1beta/models/gemini-3.1-flash-lite:generateContent HTTP/1.1"
+                "POST /v1beta/models/gemini-3.8-flash:generateContent HTTP/1.1"
             );
             let headers = lines.take_while(|s| !s.is_empty()).collect::<Vec<_>>();
             assert!(headers.iter().any(|s| s == "x-goog-api-key: dummy"));
@@ -160,10 +163,11 @@ mod tests {
             assert_eq!(
                 payload["contents"][0]["parts"],
                 json!([
-                {"fileData":{"fileUri":"https://www.youtube.com/watch?v=aBc_1234-XY"},"videoMetadata":{"endOffset":"120s"}},
+                {"fileData":{"fileUri":"https://www.youtube.com/watch?v=aBc_1234-XY","mimeType":"video/mp4"},
+                 "mediaProcessing":"AUTO","videoMetadata":{"endOffset":"120s"}},
                 {"text":"Describe"}])
             );
-            assert_eq!(payload["generationConfig"]["maxOutputTokens"], 2048);
+            assert_eq!(payload["generationConfig"]["maxOutputTokens"], 8192);
             assert!(payload.get("tools").is_none());
             let reply=json!({"usageMetadata":{"totalTokenCount":99},"candidates":[{"finishReason":"STOP","content":{"parts":[{"thought":true,"text":"hidden"},{"text":"Coral reef"}]}}]}).to_string();
             write!(
@@ -186,6 +190,29 @@ mod tests {
         thread.join().unwrap();
         assert_eq!(result.unwrap(), "Coral reef");
         assert_eq!(attempt.tokens, 99);
+    }
+
+    #[test]
+    fn reference_mode_applies_to_the_video_part_only() {
+        for mode in ["auto", "static", "agentic", "unknown"] {
+            let result = serde_json::from_value::<Settings>(json!({
+                "provider":"gemini", "referenceMode":mode, "maxOutputTokens":2048
+            }));
+            if mode == "unknown" {
+                assert!(result.is_err());
+                continue;
+            }
+            let body = payload(
+                &result.unwrap(),
+                &VideoId::Youtube("aBc_1234-XY".into()),
+                60,
+            )
+            .unwrap();
+            let parts = &body["contents"][0]["parts"];
+            assert_eq!(parts[0]["mediaProcessing"], mode.to_ascii_uppercase());
+            assert!(parts[1].get("mediaProcessing").is_none());
+            assert_eq!(body["generationConfig"]["maxOutputTokens"], 2048);
+        }
     }
 
     #[test]

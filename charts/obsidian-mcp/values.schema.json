@@ -92,6 +92,7 @@
             "required": ["provider"],
             "properties": {
               "provider": { "enum": ["gemini"] },
+              "referenceMode": { "enum": ["auto", "static", "agentic"], "default": "auto" },
               "model": { "type": "string", "pattern": "^gemini-[a-zA-Z0-9._-]+$", "maxLength": 128 },
               "prompt": { "type": "string", "pattern": "\\S", "maxLength": 8192 },
               "maxOutputTokens": { "type": "integer", "minimum": 128, "maximum": 8192 },

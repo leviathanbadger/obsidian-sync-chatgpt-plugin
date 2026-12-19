@@ -6,6 +6,8 @@ use obsidian_videos::{Analyzer, Attempt};
 pub struct Progress {
     pub enabled: bool,
     pub model: Option<String>,
+    pub reference_mode: Option<obsidian_videos::ReferenceMode>,
+    pub max_output_tokens: Option<u32>,
     pub max_duration_seconds: u32,
     pub max_videos_per_day: u32,
     pub max_video_seconds_per_day: Option<u32>,
@@ -207,9 +209,11 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::R
             jobs.analysis = Progress {
                 enabled: true,
                 model: Some(settings.model.clone()),
+                reference_mode: Some(settings.reference_mode),
+                max_output_tokens: Some(settings.max_output_tokens),
                 max_duration_seconds: settings.max_duration_seconds,
                 max_videos_per_day: settings.max_videos_per_day,
-                max_video_seconds_per_day: settings.max_video_seconds_per_day,
+                max_video_seconds_per_day: Some(settings.max_video_seconds_per_day),
                 ..Default::default()
             };
         }

@@ -499,17 +499,26 @@ errors or misleading instructions. It is not a verified transcript.
    videoMetadata: [youtube]
    videoAnalysis:
      provider: gemini
-     model: gemini-3.1-flash-lite
-     maxDurationSeconds: 900
-     maxVideosPerDay: 5
-     maxOutputTokens: 2048
+     model: gemini-3.8-flash
+     referenceMode: auto
+     maxDurationSeconds: 7200
+     maxVideosPerDay: 60
+     maxVideoSecondsPerDay: 21600
+     maxOutputTokens: 8192
      # prompt: "Describe the visible workflow, tools and spoken explanations."
    ```
 
-4. Run `python tools/deploy.py`. The four settings after `provider` show
+4. Run `python tools/deploy.py`. The six settings after `provider` show
    the defaults. For standalone config use the per-vault map and
    `geminiApiKeyFile` in [config.example.yaml](config.example.yaml).
    Keep prompts free of secrets. Helm stores them in a ConfigMap.
+
+`referenceMode` selects how Gemini processes the video part of a
+[`generateContent` request](https://ai.google.dev/api/generate-content).
+Use `auto` for provider selection, `static` for fixed-rate frame sampling or
+`agentic` for model-directed navigation. Choose a mode the selected model
+supports. The worker submits one standard request per uncached video in the
+background. The YouTube metadata batching window is independent of Gemini.
 
 **Privacy and cost.** Anyone who can edit these notes can trigger requests.
 The background worker uses the published visibility, live broadcast flag
@@ -520,11 +529,12 @@ Unknown, zero and over-limit durations are skipped. The
 receives a canonical public YouTube URL, duration bound and prompt.
 Note contents, original URL parameters and paths stay local. Google lists
 different data-use terms for free and paid tiers on its
-[pricing page](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite).
+[pricing page](https://ai.google.dev/gemini-api/docs/pricing).
 
-**Budgeting short clips and longer tutorials.** You can set an optional
-`maxVideoSecondsPerDay` (1–7,200,000) alongside `maxVideosPerDay`. Set
-both on the vault's `videoAnalysis` entry. For example, a 30-minute pool
+**Budgeting short clips and longer tutorials.** Each vault defaults to
+60 requests and six hours of video per UTC day, with two hours per video.
+Adjust `maxVideoSecondsPerDay` (1–7,200,000) and `maxVideosPerDay` on its
+`videoAnalysis` entry. For example, a 30-minute pool
 with a 60-request ceiling allows 60 ten-second clips, 30 one-minute clips,
 two 15-minute tutorials or a mixture. The request cap bounds the number of
 prompts and responses. The time cap bounds video and audio input. Neither
@@ -544,8 +554,7 @@ If only part of today's seconds remain, the worker defers videos that
 do not fit (`daily_duration_limit`) until midnight UTC and continues
 checking shorter clips. An uncached video longer than the entire daily
 allowance is skipped (`exceeds_daily_duration`). The request cap alone
-produces `daily_limit`. Cache hits use neither allowance. Omitting the
-seconds setting retains the existing request cap (five by default).
+produces `daily_limit`. Cache hits use neither allowance.
 
 Redis tracks attempts and seconds per vault per UTC day. Restarting the
 reader or changing settings preserves both counters. Durations for requests
@@ -555,7 +564,9 @@ the request cap. Deleting Redis data or renaming the vault resets both. The limi
 and 8,192 UTF-8 bytes per prompt. Dollar costs vary by model and usage.
 The worker skips paid calls if it cannot reserve the result and daily allowance.
 Successful analyses persist in Redis by vault, provider, video ID, duration,
-model, prompt and output limit. Changing these inputs selects a fresh entry.
+model, reference mode, prompt and output limit. Changing these inputs selects
+a fresh entry. Results from before explicit mode selection are recomputed
+on the next eligible scan and count toward the daily limits.
 A same-length edit to a video with an unchanged ID can leave a cached result
 stale. Removing an embed drops its search passage but keeps the cached result.
 

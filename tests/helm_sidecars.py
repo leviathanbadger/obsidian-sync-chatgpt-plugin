@@ -159,11 +159,18 @@ def validate_chart(cli, vaults):
     gemini = {"provider": "gemini", "maxVideoSecondsPerDay": 1800}
     analyzed = [dict(videos[0], videoAnalysis=gemini), second]
     assert render(analyzed) == 0
+    for mode in ["auto", "static", "agentic"]:
+        configured = dict(videos[0], videoAnalysis={**gemini, "referenceMode": mode})
+        manifest = subprocess.check_output(
+            [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
+            input=json.dumps({"vaults": [configured]}))
+        assert f'"referenceMode":"{mode}"' in manifest
     assert render([dict(first, videoAnalysis=gemini)]) != 0
     assert render(analyzed, redis={"enabled": False}) != 0
     for name in ["obsidian-mcp-openai", "obsidian-mcp-youtube", second["headless"]["secretName"]]:
         assert render(analyzed, gemini={"secretName": name}) != 0
-    for invalid in [{}, {"provider": "other"}, {"maxVideosPerDay": 0}, {"maxOutputTokens": 8193},
+    for invalid in [{}, {"provider": "other"}, {"referenceMode": "unknown"},
+                    {"maxVideosPerDay": 0}, {"maxOutputTokens": 8193},
                     {"maxVideoSecondsPerDay": 0}, {"maxVideoSecondsPerDay": 7200001},
                     {"maxDurationSeconds": 7201}, {"prompt": "😀" * 2049}, {"model": "gemini-../host"}]:
         assert render([dict(videos[0], videoAnalysis={**gemini, **invalid} if invalid else {})]) != 0
