@@ -17,31 +17,35 @@ pub struct Hit {
 }
 
 #[derive(Default)]
-struct Score {
+struct Score<'a> {
     value: f64,
     best: f64,
     offset: Option<usize>,
-    matched: Vec<String>,
+    matched: Vec<&'a str>,
 }
 
 /// A strong filename match can rank a document even when a different
 /// inflection supplies the best readable passage in its body.
 #[derive(Default)]
-struct TermMatch {
+struct TermMatch<'a> {
     value: f64,
     body_value: f64,
     offset: Option<usize>,
-    form: String,
+    form: &'a str,
 }
 
 impl Index {
-    fn variants(&self, word: &str, eligible: &impl Fn(&FileId) -> bool) -> BTreeMap<String, f64> {
+    fn variants<'a>(
+        &'a self,
+        word: &str,
+        eligible: &impl Fn(&FileId) -> bool,
+    ) -> BTreeMap<&'a str, f64> {
         let in_scope = |form: &str| self.postings[form].keys().any(|file| eligible(file));
-        let mut weights = BTreeMap::<String, f64>::new();
+        let mut weights = BTreeMap::<&str, f64>::new();
         let mut expand = |root: &str, weight: f64| {
             if let Some(forms) = self.forms.get(root) {
                 for form in forms {
-                    let w = weights.entry(form.clone()).or_default();
+                    let w = weights.entry(form.as_str()).or_default();
                     *w = w.max(weight);
                 }
             }
@@ -52,32 +56,28 @@ impl Index {
                 expand(synonym, 0.46);
             }
         }
-        if self.postings.contains_key(word) {
-            weights.insert(word.to_owned(), 1.0);
+        if let Some((key, _)) = self.postings.get_key_value(word) {
+            weights.insert(key, 1.0);
         }
 
         // Only correct unknown words. Score adjacent transpositions as one edit.
-        let len = word.chars().count();
-        if (4..=32).contains(&len)
-            && word.chars().all(char::is_alphabetic)
+        if let Some(spelling) = crate::spelling::Spelling::new(word)
             && !weights
                 .iter()
                 .any(|(form, &weight)| weight >= 0.88 && in_scope(form))
         {
-            let max_edits = if len >= 8 { 2 } else { 1 };
             let mut nearby = Vec::new();
             for (candidate, forms) in &self.forms {
-                if len.abs_diff(candidate.chars().count()) <= max_edits {
-                    let edits = strsim::osa_distance(word, candidate);
-                    if edits <= max_edits && forms.iter().any(|form| in_scope(form)) {
-                        nearby.push((edits, candidate));
-                    }
+                if let Some(edits) = spelling.edits(candidate)
+                    && forms.iter().any(|form| in_scope(form))
+                {
+                    nearby.push((edits, candidate));
                 }
             }
             nearby.sort_unstable();
             for (edits, candidate) in nearby.into_iter().take(8) {
                 for form in &self.forms[candidate] {
-                    let w = weights.entry(form.clone()).or_default();
+                    let w = weights.entry(form.as_str()).or_default();
                     *w = w.max(if edits == 1 { 0.68 } else { 0.50 });
                 }
             }
@@ -94,8 +94,8 @@ impl Index {
             if pair[0] == pair[1] {
                 continue;
             }
-            let left = &self.postings[&pair[0]][file].offsets;
-            let right = &self.postings[&pair[1]][file].offsets;
+            let left = &self.postings[pair[0]][file].offsets;
+            let right = &self.postings[pair[1]][file].offsets;
             let mut before = left.iter().copied().peekable();
             let mut start = None;
             let mut best = 0.0_f64;
@@ -177,6 +177,9 @@ impl Index {
         } else {
             (self.docs.len(), self.total_len)
         };
+        if count == 0 {
+            return Ok(Vec::new());
+        }
         let n = count as f64;
         let average = (length as f64 / n.max(1.0)).max(1.0);
         let mut scores = HashMap::<&FileId, Score>::new();
@@ -190,7 +193,7 @@ impl Index {
         for word in &terms {
             let mut best = HashMap::new();
             for (form, weight) in self.variants(word, &eligible) {
-                for (file, posting) in &self.postings[&form] {
+                for (file, posting) in &self.postings[form] {
                     if !eligible(file) {
                         continue;
                     }
@@ -203,10 +206,10 @@ impl Index {
                         if value > current.body_value {
                             current.body_value = value;
                             current.offset = Some(offset);
-                            current.form.clone_from(&form);
+                            current.form = form;
                         }
                     } else if current.offset.is_none() && value > current.value {
-                        current.form.clone_from(&form);
+                        current.form = form;
                     }
                     current.value = current.value.max(value);
                 }
@@ -233,17 +236,21 @@ impl Index {
                 score.offset = Some(offset);
             }
         }
-        ranked.sort_unstable_by(|(a, x), (b, y)| y.value.total_cmp(&x.value).then(a.cmp(b)));
+        // Partition first: only the returned page needs a complete sort.
+        let order = |(a, x): &(&FileId, Score), (b, y): &(&FileId, Score)| {
+            y.value.total_cmp(&x.value).then_with(|| a.cmp(b))
+        };
+        if ranked.len() > limit {
+            ranked.select_nth_unstable_by(limit, order);
+            ranked.truncate(limit);
+        }
+        ranked.sort_unstable_by(order);
         Ok(ranked
             .into_iter()
-            .take(limit)
             .map(|(file, score)| {
                 let document = &self.docs[file];
                 let matched = score.offset.unwrap_or(0);
-                let passage = document
-                    .metadata
-                    .passages(document.text.len())
-                    .find(|(base, _, caption)| (*base..*base + caption.len()).contains(&matched));
+                let passage = document.metadata.caption_at(document.text.len(), matched);
                 let (text, offset, image_index) = match passage {
                     Some((base, index, caption)) => (caption, matched - base, Some(index)),
                     None => {
@@ -264,7 +271,7 @@ impl Index {
                     file: file.clone(),
                     revision: document.metadata.revision.clone(),
                     score: score.value,
-                    matched_terms: score.matched,
+                    matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
                     image_index,
                     snippet: text[start..].chars().take(240).collect(),
                     line: score.offset.map(|i| match &document.metadata.structure {

@@ -56,6 +56,13 @@ impl Metadata {
             })
     }
 
+    pub fn caption_at(&self, len: usize, offset: usize) -> Option<(usize, usize, &str)> {
+        let image = captions::image_at(len, offset)?;
+        let base = captions::start(len, image);
+        let caption = self.captions.get(&image)?;
+        (offset < base + caption.len()).then_some((base, image, caption))
+    }
+
     pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, usize, &str)> {
         self.captions
             .iter()

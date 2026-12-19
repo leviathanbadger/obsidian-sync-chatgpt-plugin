@@ -152,3 +152,24 @@ fn prefers_nearby_terms_and_shows_the_relevant_passage() {
     assert!(hits[0].snippet.contains("garden party"));
     assert!(hits[0].score > hits[1].score);
 }
+
+#[test]
+fn limiting_ties_preserves_full_ranking_and_vault_totals_after_removal() {
+    let mut index = Index::default();
+    for i in (0..100).rev() {
+        index.insert(file("A", &format!("{i:03}.md")), "boats".to_owned());
+    }
+    index.insert(file("B", "other.md"), "boat ".repeat(300));
+    for i in 0..25 {
+        index.remove(&file("A", &format!("{i:03}.md")));
+    }
+    let first = index.search("boat", Some("A"), 5).unwrap();
+    assert_eq!(
+        first
+            .iter()
+            .map(|hit| hit.file.path.as_str())
+            .collect::<Vec<_>>(),
+        ["025.md", "026.md", "027.md", "028.md", "029.md"]
+    );
+    assert!(first.iter().all(|hit| hit.matched_terms == ["boats"]));
+}

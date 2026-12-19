@@ -7,6 +7,7 @@ mod inventory;
 mod language;
 pub mod links;
 mod ranking;
+mod spelling;
 mod status;
 mod watcher;
 

@@ -9,6 +9,10 @@ pub(super) fn start(body_len: usize, image: usize) -> usize {
     body_len + GAP + image * (MAX_CAPTION_BYTES + GAP)
 }
 
+pub(super) fn image_at(body_len: usize, offset: usize) -> Option<usize> {
+    Some(offset.checked_sub(body_len + GAP)? / (MAX_CAPTION_BYTES + GAP))
+}
+
 impl Index {
     /// Change only terms in the old and new captions. A spelling can also
     /// occur in the filename, the body, or several other captions.
