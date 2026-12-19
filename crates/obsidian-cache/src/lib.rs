@@ -54,6 +54,20 @@ impl From<redis::RedisError> for CacheError {
 #[derive(Clone)]
 pub struct ResultCache(Client);
 
+/// A miss can be computed only after acquiring its own expiring lease.
+pub enum Entry {
+    Cached(String),
+    Reserved(Reservation),
+}
+
+/// Publish once, or release with None if the computation failed.
+#[must_use]
+pub struct Reservation {
+    cache: ResultCache,
+    key: String,
+    owner: String,
+}
+
 impl ResultCache {
     /// No fallback to a network listener or an unguarded paid computation.
     pub fn configured() -> Result<Self, CacheError> {
@@ -96,11 +110,24 @@ impl ResultCache {
         seconds: Option<std::num::NonZeroU64>,
         compute: impl FnOnce() -> Option<String>,
     ) -> Result<String, CacheError> {
+        match self.reserve(key)? {
+            Entry::Cached(value) => Ok(value),
+            Entry::Reserved(lease) => lease.finish(compute(), seconds),
+        }
+    }
+
+    /// Read without holding a lease during a batching window.
+    pub fn get(&self, key: &CacheKey) -> Result<Option<String>, CacheError> {
+        lookup(&mut self.connect()?, key)
+    }
+
+    /// Recheck the result and acquire a lease immediately before computing.
+    pub fn reserve(&self, key: &CacheKey) -> Result<Entry, CacheError> {
         let mut connection = self.connect()?;
         // Reads still work at the noeviction memory limit, even when Redis
         // refuses all writes. Make a reservation only on a miss.
         if let Some(value) = lookup(&mut connection, key)? {
-            return Ok(value);
+            return Ok(Entry::Cached(value));
         }
         let owner = format!("pending:{}", Uuid::new_v4());
         // Never ask SET to return the previous, potentially unbounded value.
@@ -114,10 +141,25 @@ impl ResultCache {
         if acquired.as_deref() != Some("OK") {
             // A competing writer won. An empty or expired entry does not
             // grant ownership and must never start a paid computation.
-            return lookup(&mut connection, key)?.ok_or(CacheError::Busy);
+            return lookup(&mut connection, key)?
+                .map(Entry::Cached)
+                .ok_or(CacheError::Busy);
         }
-        drop(connection);
-        let result = compute().filter(|s| valid(s));
+        Ok(Entry::Reserved(Reservation {
+            cache: self.clone(),
+            key: key.0.clone(),
+            owner,
+        }))
+    }
+}
+
+impl Reservation {
+    pub fn finish(
+        self,
+        result: Option<String>,
+        seconds: Option<std::num::NonZeroU64>,
+    ) -> Result<String, CacheError> {
+        let result = result.filter(|s| valid(s));
         let encoded = result
             .as_ref()
             .map(|s| format!("ready:{s}"))
@@ -125,11 +167,11 @@ impl ResultCache {
         let published: bool = cmd("EVAL")
             .arg(FINISH)
             .arg(1)
-            .arg(&key.0)
-            .arg(owner)
+            .arg(self.key)
+            .arg(self.owner)
             .arg(encoded)
             .arg(seconds.map_or(0, |s| s.get()))
-            .query(&mut self.connect()?)?;
+            .query(&mut self.cache.connect()?)?;
         if !published {
             return Err(CacheError::Expired);
         }

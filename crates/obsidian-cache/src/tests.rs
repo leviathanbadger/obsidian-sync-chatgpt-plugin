@@ -64,6 +64,23 @@ fn redis_reservations_and_results() {
     let remaining = cmd("TTL").arg(&expiring.0).query::<i64>(&mut conn).unwrap();
     assert!((1..=60).contains(&remaining));
 
+    // Each member of a batch has an independent lease, including failures.
+    let a = CacheKey::new("Example", "batch", "v1", b"a");
+    let b = CacheKey::new("Example", "batch", "v1", b"b");
+    assert_eq!(cache.get(&a).unwrap(), None);
+    let Entry::Reserved(first) = cache.reserve(&a).unwrap() else {
+        panic!()
+    };
+    let Entry::Reserved(second) = cache.reserve(&b).unwrap() else {
+        panic!()
+    };
+    assert!(matches!(cache.reserve(&a), Err(CacheError::Busy)));
+    second.finish(Some("metadata".into()), ttl).unwrap();
+    assert_eq!(first.finish(None, ttl), Err(CacheError::Invalid));
+    assert!(cache.get(&a).unwrap().is_none());
+    assert!(matches!(cache.reserve(&b).unwrap(), Entry::Cached(s) if s == "metadata"));
+    assert_eq!(cache.get(&b).unwrap().as_deref(), Some("metadata"));
+
     let other = CacheKey::new("Example", "model", "v2", b"synthetic image");
     for value in [None, Some(" ".into()), Some("x".repeat(MAX_BYTES + 1))] {
         assert_eq!(
