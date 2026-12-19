@@ -63,6 +63,7 @@ def check(deployment, note):
 
         wait_for(lambda: progress()["analysis"]["ready"] == 1)
         assert progress()["analysis"]["cache_hits"] == 1
+        assert progress()["analysis"]["max_video_seconds_per_day"] == 180
         assert progress()["analysis"]["model"] == "gemini-3.1-flash-lite"
         assert progress()["ready"] == 1
         assert progress()["tracked"] == 1 and progress()["cache_hits"] == 1
@@ -96,7 +97,9 @@ def check(deployment, note):
 
         # Old metadata lacking visibility and overlong videos must not reach Gemini.
         for record, reason in [(dict(DATA, public_recording=None), "public_recording_required"),
-                               (dict(DATA, duration="PT16M"), "duration_limit"), (DATA, "key_unavailable")]:
+                               (dict(DATA, duration="PT16M"), "duration_limit"),
+                               (dict(DATA, duration="PT3M1S"), "exceeds_daily_duration"),
+                               (DATA, "key_unavailable")]:
             other = "zzzzz12345X"
             seed(deployment, other, record)
             note.write_text(f"![](https://youtu.be/{other})", encoding="utf-8")
@@ -139,7 +142,8 @@ def main():
                   "redis": {"storage": "128Mi", "maxMemoryMiB": 32},
                   "youtube": {"secretName": release}, "gemini": {"secretName": release + "-gemini"},
                   "vaults": [{"name": "Fixture", "hostPath": mount, "videoMetadata": ["youtube"],
-                              "videoAnalysis": {"provider": "gemini", "prompt": "Describe"}}]}
+                              "videoAnalysis": {"provider": "gemini", "prompt": "Describe",
+                                                "maxVideoSecondsPerDay": 180}}]}
         for secret in [release, release + "-gemini"]:
             subprocess.run([*KUBE, "create", "secret", "generic", secret,
                             "--from-literal=apiKey=REPLACE_ME"], check=True)

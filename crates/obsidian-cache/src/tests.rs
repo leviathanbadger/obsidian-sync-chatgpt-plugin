@@ -17,7 +17,10 @@ fn redis_full_cache() {
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     let key = CacheKey::new("Example", "model", "v1", b"synthetic image");
     let miss = CacheKey::new("Example", "model", "v3", b"new");
-    assert_eq!(cache.spend_daily(&miss, 1), Err(CacheError::Unavailable));
+    assert_eq!(
+        cache.spend_daily(&miss, 1, 10, Some(20)),
+        Err(CacheError::Unavailable)
+    );
     let never = || panic!("unexpected paid call");
     assert_eq!(
         cache.get_or_compute(&key, never).unwrap(),
@@ -36,17 +39,38 @@ fn redis_reservations_and_results() {
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     assert!(cache.healthy());
     let budget = CacheKey::new("Example", "analysis-budget", "v1", b"");
-    assert_eq!(cache.spend_daily(&budget, 2), Ok(None));
-    assert_eq!(cache.clone().spend_daily(&budget, 2), Ok(None));
-    let wait = cache.spend_daily(&budget, 2).unwrap().unwrap().as_secs();
-    assert!((1..=86400).contains(&wait));
-    let expiry: u64 = cmd("TTL")
-        .arg(format!("daily:{}", budget.0))
-        .query(&mut cache.connect().unwrap())
-        .unwrap();
-    assert!(expiry.abs_diff(wait) <= 1);
+    // One minute left after a 14-minute tutorial. A rejected video must
+    // leave the remaining seconds and request slots usable by short clips.
+    assert_eq!(cache.spend_daily(&budget, 3, 840, None), Ok(None));
+    // Reopen the cache as a replacement reader would.
+    drop(cache);
+    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    let reserve = |seconds| cache.spend_daily(&budget, 3, seconds, Some(900)).unwrap();
+    assert!(matches!(reserve(61), Some(DailyLimit::Units(_))));
+    assert_eq!(reserve(10), None);
+    assert_eq!(reserve(50), None);
+    assert!(matches!(
+        cache.spend_daily(&budget, 4, 1, Some(900)),
+        Ok(Some(DailyLimit::Units(_)))
+    ));
+    let Some(DailyLimit::Attempts(delay)) = cache.spend_daily(&budget, 3, 1, None).unwrap() else {
+        panic!()
+    };
+    assert!((1..=86400).contains(&delay.as_secs()));
+    for prefix in ["daily", "daily-units"] {
+        let expiry: u64 = cmd("TTL")
+            .arg(format!("{prefix}:{}", budget.0))
+            .query(&mut cache.connect().unwrap())
+            .unwrap();
+        assert!(expiry.abs_diff(delay.as_secs()) <= 1);
+    }
     assert_eq!(
-        cache.spend_daily(&CacheKey::new("Other", "analysis-budget", "v1", b""), 2),
+        cache.spend_daily(
+            &CacheKey::new("Other", "analysis-budget", "v1", b""),
+            3,
+            900,
+            Some(900)
+        ),
         Ok(None)
     );
     let stats = cache.stats().unwrap();

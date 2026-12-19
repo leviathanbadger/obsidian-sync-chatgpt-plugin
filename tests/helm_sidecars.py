@@ -129,7 +129,7 @@ def validate_chart(cli, vaults):
     def render(entries, *, kube_version=None, **values):
         version = ["--kube-version", kube_version] if kube_version else []
         return subprocess.run(
-            [cli, "template", "fixture", deploy.CHART, *version, "-f", "-"], text=True,
+            [cli, "template", "fixture", deploy.CHART, *version, "-f", "-"], encoding="utf-8",
             input=json.dumps({"vaults": entries, **values}), capture_output=True,
         ).returncode
 
@@ -156,7 +156,7 @@ def validate_chart(cli, vaults):
     assert render(videos, youtube={"secretName": "obsidian-mcp-openai"}) != 0
     for invalid in [[], ["unknown"], ["youtube", "youtube"]]:
         assert render([dict(first, videoMetadata=invalid)]) != 0
-    gemini = {"provider": "gemini"}
+    gemini = {"provider": "gemini", "maxVideoSecondsPerDay": 1800}
     analyzed = [dict(videos[0], videoAnalysis=gemini), second]
     assert render(analyzed) == 0
     assert render([dict(first, videoAnalysis=gemini)]) != 0
@@ -164,6 +164,7 @@ def validate_chart(cli, vaults):
     for name in ["obsidian-mcp-openai", "obsidian-mcp-youtube", second["headless"]["secretName"]]:
         assert render(analyzed, gemini={"secretName": name}) != 0
     for invalid in [{}, {"provider": "other"}, {"maxVideosPerDay": 0}, {"maxOutputTokens": 8193},
+                    {"maxVideoSecondsPerDay": 0}, {"maxVideoSecondsPerDay": 7200001},
                     {"maxDurationSeconds": 7201}, {"prompt": "😀" * 2049}, {"model": "gemini-../host"}]:
         assert render([dict(videos[0], videoAnalysis={**gemini, **invalid} if invalid else {})]) != 0
     analysis = {"provider": "openai"}

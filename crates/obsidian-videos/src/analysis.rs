@@ -1,6 +1,6 @@
 //! Per-vault policy, cache identity and daily spending guards.
 use super::{Metadata, gemini, read_key};
-use obsidian_cache::{CacheKey, KeyPrefix, ResultCache};
+use obsidian_cache::{CacheKey, DailyLimit, KeyPrefix, ResultCache};
 use obsidian_markdown::VideoId;
 use serde::Deserialize;
 use std::{
@@ -26,6 +26,7 @@ pub struct Settings {
     pub max_duration_seconds: u32,
     #[serde(default = "daily")]
     pub max_videos_per_day: u32,
+    pub max_video_seconds_per_day: Option<u32>,
 }
 
 #[derive(Deserialize)]
@@ -63,6 +64,9 @@ impl Settings {
             && (128..=8192).contains(&self.max_output_tokens)
             && (1..=7200).contains(&self.max_duration_seconds)
             && (1..=1000).contains(&self.max_videos_per_day)
+            && self
+                .max_video_seconds_per_day
+                .is_none_or(|v| (1..=7_200_000).contains(&v))
     }
 
     fn key(&self, vault: &str, id: &VideoId, seconds: u32) -> CacheKey {
@@ -170,15 +174,30 @@ impl Analyzer {
                         activity.retry_after = Some(wait);
                         return Err("provider_paused");
                     }
+                    if settings
+                        .max_video_seconds_per_day
+                        .is_some_and(|limit| seconds > limit)
+                    {
+                        return Err("exceeds_daily_duration");
+                    }
                     let secret = read_key(&self.key)?;
                     let budget = CacheKey::new(vault, "video-analysis-daily", "v1", b"");
-                    if let Some(wait) = self
+                    if let Some(limit) = self
                         .cache
-                        .spend_daily(&budget, settings.max_videos_per_day)
+                        .spend_daily(
+                            &budget,
+                            settings.max_videos_per_day,
+                            seconds,
+                            settings.max_video_seconds_per_day,
+                        )
                         .map_err(|_| "cache_unavailable")?
                     {
+                        let (wait, reason) = match limit {
+                            DailyLimit::Attempts(delay) => (delay, "daily_limit"),
+                            DailyLimit::Units(delay) => (delay, "daily_duration_limit"),
+                        };
                         activity.retry_after = Some(wait);
-                        return Err("daily_limit");
+                        return Err(reason);
                     }
                     activity.requested = true;
                     match settings.provider {
@@ -251,7 +270,12 @@ mod tests {
         let id = VideoId::Youtube("aBc_1234-XY".into());
         let k = s.key("A", &id, 120);
         assert!(k != s.key("B", &id, 120));
+        assert_eq!(s.max_video_seconds_per_day, None);
         s.max_videos_per_day = 7;
+        s.max_video_seconds_per_day = Some(0);
+        assert!(!s.valid());
+        s.max_video_seconds_per_day = Some(1800);
+        assert!(s.valid());
         assert!(k == s.key("A", &id, 120));
         s.prompt.push('!');
         assert!(k != s.key("A", &id, 120));

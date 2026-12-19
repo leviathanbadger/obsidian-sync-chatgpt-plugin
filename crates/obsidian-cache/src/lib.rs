@@ -68,6 +68,13 @@ pub struct Reservation {
     owner: String,
 }
 
+/// Which limit would be exceeded and the time until the next UTC day.
+#[derive(Debug, PartialEq, Eq)]
+pub enum DailyLimit {
+    Attempts(Duration),
+    Units(Duration),
+}
+
 impl ResultCache {
     /// No fallback to a network listener or an unguarded paid computation.
     pub fn configured() -> Result<Self, CacheError> {
@@ -85,24 +92,44 @@ impl ResultCache {
         Ok(connection)
     }
 
-    /// Atomically spend one attempt, resetting at UTC midnight on Redis's
-    /// clock. Timeouts and failed requests intentionally do not refund it.
-    /// Returns the wait until reset if the budget is already exhausted.
-    pub fn spend_daily(&self, key: &CacheKey, limit: u32) -> Result<Option<Duration>, CacheError> {
+    /// Reserve both an attempt and its cost, or neither. Even without a
+    /// cost limit, track units so a mid-day settings change preserves usage.
+    /// Errors and timeouts do not refund a reservation.
+    pub fn spend_daily(
+        &self,
+        key: &CacheKey,
+        max_attempts: u32,
+        units: u32,
+        max_units: Option<u32>,
+    ) -> Result<Option<DailyLimit>, CacheError> {
         const SPEND: &str = r#"
-local wait = 86400 - tonumber(redis.call('TIME')[1]) % 86400
+local now = tonumber(redis.call('TIME')[1])
+local wait = 86400 - now % 86400
 local count = tonumber(redis.call('GET', KEYS[1]) or '0')
+local spent = tonumber(redis.call('GET', KEYS[2]) or '0')
+local total = spent + tonumber(ARGV[2])
 if count >= tonumber(ARGV[1]) then return wait end
-redis.call('SET', KEYS[1], count + 1, 'EX', wait)
+if ARGV[3] ~= '' and total > tonumber(ARGV[3]) then return -wait end
+redis.call('MSET', KEYS[1], count + 1, KEYS[2], total)
+redis.call('EXPIREAT', KEYS[1], now + wait)
+redis.call('EXPIREAT', KEYS[2], now + wait)
 return 0
 "#;
-        let wait: u64 = cmd("EVAL")
+        let wait: i64 = cmd("EVAL")
             .arg(SPEND)
-            .arg(1)
+            .arg(2)
             .arg(format!("daily:{}", key.0))
-            .arg(limit)
+            .arg(format!("daily-units:{}", key.0))
+            .arg(max_attempts)
+            .arg(units)
+            .arg(max_units.map(|v| v.to_string()).unwrap_or_default())
             .query(&mut self.connect()?)?;
-        Ok((wait > 0).then(|| Duration::from_secs(wait)))
+        let reset = Duration::from_secs(wait.unsigned_abs());
+        Ok(match wait {
+            0 => None,
+            1.. => Some(DailyLimit::Attempts(reset)),
+            _ => Some(DailyLimit::Units(reset)),
+        })
     }
 
     pub fn healthy(&self) -> bool {

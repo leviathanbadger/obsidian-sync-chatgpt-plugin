@@ -492,9 +492,35 @@ Note contents, original URL parameters and paths stay local. Google lists
 different data-use terms for free and paid tiers on its
 [pricing page](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite).
 
-Redis counts attempts per vault per UTC day, including failed requests.
-Restarting the reader or changing analysis options preserves the counter.
-Deleting the Redis data or renaming the vault resets it. The limits are
+**Budgeting short clips and longer tutorials.** You can set an optional
+`maxVideoSecondsPerDay` (1–7,200,000) alongside `maxVideosPerDay`. Set
+both on the vault's `videoAnalysis` entry. For example, a 30-minute pool
+with a 60-request ceiling allows 60 ten-second clips, 30 one-minute clips,
+two 15-minute tutorials or a mixture. The request cap bounds the number of
+prompts and responses. The time cap bounds video and audio input. Neither
+guarantees a particular bill.
+
+```yaml
+videoAnalysis:
+  provider: gemini
+  maxDurationSeconds: 900
+  maxVideosPerDay: 60
+  maxVideoSecondsPerDay: 1800
+```
+
+Each uncached attempt reserves one request and the video's full duration
+from YouTube metadata in one Redis operation. Failed calls still count.
+If only part of today's seconds remain, the worker defers videos that
+do not fit (`daily_duration_limit`) until midnight UTC and continues
+checking shorter clips. An uncached video longer than the entire daily
+allowance is skipped (`exceeds_daily_duration`). The request cap alone
+produces `daily_limit`. Cache hits use neither allowance. Omitting the
+seconds setting retains the existing request cap (five by default).
+
+Redis tracks attempts and seconds per vault per UTC day. Restarting the
+reader or changing settings preserves both counters. Durations for requests
+made before upgrading to this version are unknown and count only toward
+the request cap. Deleting Redis data or renaming the vault resets both. The limits are
 1–1,000 attempts per day, 1–7,200 seconds per video, 128–8,192 output tokens
 and 8,192 UTF-8 bytes per prompt. Dollar costs vary by model and usage.
 The worker skips paid calls if it cannot reserve the result and daily allowance.

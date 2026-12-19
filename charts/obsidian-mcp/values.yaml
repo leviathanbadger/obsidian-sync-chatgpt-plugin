@@ -13,6 +13,7 @@ vaults:
     #   model: gemini-3.1-flash-lite
     #   maxDurationSeconds: 900
     #   maxVideosPerDay: 5
+    #   maxVideoSecondsPerDay: 1800  # Optional, independent of the request cap.
     #   maxOutputTokens: 2048
     #   prompt: "Summarize the recording for full-text search."
     # Optional per vault. Omit imageAnalysis to disable image analysis.

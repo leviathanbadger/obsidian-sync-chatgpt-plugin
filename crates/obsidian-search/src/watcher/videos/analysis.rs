@@ -8,6 +8,7 @@ pub struct Progress {
     pub model: Option<String>,
     pub max_duration_seconds: u32,
     pub max_videos_per_day: u32,
+    pub max_video_seconds_per_day: Option<u32>,
     pub ready: usize,
     pub pending: usize,
     pub skipped: usize,
@@ -163,8 +164,19 @@ impl State {
                     reason: None,
                 };
             }
+            Err("exceeds_daily_duration") => {
+                analysis.next = None;
+                analysis.report = Report {
+                    status: Status::Skipped,
+                    text: None,
+                    reason: Some("exceeds_daily_duration"),
+                };
+            }
             Err(code) => {
-                let status = if matches!(code, "daily_limit" | "provider_paused") {
+                let status = if matches!(
+                    code,
+                    "daily_limit" | "daily_duration_limit" | "provider_paused"
+                ) {
                     Status::Deferred
                 } else {
                     Status::Failed
@@ -197,6 +209,7 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::R
                 model: Some(settings.model.clone()),
                 max_duration_seconds: settings.max_duration_seconds,
                 max_videos_per_day: settings.max_videos_per_day,
+                max_video_seconds_per_day: settings.max_video_seconds_per_day,
                 ..Default::default()
             };
         }
