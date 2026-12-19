@@ -4,7 +4,7 @@ use super::{
 };
 use jiff::civil::Date;
 use obsidian_search::WatchedIndex;
-use obsidian_vaults::{Vault, VaultError, content_revision, daily_dates};
+use obsidian_vaults::{DailyNotes, Vault, VaultError, content_revision, daily_dates};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
@@ -74,13 +74,19 @@ enum Day {
 }
 
 impl Days {
-    fn load(vault: &Vault, name: String, dates: Vec<Date>, read: bool) -> Result<Self, String> {
+    fn load(
+        vault: &Vault,
+        layout: &DailyNotes,
+        name: String,
+        dates: Vec<Date>,
+        read: bool,
+    ) -> Result<Self, String> {
         let mut budget = BatchBudget::new();
         let mut days = Vec::with_capacity(dates.len());
         for date in dates {
             let location = DayLocation {
                 date: date.to_string(),
-                path: vault.daily_path_for(date).map_err(|e| e.to_string())?,
+                path: layout.path(date).map_err(|e| e.to_string())?,
             };
             let day = match vault.read_file(&location.path) {
                 Ok(text) if read && !budget.reserve(text.len()) => Day::Error {
@@ -118,15 +124,16 @@ impl ListDailyNotes {
         if !(1..=31).contains(&limit) {
             return Err("Use a limit between 1 and 31".into());
         }
+        let layout = vault.daily_notes().map_err(|e| e.to_string())?;
         let page = Page::start(
             index,
             &self.vault,
-            ("daily", &self.start_date, &self.end_date),
+            ("daily", &self.start_date, &self.end_date, &layout),
             self.cursor.as_deref(),
         )?;
         let (range, more) = daily_dates(&self.start_date, &self.end_date, page.offset, limit)
             .map_err(|e| e.to_string())?;
-        let mut result = Days::load(vault, self.vault.clone(), range, false)?;
+        let mut result = Days::load(vault, &layout, self.vault.clone(), range, false)?;
         result.next_cursor = page.finish(result.days.len(), more)?;
         Ok(result)
     }
@@ -139,6 +146,7 @@ impl ReadDailyNotes {
         if more {
             return Err("Read at most 16 calendar days per request".into());
         }
-        Days::load(vault, self.vault, range, true)
+        let layout = vault.daily_notes().map_err(|e| e.to_string())?;
+        Days::load(vault, &layout, self.vault, range, true)
     }
 }

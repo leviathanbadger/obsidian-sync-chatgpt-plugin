@@ -1,13 +1,14 @@
 import { execFile } from "node:child_process";
 import { existsSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { promisify, stripVTControlCharacters } from "node:util";
-import { atomic, ensureDirectory, exportNotes, visibleName } from "./export.mjs";
+import { atomic, ensureDirectory, exportDailySettings, exportNotes, visibleName } from "./export.mjs";
 
 const replica = "/private/replica";
 const vault = process.env.VAULT;
 if (!visibleName(vault)) throw new Error("Invalid alias");
 const status = "/status/" + vault + ".json";
-const configured = "/private/configured-images-v1";
+const configured = "/private/configured-core-settings-v2";
+const fallbackLayout = JSON.parse(process.env.DAILY_NOTES || "{}");
 let lastSuccess = null;
 let revision = null;
 function progress() {
@@ -113,7 +114,8 @@ async function pull() {
       writeFileSync("/private/linked", "");
     }
     // Upgrade existing linked replicas locally without relinking or uploading.
-    await run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "image");
+    await run("ob", "sync-config", "--mode", "pull-only", "--configs", "core-plugin-data",
+              "--file-types", "image");
     await verify(run, id);
     writeFileSync(configured, "");
   }
@@ -124,13 +126,16 @@ async function pull() {
   }
   progress();
   let lastProgress = performance.now();
-  revision = await exportNotes(replica, "/export", signal, () => {
+  const beforeChange = () => {
     // Withdraw the previous confirmation before the first visible mutation.
     if (revision !== null) {
       revision = null;
       report("syncing");
     }
-  }, () => {
+  };
+  await exportDailySettings(replica, "/export", fallbackLayout, beforeChange);
+  signal.throwIfAborted();
+  revision = await exportNotes(replica, "/export", signal, beforeChange, () => {
     // Only actual traversal progress should keep a long export alive.
     if (performance.now() - lastProgress >= 15_000) {
       progress();
@@ -158,12 +163,5 @@ async function tick() {
   }
   progress();
   nextPull = setTimeout(tick, delay * 1000);
-}
-// The reader loads the layout once at startup. Never copy the replica's
-// settings, plugins or templates into the shared volume.
-ensureDirectory("/export/.obsidian");
-if (process.env.DAILY_NOTES) {
-  const { folder, format } = JSON.parse(process.env.DAILY_NOTES);
-  atomic("/export/.obsidian/daily-notes.json", JSON.stringify({ folder, format }));
 }
 tick();

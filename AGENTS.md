@@ -14,7 +14,8 @@ planned work. Keep working changes in focused local commits.
   private claim and Secret. Keep raw replicas, credentials and plugin code
   outside the reader. Never run Headless on a desktop-managed directory.
 - [Daily note layouts](docs/helm-headless.md#daily-note-layout) for replicas
-  come from Helm values. The reader loads them at startup. Compare the
+  use projected core plugin settings, with Helm values as a fallback if
+  missing. The reader loads the layout once per request. Compare the
   resolved path and contents with `read_file` when testing changes.
 - The Windows port-forward exposes `127.0.0.1:8765/mcp` without HTTP auth.
   Keep both ends on loopback. The [Gateway](tools/toolkit_gateway.py) exposes

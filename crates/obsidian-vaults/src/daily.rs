@@ -6,9 +6,10 @@ use serde::Deserialize;
 
 use crate::{VaultError, vault::read_text};
 
-#[derive(Debug, Default, Deserialize)]
+/// One request's layout. Keep every day on a page in the same folder and format.
+#[derive(Debug, Default, Deserialize, Hash)]
 #[serde(default)]
-pub(super) struct DailyNotes {
+pub struct DailyNotes {
     folder: String,
     format: String,
 }
@@ -35,7 +36,7 @@ impl DailyNotes {
         }
     }
 
-    pub(super) fn path(&self, date: Date) -> Result<String, VaultError> {
+    pub fn path(&self, date: Date) -> Result<String, VaultError> {
         if date.year() < 0 {
             return Err(VaultError::InvalidDate);
         }
@@ -66,11 +67,16 @@ impl DailyNotes {
             return Err(VaultError::DailySettings);
         }
         let folder = self.folder.trim_end_matches('/');
-        if folder.is_empty() {
-            Ok(format!("{stem}.md"))
+        let path = if folder.is_empty() {
+            format!("{stem}.md")
         } else {
-            Ok(format!("{folder}/{stem}.md"))
+            format!("{folder}/{stem}.md")
+        };
+        // Reject unsafe settings before returning even an expected missing path.
+        if !crate::visible_path(&path) {
+            return Err(VaultError::InvalidPath);
         }
+        Ok(path)
     }
 }
 

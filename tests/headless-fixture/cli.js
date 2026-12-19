@@ -23,7 +23,7 @@ switch (args[0]) {
   case "sync-config":
     assert.equal(arg("--mode"), "pull-only");
     assert.equal(arg("--file-types"), "image");
-    assert.equal(arg("--configs"), "");
+    assert.equal(arg("--configs"), "core-plugin-data");
     fs.writeFileSync("/private/mode", "pull-only");
     break;
   case "sync-status":
@@ -65,9 +65,11 @@ switch (args[0]) {
     fs.writeFileSync("credentials.json", "hidden");
     fs.mkdirSync(".obsidian", { recursive: true });
     fs.writeFileSync(".obsidian/Hidden.md", "hidden");
-    fs.writeFileSync(".obsidian/daily-notes.json", JSON.stringify({ folder: "Untrusted" }));
     fs.writeFileSync("2024-02-29.md", "Root " + name);
     if (name === "Second") {
+      fs.writeFileSync(".obsidian/daily-notes.json", JSON.stringify({
+        folder: "Daily Notes", format: "YYYY/MM/YYYY-MM-DD", template: "Private",
+      }));
       fs.mkdirSync("Daily Notes/2024/02", { recursive: true });
       fs.writeFileSync("Daily Notes/2024/02/2024-02-29.md", "Nested Second");
     }

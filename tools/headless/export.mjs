@@ -97,6 +97,54 @@ async function withDirectory(path, visit) {
   }
 }
 
+// The private replica may contain many core plugin files. Only project the
+// two strings consumed by date-based reads. An invalid layout disables those
+// reads (JSON null) instead of silently selecting a different note.
+function dailyLayout(value) {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const { folder = "", format = "" } = value;
+  if (typeof folder !== "string" || typeof format !== "string" ||
+      Buffer.byteLength(folder + format) > 4096) return null;
+  const dir = folder.replace(/\/+$/, "");
+  if ((folder && (!dir || !dir.split("/").every(visibleName))) ||
+      !/^[0-9YMD ./_-]*$/.test(format)) return null;
+  return { folder, format };
+}
+
+async function readLayout(replica, fallback) {
+  const settings = join(replica, ".obsidian");
+  const dir = lstatSync(settings, { throwIfNoEntry: false });
+  if (!dir) return dailyLayout(fallback);
+  if (!dir.isDirectory()) return null;
+  return withDirectory(settings, root => {
+    const path = join(root, "daily-notes.json");
+    const stat = lstatSync(path, { throwIfNoEntry: false });
+    if (!stat) return dailyLayout(fallback);
+    if (!stat.isFile()) return null;
+    const file = readRegular(path, 256 * 1024);
+    if (!file || !isUtf8(file.data)) return null;
+    try {
+      return dailyLayout(JSON.parse(file.data.toString().replace(/^\uFEFF/, "")));
+    } catch {
+      return null;
+    }
+  });
+}
+
+export async function exportDailySettings(source, target, fallback = {}, beforeChange = () => {}) {
+  const layout = await withDirectory(source, root => readLayout(root, fallback));
+  const data = Buffer.from(JSON.stringify(layout));
+  const settings = join(target, ".obsidian");
+  ensureDirectory(settings);
+  await withDirectory(settings, root => {
+    const path = join(root, "daily-notes.json");
+    const old = lstatSync(path, { throwIfNoEntry: false });
+    if (old?.isFile() && readRegular(path, data.length)?.data.equals(data)) return;
+    beforeChange();
+    atomic(path, data);
+  });
+}
+
 function reconcile(source, target, ...args) {
   return withDirectory(source, from =>
     withDirectory(target, to => reconcileDirectory(from, to, ...args)));

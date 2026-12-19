@@ -117,10 +117,20 @@ loopback. Pods are not an isolation boundary between their containers.
 
 ## Daily note layout
 
-Headless runs with settings sync disabled. For a non-default layout, copy
-just the Daily Notes folder and numeric date pattern from the desktop vault
-into the corresponding entry in `values.local.yaml`. For example, this entry
-resolves `2024-02-29` to `Daily Notes/2024-02-29.md`.
+Enable **Settings → Sync → Vault configuration sync → Core plugin settings**
+on the device where you configure Daily Notes. Follow the
+[Obsidian Sync instructions](https://obsidian.md/help/sync/settings) for
+reloading after changing sync options. The worker pulls `core-plugin-data`
+into its private replica. It publishes only `folder` and `format` from
+`.obsidian/daily-notes.json` into the reader's read-only export. Changes take
+effect on the next request after a successful pull. The reader never exposes
+the hidden folder to MCP tools. No template, plugin code or other settings
+files are copied into the export.
+
+Omit `headless.dailyNotes` when syncing these settings. If the remote
+settings file is absent, existing entries in `values.local.yaml` still
+provide a fallback. For example, the following fallback resolves
+`2024-02-29` to `Daily Notes/2024-02-29.md`.
 
 ```yaml
 vaults:
@@ -135,10 +145,9 @@ vaults:
 
 Both fields are optional. The defaults are the vault root and `YYYY-MM-DD`.
 Use a visible, vault-relative folder and a [supported numeric date pattern](../README.md#daily-notes).
-The worker generates only these fields in the export's hidden
-`.obsidian/daily-notes.json` before the reader starts. It never copies
-desktop settings, templates or plugin code. A later change to the desktop
-layout requires updating this entry and rerunning `python tools/deploy.py`.
+An existing synced file takes precedence as a whole, including empty settings.
+Malformed or unsafe settings disable date-based reads. Manual file reads
+remain available. Only changes to Helm fallback values require a redeploy.
 Verify that `read_daily_note` returns the same path and content as `read_file`.
 
 ## Behavior and failure modes
@@ -147,9 +156,10 @@ The [worker](../tools/headless/worker.mjs) checks remote ID, path, device
 and pull-only mode before every one-shot sync. It checks the CLI result
 and completion message, then [exports](../tools/headless/export.mjs) only
 visible UTF-8 Markdown up to 256 KiB and PNG, JPEG, GIF and WebP attachments
-up to 8 MiB. A one-time configuration upgrade enables image downloads on every pull.
+up to 8 MiB, plus the filtered daily layout. A one-time configuration upgrade
+enables image downloads and core plugin settings for existing replicas.
 Allow space for image downloads on each claim and for the exported copy.
-Links, hidden directories, settings and other attachments stay private.
+Filesystem links, all other hidden files and other attachments stay private.
 The export is atomic per file. Only text participates in the required search
 digest. [Image analysis](../README.md#optional-image-analysis) runs separately
 when explicitly configured for that vault.

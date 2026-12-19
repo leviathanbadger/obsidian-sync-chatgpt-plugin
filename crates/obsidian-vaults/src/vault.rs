@@ -27,7 +27,6 @@ pub fn image_type(path: &str) -> Option<&'static str> {
 #[derive(Debug)]
 pub struct Vault {
     root: Dir,
-    daily: Result<DailyNotes, VaultError>,
 }
 
 #[derive(Debug)]
@@ -59,10 +58,8 @@ pub struct Snapshot {
 impl Vault {
     pub(crate) fn open(parent: &Dir, name: &str) -> Result<Self, VaultError> {
         let root = obsidian_fs::open_child(parent, name)?;
-        let settings = obsidian_fs::open_settings(&root)?;
-        // Bad plugin settings should only disable date-based reads.
-        let daily = DailyNotes::load(&settings).map_err(|_| VaultError::DailySettings);
-        Ok(Self { root, daily })
+        obsidian_fs::open_settings(&root)?;
+        Ok(Self { root })
     }
 
     // Walk one component per handle so no intermediate symlink can redirect a read.
@@ -235,12 +232,15 @@ impl Vault {
     }
 
     pub fn daily_path_for(&self, date: jiff::civil::Date) -> Result<String, VaultError> {
-        let path = self.daily.as_ref().map_err(|e| *e)?.path(date)?;
-        // Reject unsafe settings before returning even an expected missing path.
-        if !visible_path(&path) {
-            return Err(VaultError::InvalidPath);
-        }
-        Ok(path)
+        self.daily_notes()?.path(date)
+    }
+
+    pub fn daily_notes(&self) -> Result<DailyNotes, VaultError> {
+        // Follow atomic updates and re-check the directory on each request.
+        obsidian_fs::open_settings(&self.root)
+            .map_err(|_| VaultError::DailySettings)
+            .and_then(|settings| DailyNotes::load(&settings))
+            .map_err(|_| VaultError::DailySettings)
     }
 
     pub fn read_daily_note(&self, date: &str) -> Result<(String, String), VaultError> {

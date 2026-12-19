@@ -126,8 +126,8 @@ ChatGPT → secure tunnel → Docker MCP Gateway → loopback port-forward
 ```
 
 The worker checks the remote identity and direction before each serialized
-pull. Keep settings sync disabled. The [daily note layout](helm-headless.md#daily-note-layout)
-comes from deployment values. The reader never mounts the private replica,
+pull. It syncs core plugin settings privately and exports only the
+[daily note layout](helm-headless.md#daily-note-layout). The reader never mounts the private replica,
 account credentials, or community plugins. Treat the decrypted export and
 backups as sensitive.
 

@@ -834,15 +834,17 @@ allows 32 KiB of JSON. Each literal accepts up to 512 characters.
 
 ### Daily notes
 
-At startup the server reads `folder` and `format` from each vault's
-`.obsidian/daily-notes.json`. Desktop mounts use the core plugin settings.
-For Headless, set [`headless.dailyNotes`](docs/helm-headless.md#daily-note-layout)
-per vault in `values.local.yaml` and redeploy after changes. The default is
+Each request reads `folder` and `format` from the vault's
+`.obsidian/daily-notes.json`. Desktop mounts use the core plugin settings
+directly. Headless picks up changes on the next successful pull when
+**Core plugin settings** sync is enabled on the source device. No Helm copy
+is required. [`headless.dailyNotes`](docs/helm-headless.md#daily-note-layout)
+is an optional fallback if Sync has no settings file. The default is
 `YYYY-MM-DD.md` at the vault root. Numeric patterns containing `YYYY`,
 `MM` and `DD` are supported, including `YYYY/MM/YYYY-MM-DD`. Use
 `read_file` for other formats or third-party plugin layouts. The date
 argument always uses `YYYY-MM-DD`. A missing note returns an error and
-is never created. Restart the reader after changing desktop mount settings.
+is never created. Each page uses one layout. Restart pagination if it changes.
 
 ## Rust workspace
 

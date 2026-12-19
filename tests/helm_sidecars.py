@@ -275,7 +275,7 @@ def main():
     for name in ("First", "Second"):
         resource = release + "-" + name.lower()
         vaults.append({"name": name, "headless": {"secretName": resource, "claimName": resource}})
-    vaults[1]["headless"]["dailyNotes"] = {"folder": "Daily Notes", "format": "YYYY/MM/YYYY-MM-DD"}
+    # The nested layout must come from the simulated remote without a Helm copy.
     validate_chart(cli, vaults)
     reader = deploy.build("obsidian-mcp", deploy.ROOT)
     deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")

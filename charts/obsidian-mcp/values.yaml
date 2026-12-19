@@ -59,6 +59,7 @@ redis:
 #   headless:
 #     secretName: obsidian-headless-proof
 #     claimName: obsidian-headless-proof
+#     # Optional fallback only when Sync has no daily-notes.json.
 #     dailyNotes:
 #       folder: Daily Notes
 #       format: YYYY-MM-DD

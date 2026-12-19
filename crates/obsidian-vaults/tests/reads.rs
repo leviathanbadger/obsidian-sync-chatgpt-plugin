@@ -214,19 +214,24 @@ fn rejects_symlinks_in_directory_and_file_positions() {
 }
 
 #[test]
-fn daily_notes_use_real_dates_and_settings_from_startup() {
+fn daily_notes_use_real_dates_and_refresh_settings_between_requests() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("Notes");
     fs::create_dir_all(root.join(".obsidian")).unwrap();
     fs::write(root.join("2024-02-29.md"), "default").unwrap();
     let vault = mount(tmp.path());
+    let original = vault.daily_notes().unwrap();
+    assert_eq!(vault.read_daily_note("2024-02-29").unwrap().1, "default");
     let settings = root.join(".obsidian/daily-notes.json");
     fs::write(
         &settings,
         r#"{"folder":"Daily Notes","format":"YYYY/MM/YYYY-MM-DD"}"#,
     )
     .unwrap();
-    assert_eq!(vault.read_daily_note("2024-02-29").unwrap().1, "default");
+    assert_eq!(
+        original.path("2024-02-29".parse().unwrap()).unwrap(),
+        "2024-02-29.md"
+    );
     for date in [
         "2025-02-29",
         "20240229",
@@ -240,7 +245,7 @@ fn daily_notes_use_real_dates_and_settings_from_startup() {
     fs::create_dir_all(root.join("Daily Notes/2024/02")).unwrap();
     fs::write(root.join(path), "custom").unwrap();
     assert_eq!(
-        mount(tmp.path()).read_daily_note("2024-02-29").unwrap(),
+        vault.read_daily_note("2024-02-29").unwrap(),
         (path.into(), "custom".into())
     );
     fs::write(

@@ -340,6 +340,14 @@ class LocalMcp(unittest.TestCase):
         expected = {"path": path, "content": text}
         self.assertEqual(read("read_file", path=path), expected)
         self.assertEqual(read("read_daily_note", date="2024-02-29"), expected)
+        span = dict(start_date="2024-02-28", end_date="2024-02-29", limit=1)
+        token = read("list_daily_notes", **span)["next_cursor"]
+        layout = settings / "daily-notes.json"
+        layout.write_text('{"folder":"Moved"}', encoding="utf-8")
+        self.assertTrue(call("list_daily_notes", vault="Example", cursor=token, **span)["isError"])
+        self.assertEqual(read("list_daily_notes", **span)["days"][0]["path"], "Moved/2024-02-28.md")
+        layout.write_text('{"folder":"Daily Notes"}', encoding="utf-8")
+        self.assertEqual(read("read_daily_note", date="2024-02-29"), read("read_file", path=path))
         paths = [path, "missing.md", "../config.yaml", ".obsidian/daily-notes.json", "other.txt"]
         files = read("read_files", paths=paths)["files"]
         self.assertEqual([item["path"] for item in files], paths)

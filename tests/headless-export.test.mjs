@@ -6,7 +6,54 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { atomic, exportNotes, visibleName } from "../tools/headless/export.mjs";
+import { atomic, exportDailySettings, exportNotes, visibleName } from "../tools/headless/export.mjs";
+
+test("only the daily layout crosses from the replica, with fallback for missing files", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-settings-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "private");
+  const dest = join(root, "output");
+  mkdirSync(source);
+  mkdirSync(dest);
+  const output = join(dest, ".obsidian", "daily-notes.json");
+  const settings = join(source, ".obsidian");
+  const input = join(settings, "daily-notes.json");
+  const fallback = { folder: "Fallback" };
+  const read = () => JSON.parse(readFileSync(output, "utf8"));
+  await exportDailySettings(source, dest, fallback);
+  assert.deepEqual(read(), { folder: "Fallback", format: "" });
+  mkdirSync(join(settings, "plugins"), { recursive: true });
+  writeFileSync(join(settings, "plugins", "main.js"), "hidden");
+  writeFileSync(join(settings, "workspace.json"), "{}");
+  const layout = { folder: "Journal", format: "YYYY/MM/YYYY-MM-DD" };
+  writeFileSync(input, "\uFEFF" + JSON.stringify({ ...layout, template: "hidden", extra: true }));
+  await exportDailySettings(source, dest, fallback);
+  assert.deepEqual(read(), layout);
+  assert.deepEqual(readdirSync(join(dest, ".obsidian")), ["daily-notes.json"]);
+  await exportDailySettings(source, dest, fallback, () => assert.fail("idle rewrite"));
+  for (const invalid of ["{", "null", '{"folder":"../outside"}', '{"folder":{}}',
+                         '{"format":"../outside"}', " ".repeat(256 * 1024) + "{}"]) {
+    writeFileSync(input, invalid);
+    await exportDailySettings(source, dest, fallback);
+    assert.equal(read(), null);
+  }
+  writeFileSync(input, JSON.stringify(layout));
+  linkSync(input, join(source, "copy"));
+  await exportDailySettings(source, dest);
+  assert.equal(read(), null);
+  unlinkSync(input);
+  await exportDailySettings(source, dest);
+  assert.deepEqual(read(), { folder: "", format: "" });
+  if (process.platform === "linux") {
+    symlinkSync(join(source, "copy"), input);
+    await exportDailySettings(source, dest);
+    assert.equal(read(), null);
+    renameSync(settings, join(source, "other"));
+    symlinkSync(join(source, "other"), settings);
+    await exportDailySettings(source, dest);
+    assert.equal(read(), null);
+  }
+});
 
 test("single-link files at the size limit survive export and comparison", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-bounds-"));
