@@ -202,13 +202,13 @@ This leaves Compose running.
 ### Optional Kubernetes permissions
 
 [`kubernetes/chatgpt-mcp.yaml`](kubernetes/chatgpt-mcp.yaml) creates the
-`default:chatgpt-mcp` ServiceAccount on the selected cluster. Two
-RoleBindings grant access in `default` only.
+`default:chatgpt-mcp` ServiceAccount on the selected cluster.
 
-- `chatgpt-workload-reader` binds a reusable ClusterRole for workload,
-  networking, event and related reads. It excludes Secrets, ConfigMaps,
-  pod logs, exec, port forwarding and proxy access. Workload specs and
-  events can still contain sensitive plaintext.
+- The `chatgpt-workload-reader` ClusterRoleBinding allows namespace discovery
+  and reads of ConfigMaps, workloads, networking resources and events across
+  all current and future namespaces, including system namespaces. It excludes
+  Secrets, pod logs, exec, port forwarding and proxy access. Keep credentials
+  out of ConfigMaps, workload specs and events.
 - `chatgpt-deployment-scaler` binds a Role allowing `get`, `patch` and
   `update` on `deployments/scale`. This covers every current and future
   Deployment in `default`. RBAC does not bound the replica count.
@@ -227,6 +227,9 @@ $identity = @(
   '--as-group=system:authenticated'
 )
 kubectl --context=docker-desktop @identity auth can-i --list -n default
+kubectl --context=docker-desktop @identity auth can-i list configmaps -A  # yes
+kubectl --context=docker-desktop @identity auth can-i list secrets -A  # no
+kubectl --context=docker-desktop @identity auth can-i patch deployments.apps --subresource=scale -n kube-system  # no
 ```
 
 To revoke scaling while keeping read access, remove the scaler binding.

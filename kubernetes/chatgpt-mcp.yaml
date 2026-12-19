@@ -5,7 +5,7 @@ metadata:
   namespace: default
 automountServiceAccountToken: false
 ---
-# Reusable for other namespaces through an explicit RoleBinding in each.
+# Cluster-wide reads include current and future namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -13,6 +13,8 @@ metadata:
 rules:
   - apiGroups: [""]
     resources:
+      - namespaces
+      - configmaps
       - pods
       - services
       - endpoints
@@ -47,10 +49,9 @@ rules:
     verbs: [get, list]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
-kind: RoleBinding
+kind: ClusterRoleBinding
 metadata:
   name: chatgpt-workload-reader
-  namespace: default
 subjects:
   - kind: ServiceAccount
     name: chatgpt-mcp
@@ -60,7 +61,7 @@ roleRef:
   kind: ClusterRole
   name: chatgpt-workload-reader
 ---
-# Limit writes to desired replica counts, never the parent Deployment.
+# Keep scaling in default even though the reader spans all namespaces.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
