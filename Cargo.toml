@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+obsidian-cache = { path = "crates/obsidian-cache" }
 mcp-probe = { path = "crates/mcp-probe" }
 obsidian-mcp-server = { path = "crates/obsidian-mcp-server" }
 obsidian-markdown = { path = "crates/obsidian-markdown" }
@@ -22,6 +23,7 @@ jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"
 moult = { version = "0.7", features = ["senses"] }
 pulldown-cmark = { version = "0.13", default-features = false }
+redis = { version = "1", default-features = false }
 rmcp = { version = "3.16", default-features = false, features = ["server"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

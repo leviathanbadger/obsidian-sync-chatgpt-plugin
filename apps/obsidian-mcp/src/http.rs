@@ -4,6 +4,7 @@ use std::{
 
 use axum::{http::StatusCode, routing::get};
 
+use obsidian_cache::{CacheError, ResultCache};
 use obsidian_mcp_server::Server;
 use obsidian_sync::StatusReader;
 use obsidian_vaults::MountedVaults;
@@ -21,6 +22,17 @@ async fn health(server: Server, check: fn(&Server) -> bool) -> StatusCode {
     } else {
         StatusCode::SERVICE_UNAVAILABLE
     }
+}
+
+// Probe the actual reader-to-Redis socket independently of vault readiness.
+async fn cache_health() -> StatusCode {
+    tokio::task::spawn_blocking(|| match ResultCache::configured() {
+        Ok(cache) if cache.healthy() => StatusCode::OK,
+        Err(CacheError::Disabled) => StatusCode::NOT_FOUND,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })
+    .await
+    .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
 pub(super) async fn serve(
@@ -49,6 +61,7 @@ pub(super) async fn serve(
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), http);
     let app = axum::Router::new()
         .route_service("/mcp", mcp)
+        .route("/cachez", get(cache_health))
         .route("/livez", get(move || health(live, Server::live)))
         .route("/readyz", get(move || health(ready, Server::ready)));
     let listener = TcpListener::bind((ip, 8765)).await?;

@@ -1,0 +1,80 @@
+use super::*;
+
+#[test]
+fn unreachable_cache_never_runs_a_calculation() {
+    let cache = ResultCache(Client::open("redis://127.0.0.1:0").unwrap());
+    let key = CacheKey::new("Example", "expensive", "1", b"input");
+    assert_eq!(
+        cache.get_or_compute(&key, || panic!("unexpected paid call")),
+        Err(CacheError::Unavailable)
+    );
+}
+
+#[test]
+#[ignore = "Run with python -B tests/redis_cache.py against its disposable Redis"]
+fn redis_full_cache() {
+    let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
+    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    let key = CacheKey::image("Example", "model", "v1", b"synthetic image");
+    let miss = CacheKey::image("Example", "model", "v3", b"new");
+    let never = || panic!("unexpected paid call");
+    assert_eq!(
+        cache.get_or_compute(&key, never).unwrap(),
+        "synthetic caption"
+    );
+    assert_eq!(
+        cache.get_or_compute(&miss, never),
+        Err(CacheError::Unavailable)
+    );
+}
+
+#[test]
+#[ignore = "Run with python -B tests/redis_cache.py against its disposable Redis"]
+fn redis_reservations_and_results() {
+    let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
+    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    assert!(cache.healthy());
+    let key = CacheKey::image("Example", "model", "v1", b"synthetic image");
+    let never = || panic!("unexpected paid call");
+    let result = cache.get_or_compute(&key, || {
+        assert_eq!(cache.get_or_compute(&key, never), Err(CacheError::Busy));
+        Some("synthetic caption".to_string())
+    });
+    assert_eq!(result.unwrap(), "synthetic caption");
+    assert_eq!(
+        cache.get_or_compute(&key, never).unwrap(),
+        "synthetic caption"
+    );
+    let mut conn = cache.connect().unwrap();
+    assert_eq!(cmd("TTL").arg(&key.0).query::<i64>(&mut conn).unwrap(), -1);
+
+    let other = CacheKey::image("Example", "model", "v2", b"synthetic image");
+    for value in [None, Some(" ".into()), Some("x".repeat(MAX_BYTES + 1))] {
+        assert_eq!(
+            cache.get_or_compute(&other, || value),
+            Err(CacheError::Invalid)
+        );
+    }
+    let late = cache.get_or_compute(&other, || {
+        let ttl = cmd("TTL").arg(&other.0).query::<u64>(&mut conn).unwrap();
+        assert!((1..=LEASE_SECONDS).contains(&ttl));
+        // Simulate expiry and completion by another worker.
+        cmd("SET")
+            .arg(&other.0)
+            .arg("ready:new")
+            .exec(&mut conn)
+            .unwrap();
+        Some("late".into())
+    });
+    assert_eq!(late, Err(CacheError::Expired));
+    assert_eq!(cache.get_or_compute(&other, never).unwrap(), "new");
+    cmd("SET")
+        .arg(&other.0)
+        .arg("corrupt")
+        .exec(&mut conn)
+        .unwrap();
+    assert_eq!(
+        cache.get_or_compute(&other, never),
+        Err(CacheError::Invalid)
+    );
+}

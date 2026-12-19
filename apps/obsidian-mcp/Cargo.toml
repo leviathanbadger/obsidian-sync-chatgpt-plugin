@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-cache.workspace = true
 obsidian-mcp-server.workspace = true
 obsidian-sync.workspace = true
 obsidian-vaults.workspace = true

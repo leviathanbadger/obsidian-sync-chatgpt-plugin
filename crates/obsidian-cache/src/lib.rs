@@ -1,0 +1,140 @@
+//! Persistent memoization of bounded results for local indexing workers.
+mod key;
+#[cfg(test)]
+mod tests;
+
+use std::time::Duration;
+
+pub use key::CacheKey;
+use redis::{Client, Connection, cmd};
+use thiserror::Error;
+use uuid::Uuid;
+
+const TIMEOUT: Duration = Duration::from_secs(2);
+const MAX_BYTES: usize = 64 * 1024;
+const LEASE_SECONDS: u64 = 600;
+
+// Publish or release only the caller's own reservation. A late worker
+// cannot overwrite a result from a newer attempt after its lease expires.
+const FINISH: &str = r#"
+if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if ARGV[2] == '' then
+    redis.call('DEL', KEYS[1])
+else
+    redis.call('SET', KEYS[1], ARGV[2])
+end
+return 1
+"#;
+
+#[derive(Debug, Error, PartialEq, Eq)]
+pub enum CacheError {
+    #[error("No result cache configured")]
+    Disabled,
+    #[error("Cache unavailable")]
+    Unavailable,
+    #[error("Another worker owns this calculation")]
+    Busy,
+    #[error("Result missing, invalid or too large")]
+    Invalid,
+    #[error("Cache reservation expired")]
+    Expired,
+}
+
+impl From<redis::RedisError> for CacheError {
+    fn from(_: redis::RedisError) -> Self {
+        // Redis errors can contain command arguments and response text.
+        Self::Unavailable
+    }
+}
+
+#[derive(Clone)]
+pub struct ResultCache(Client);
+
+impl ResultCache {
+    /// No fallback to a network listener or an unguarded paid computation.
+    pub fn configured() -> Result<Self, CacheError> {
+        let path = std::env::var("OBSIDIAN_CACHE_SOCKET").map_err(|_| CacheError::Disabled)?;
+        if !path.starts_with('/') || path.contains(['?', '#']) {
+            return Err(CacheError::Unavailable);
+        }
+        Ok(Self(Client::open(format!("redis+unix://{path}"))?))
+    }
+
+    fn connect(&self) -> Result<Connection, CacheError> {
+        let connection = self.0.get_connection_with_timeout(TIMEOUT)?;
+        connection.set_read_timeout(Some(TIMEOUT))?;
+        connection.set_write_timeout(Some(TIMEOUT))?;
+        Ok(connection)
+    }
+
+    pub fn healthy(&self) -> bool {
+        self.connect().is_ok_and(|mut connection| {
+            cmd("PING")
+                .query::<String>(&mut connection)
+                .is_ok_and(|value| value == "PONG")
+        })
+    }
+
+    /// Run on a blocking worker, outside the index lock. The computation must
+    /// finish within ten minutes. Return None on failure. Only successes persist.
+    pub fn get_or_compute(
+        &self,
+        key: &CacheKey,
+        compute: impl FnOnce() -> Option<String>,
+    ) -> Result<String, CacheError> {
+        let mut connection = self.connect()?;
+        // Reads still work at the noeviction memory limit, even when Redis
+        // refuses all writes. Make a reservation only on a miss.
+        if let Some(value) = cmd("GET")
+            .arg(&key.0)
+            .query::<Option<String>>(&mut connection)?
+        {
+            return decode(&value);
+        }
+        let owner = format!("pending:{}", Uuid::new_v4());
+        // A competing worker may have populated the key since the GET.
+        let previous: Option<String> = cmd("SET")
+            .arg(&key.0)
+            .arg(&owner)
+            .arg("NX")
+            .arg("GET")
+            .arg("EX")
+            .arg(LEASE_SECONDS)
+            .query(&mut connection)?;
+        if let Some(value) = previous {
+            return decode(&value);
+        }
+        drop(connection);
+        let result = compute().filter(|s| valid(s));
+        let encoded = result
+            .as_ref()
+            .map(|s| format!("ready:{s}"))
+            .unwrap_or_default();
+        let published: bool = cmd("EVAL")
+            .arg(FINISH)
+            .arg(1)
+            .arg(&key.0)
+            .arg(owner)
+            .arg(encoded)
+            .query(&mut self.connect()?)?;
+        if !published {
+            return Err(CacheError::Expired);
+        }
+        result.ok_or(CacheError::Invalid)
+    }
+}
+
+fn decode(value: &str) -> Result<String, CacheError> {
+    if value.starts_with("pending:") {
+        return Err(CacheError::Busy);
+    }
+    value
+        .strip_prefix("ready:")
+        .filter(|s| valid(s))
+        .map(str::to_owned)
+        .ok_or(CacheError::Invalid)
+}
+
+fn valid(value: &str) -> bool {
+    value.len() <= MAX_BYTES && !value.trim().is_empty()
+}
