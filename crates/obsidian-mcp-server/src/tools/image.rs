@@ -2,8 +2,23 @@ use super::note::Note;
 use obsidian_images::Picture;
 use obsidian_search::WatchedIndex;
 use obsidian_vaults::{FileId, Vault};
-use rmcp::{model::ContentBlock, schemars};
+use rmcp::{
+    model::{CallToolResult, ContentBlock},
+    schemars,
+};
 use serde::Deserialize;
+
+// Allow space for Base64 expansion and MCP framing on constrained transports.
+const AUTO_BYTES: usize = 5 * 1024 * 1024;
+
+#[derive(Default, Deserialize, schemars::JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Mode {
+    #[default]
+    Auto,
+    Original,
+    Preview,
+}
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -15,10 +30,14 @@ pub(crate) struct ReadImage {
     image_index: Option<usize>,
     /// Optional note revision with image_index.
     revision: Option<String>,
+    /// auto (default) previews images over 5 MiB. preview requests a static PNG
+    /// up to 1024 px. original requests the exact bytes and can exceed client limits.
+    #[serde(default)]
+    mode: Mode,
 }
 
 impl ReadImage {
-    pub fn run(self, vault: &Vault, search: &WatchedIndex) -> Result<ContentBlock, String> {
+    pub fn run(self, vault: &Vault, search: &WatchedIndex) -> Result<CallToolResult, String> {
         let picture = if let Some(i) = self.image_index {
             let file = FileId {
                 vault: self.vault,
@@ -37,6 +56,40 @@ impl ReadImage {
             "Expected an accessible PNG, JPEG, WebP or GIF up to 8 MiB. \
              Use an exact path for ambiguous names.",
         )?;
-        Ok(ContentBlock::image(picture.base64(), picture.mime))
+        self.mode.response(picture)
+    }
+}
+
+impl Mode {
+    fn response(self, picture: Picture) -> Result<CallToolResult, String> {
+        let preview = match self {
+            Self::Auto => picture.bytes.len() > AUTO_BYTES,
+            Self::Original => false,
+            Self::Preview => true,
+        };
+        if !preview {
+            return Ok(CallToolResult::success(vec![ContentBlock::image(
+                picture.base64(),
+                picture.mime,
+            )]));
+        }
+        let view = picture.preview()?;
+        if view.picture.bytes.len() > AUTO_BYTES {
+            return Err("Preview exceeds the response budget.".into());
+        }
+        let label = format!(
+            "Static PNG preview ({} x {}). Original {} ({} x {}, {} bytes). \
+             Use mode=original only if the client accepts the full response.",
+            view.width,
+            view.height,
+            picture.mime,
+            view.source_width,
+            view.source_height,
+            picture.bytes.len()
+        );
+        Ok(CallToolResult::success(vec![
+            ContentBlock::image(view.picture.base64(), view.picture.mime),
+            ContentBlock::text(label),
+        ]))
     }
 }

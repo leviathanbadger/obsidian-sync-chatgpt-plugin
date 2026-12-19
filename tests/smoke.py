@@ -342,6 +342,7 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(call(name, vault="Example", **params)["isError"])
         self.check_search(call, vault, path)
         self.check_sections(call, vault)
+        self.check_image_previews(call, vault)
         self.check_discovery(call, vault)
         self.check_metadata(call, vault)
         self.check_links(call, vault)
@@ -545,6 +546,55 @@ class LocalMcp(unittest.TestCase):
         note.unlink()
         wait_for(1)
         self.assertTrue(call("find_notes", vault="Example", query="cafe", cursor=cursor)["isError"])
+
+    def check_image_previews(self, call, vault):
+        import base64
+        import struct
+        import zlib
+
+        # A real, uncompressed PNG below the reader limit but over 8 MiB in Base64.
+        def chunk(kind, data):
+            return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+        header = struct.pack(">IIBBBBB", 2048, 1080, 8, 2, 0, 0, 0)
+        rows = (b"\0" + b"\x1f\xaa\xff" * 2048) * 1080
+        png = (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", header)
+               + chunk(b"IDAT", zlib.compress(rows, level=0)) + chunk(b"IEND", b""))
+        self.assertGreater(len(base64.b64encode(png)), 8 * 1024 * 1024)
+        image = vault / "Large.png"
+        note = vault / "Large.md"
+        image.write_bytes(png)
+        note.write_text("![[Large.png]]")
+        revision = call("get_outline", vault="Example", path=note.name)["structuredContent"]["revision"]
+        direct = {"path": image.name}
+        embed = {"path": note.name, "image_index": 0, "revision": revision}
+
+        def read(**args):
+            return call("read_image", vault="Example", **args)
+
+        try:
+            expected = None
+            for args in (direct, embed):
+                blocks = read(**args)["content"]
+                self.assertEqual(len(blocks), 2)
+                preview, label = blocks
+                self.assertEqual((preview["type"], preview["mimeType"]), ("image", "image/png"))
+                data = base64.b64decode(preview["data"], validate=True)
+                self.assertEqual(struct.unpack(">II", data[16:24]), (1024, 540))
+                self.assertIn("preview", label["text"])
+                self.assertIn(str(len(png)), label["text"])
+                self.assertLess(len(json.dumps(blocks)), 7 * 1024 * 1024)
+                if expected is not None:
+                    self.assertEqual(data, expected)
+                expected = data
+                original, = read(**args, mode="original")["content"]
+                self.assertTrue(base64.b64decode(original["data"]) == png)
+            self.assertEqual(len(read(**direct, mode="preview")["content"]), 2)
+            self.assertTrue(read(**direct, mode="invalid")["isError"])
+            self.assertTrue(read(path=note.name, image_index=0, revision="old", mode="preview")["isError"])
+        finally:
+            image.unlink()
+            note.unlink()
 
     def check_sections(self, call, vault):
         name = "Plan.md"

@@ -53,7 +53,7 @@ of `python` so the hidden prompt can read from the console.
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
-| `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content. For a direct attachment use the image path and omit `image_index`. |
+| `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content. Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
 | `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
@@ -190,11 +190,29 @@ A section read still returns the exact selected source.
 
 `read_image` serves local PNG, JPEG, WebP and GIF files up to 8 MiB. It
 checks extensions and signatures and skips symlinks and hidden entries.
-Use an exact path for ambiguous short links. Clients may impose smaller
-response limits. For local or inline embeds, pass the note path,
+Use an exact path for ambiguous short links. For local or inline embeds, pass the note path,
 `image_index` from `get_outline` and optionally the note revision. This
 checks the note revision and reads the current image. Inline images share
 the 256 KiB note limit. The outline omits their data payloads.
+
+The optional `mode` applies equally to direct files and embeds.
+
+| Mode | Result |
+| --- | --- |
+| `auto` (default) | Original bytes up to and including 5 MiB, then a labeled preview. |
+| `preview` | Static PNG up to 1024 pixels on its longest edge. A second text block identifies the preview and reports the original format, dimensions and byte count. |
+| `original` | Exact file bytes up to the 8 MiB source limit. Use only when the client can handle the encoded response. |
+
+For example, request `{"vault":"Example","path":"Art/Diagram.png","mode":"preview"}`
+if a client disconnects on a large response. Base64 increases the payload by
+roughly a third. The [tunnel limit](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels#limits)
+applies to the complete envelope. The 5 MiB cutoff is a conservative reader
+policy. Other clients and intermediaries can have different limits.
+
+Previews run locally one at a time. Retry a busy response. The reader rejects
+previews over 24 million source pixels, 16,384 pixels per side or 128 MiB
+of decoded pixels. It returns a tool error if preview generation fails.
+Previews leave the vault, original image analysis inputs and cache keys unchanged.
 
 To enable **paid** [Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
 for one vault, add this to its entry in the ignored `values.local.yaml`,

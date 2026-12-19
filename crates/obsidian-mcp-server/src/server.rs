@@ -11,7 +11,7 @@ use obsidian_vaults::{FileId, MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
     handler::server::{router::tool::ToolRouter, wrapper::Parameters},
-    model::{ContentBlock, ServerCapabilities, ServerConfig},
+    model::{CallToolResult, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
 
@@ -391,7 +391,9 @@ impl Server {
     }
 
     #[tool(
-        description = "Return a local PNG, JPEG, WebP or GIF up to 8 MiB as MCP image content. \
+        description = "Read a local PNG, JPEG, WebP or GIF up to 8 MiB. Default auto returns a \
+                       labeled preview above 5 MiB. Use preview for smaller responses or original \
+                       for exact bytes where the transport allows. \
                        Supply a vault and image path, or a note path with image_index and optional \
                        note revision for a local or inline embed. Never fetches remote URLs.",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -399,7 +401,7 @@ impl Server {
     async fn read_image(
         &self,
         Parameters(request): Parameters<ReadImage>,
-    ) -> Result<ContentBlock, String> {
+    ) -> Result<CallToolResult, String> {
         let search = self.search.clone();
         self.in_vault(request.vault.clone(), move |vault| {
             request.run(vault, &search)
