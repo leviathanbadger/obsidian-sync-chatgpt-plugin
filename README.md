@@ -20,6 +20,9 @@ HTTP URL private.
 
 For an end-to-end ChatGPT connection test, use the separate
 [echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
+For optional reader, image analysis, MCP usage and Redis metrics, see
+[Prometheus monitoring](monitoring/README.md). Prometheus runs independently
+of the reader chart.
 
 Run the Bash examples from the repository root in **Git Bash** on Windows.
 Use **WSL** for the direct `kubectl` commands, with the `docker-desktop`
@@ -596,9 +599,10 @@ python -B tests/smoke.py
 
 The helper targets Docker Desktop and the `obsidian-mcp` release in namespace
 `mcp`. It tags the tested local image by content, uses the node's local Docker
-image store and waits for readiness. No registry push, Service, Ingress, host
-port or service account token is needed. The reader listens on pod loopback
-after initial indexing. The Windows forward reconnects after pod replacement.
+image store and waits for readiness. MCP listens on pod loopback after
+initial indexing. The optional [metrics Service](monitoring/README.md)
+exposes only port 9091 inside the cluster. The Windows forward reconnects
+after pod replacement.
 Use `--no-forward` to deploy without changing the host listener. Updating a
 single-replica deployment briefly interrupts requests. During
 [pod shutdown](docs/helm-headless.md#pod-shutdown) the reader drains HTTP
