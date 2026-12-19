@@ -22,6 +22,8 @@ const FINISH: &str = r#"
 if redis.call('GETRANGE', KEYS[1], 0, #ARGV[1]) ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then
     redis.call('DEL', KEYS[1])
+elseif tonumber(ARGV[3]) > 0 then
+    redis.call('SET', KEYS[1], ARGV[2], 'EX', ARGV[3])
 else
     redis.call('SET', KEYS[1], ARGV[2])
 end
@@ -84,6 +86,16 @@ impl ResultCache {
         key: &CacheKey,
         compute: impl FnOnce() -> Option<String>,
     ) -> Result<String, CacheError> {
+        self.get_or_compute_with_ttl(key, None, compute)
+    }
+
+    /// Expiration is applied atomically on publication. Cache hits never extend it.
+    pub fn get_or_compute_with_ttl(
+        &self,
+        key: &CacheKey,
+        seconds: Option<std::num::NonZeroU64>,
+        compute: impl FnOnce() -> Option<String>,
+    ) -> Result<String, CacheError> {
         let mut connection = self.connect()?;
         // Reads still work at the noeviction memory limit, even when Redis
         // refuses all writes. Make a reservation only on a miss.
@@ -116,6 +128,7 @@ impl ResultCache {
             .arg(&key.0)
             .arg(owner)
             .arg(encoded)
+            .arg(seconds.map_or(0, |s| s.get()))
             .query(&mut self.connect()?)?;
         if !published {
             return Err(CacheError::Expired);

@@ -50,6 +50,20 @@ fn redis_reservations_and_results() {
     let mut conn = cache.connect().unwrap();
     assert_eq!(cmd("TTL").arg(&key.0).query::<i64>(&mut conn).unwrap(), -1);
 
+    let expiring = CacheKey::new("Example", "youtube", "v1", b"test");
+    let ttl = std::num::NonZeroU64::new(60);
+    cache
+        .get_or_compute_with_ttl(&expiring, ttl, || Some("metadata".into()))
+        .unwrap();
+    assert_eq!(
+        cache
+            .get_or_compute_with_ttl(&expiring, std::num::NonZeroU64::new(3600), never)
+            .unwrap(),
+        "metadata"
+    );
+    let remaining = cmd("TTL").arg(&expiring.0).query::<i64>(&mut conn).unwrap();
+    assert!((1..=60).contains(&remaining));
+
     let other = CacheKey::new("Example", "model", "v2", b"synthetic image");
     for value in [None, Some(" ".into()), Some("x".repeat(MAX_BYTES + 1))] {
         assert_eq!(
