@@ -199,6 +199,48 @@ To unregister the server from the example profile, run
 `docker mcp profile server remove chatgpt --name obsidian-mcp`.
 This leaves Compose running.
 
+### Optional Kubernetes permissions
+
+[`kubernetes/chatgpt-mcp.yaml`](kubernetes/chatgpt-mcp.yaml) creates the
+`default:chatgpt-mcp` ServiceAccount on the selected cluster. Two
+RoleBindings grant access in `default` only.
+
+- `chatgpt-workload-reader` binds a reusable ClusterRole for workload,
+  networking, event and related reads. It excludes Secrets, ConfigMaps,
+  pod logs, exec, port forwarding and proxy access. Workload specs and
+  events can still contain sensitive plaintext.
+- `chatgpt-deployment-scaler` binds a Role allowing `get`, `patch` and
+  `update` on `deployments/scale`. This covers every current and future
+  Deployment in `default`. RBAC does not bound the replica count.
+  Scaling to zero stops pods and can discard ephemeral data. Record the
+  previous replica count before scaling down.
+
+To install on a fresh Docker Desktop cluster and inspect effective access,
+run the following from the repository root.
+
+```powershell
+kubectl --context=docker-desktop create -f .\kubernetes\chatgpt-mcp.yaml
+$identity = @(
+  '--as=system:serviceaccount:default:chatgpt-mcp'
+  '--as-group=system:serviceaccounts'
+  '--as-group=system:serviceaccounts:default'
+  '--as-group=system:authenticated'
+)
+kubectl --context=docker-desktop @identity auth can-i --list -n default
+```
+
+To revoke scaling while keeping read access, remove the scaler binding.
+
+```powershell
+kubectl --context=docker-desktop -n default delete rolebinding chatgpt-deployment-scaler
+```
+
+The manifest disables automatic token mounting and contains no credentials.
+It leaves Docker MCP Toolkit and the tunnel unchanged. Before connecting,
+configure the Kubernetes server with a dedicated single-context kubeconfig
+using this account and a short-lived token. Keep the admin kubeconfig out
+of the server.
+
 ## Secure MCP Tunnel probe
 
 Use the [OpenAI Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
