@@ -33,6 +33,10 @@ struct Config {
     invalidate_on_change: bool,
     #[serde(default, rename = "videoMetadata")]
     videos: BTreeMap<String, Vec<String>>,
+    #[serde(default, rename = "videoAnalysis")]
+    video_analysis: BTreeMap<String, obsidian_videos::Settings>,
+    #[serde(rename = "geminiApiKeyFile")]
+    gemini_key: Option<PathBuf>,
     #[serde(rename = "youtubeApiKeyFile")]
     youtube_key: Option<PathBuf>,
     #[serde(rename = "openaiApiKeyFile")]
@@ -72,6 +76,13 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
     {
         return Err("Unknown image analysis vault in config.yaml".into());
     }
+    if !config
+        .video_analysis
+        .keys()
+        .all(|vault| config.videos.contains_key(vault))
+    {
+        return Err("Video analysis requires videoMetadata on the same vault".into());
+    }
     let videos = if config.videos.is_empty() {
         None
     } else {
@@ -86,10 +97,23 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         if config.key.as_ref() == Some(&key) {
             return Err("YouTube requires a separate API key file".into());
         }
-        Some(obsidian_videos::Fetcher::new(
-            config.videos.into_keys().collect(),
-            key,
-        )?)
+        let analyzer = if config.video_analysis.is_empty() {
+            None
+        } else {
+            let gemini = config
+                .gemini_key
+                .ok_or("Configure geminiApiKeyFile for video analysis")?;
+            if gemini == key || config.key.as_ref() == Some(&gemini) {
+                return Err("Gemini requires a separate API key file".into());
+            }
+            Some(obsidian_videos::Analyzer::new(
+                config.video_analysis,
+                gemini,
+            )?)
+        };
+        let mut fetcher = obsidian_videos::Fetcher::new(config.videos.into_keys().collect(), key)?;
+        fetcher.analyzer = analyzer;
+        Some(fetcher)
     };
     let remote = if config.remote.is_empty() {
         None
@@ -182,6 +206,11 @@ mod tests {
             "vaults: [a]\nvideoMetadata: {a: [other]}\nyoutubeApiKeyFile: /key",
             "vaults: [a]\nvideoMetadata: {a: [youtube]}\nyoutubeApiKeyFile: relative",
             "vaults: [a]\nyoutubeApiKey: private",
+            "vaults: [a]\nvideoAnalysis: {a: {provider: gemini}}",
+            "vaults: [a]\nvideoAnalysis: {a: {provider: other}}",
+            "vaults: [a]\nvideoMetadata: {a: [youtube]}\nyoutubeApiKeyFile: /key\nvideoAnalysis: {a: {provider: gemini}}",
+            "vaults: [a]\nvideoMetadata: {a: [youtube]}\nyoutubeApiKeyFile: /key\nvideoAnalysis: {a: {provider: gemini}}\ngeminiApiKeyFile: /key",
+            "vaults: [a]\ngeminiApiKey: private",
             "vaults: [a]\nimageAnalysis: {b: {provider: openai, model: sample}}",
             "vaults: [a]\nimageAnalysis: {a: {provider: openai, model: sample}}",
             "vaults: [a]\nopenaiApiKey: private",

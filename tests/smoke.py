@@ -388,6 +388,7 @@ class LocalMcp(unittest.TestCase):
                                                 start_line=2, end_line=2))
         args.update(video_index=0, revision=outline["revision"])
         record = call("get_video_metadata", **args)["structuredContent"]
+        self.assertIsNone(record["analysis"])
         self.assertEqual((record["status"], record["metadata"], record["line"]), ("disabled", None, 2))
         for invalid in [dict(video_index=2), dict(path="../Videos.md"), dict(path="https://youtu.be/aBc_1234-XY")]:
             self.assertTrue(call("get_video_metadata", **(args | invalid))["isError"])

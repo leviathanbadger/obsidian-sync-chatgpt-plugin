@@ -1,16 +1,18 @@
 use super::{FileId, Index, Passage, Posting, words};
-use obsidian_images::MAX_CAPTION_BYTES;
+// A video slot can hold metadata, a separator and the generated description.
+const MAX_PASSAGE_BYTES: usize = 16 * 1024 + 1 + obsidian_videos::MAX_ANALYSIS_BYTES;
+const _: () = assert!(obsidian_images::MAX_CAPTION_BYTES <= MAX_PASSAGE_BYTES);
 use std::{collections::HashMap, sync::Arc};
 
 // Reserve a stable virtual range for each embed. The gap exceeds ranking's
 // proximity window, and a replacement never shifts any later passage.
 const GAP: usize = 128;
 pub(super) fn start(body_len: usize, slot: usize) -> usize {
-    body_len + GAP + slot * (MAX_CAPTION_BYTES + GAP)
+    body_len + GAP + slot * (MAX_PASSAGE_BYTES + GAP)
 }
 
 pub(super) fn slot_at(body_len: usize, offset: usize) -> Option<usize> {
-    Some(offset.checked_sub(body_len + GAP)? / (MAX_CAPTION_BYTES + GAP))
+    Some(offset.checked_sub(body_len + GAP)? / (MAX_PASSAGE_BYTES + GAP))
 }
 
 impl Index {
@@ -53,7 +55,7 @@ impl Index {
             }
         }
         if let Some(text) = &value {
-            debug_assert!(text.len() <= MAX_CAPTION_BYTES);
+            debug_assert!(text.len() <= MAX_PASSAGE_BYTES);
             for (offset, word) in words(text) {
                 updates.entry(word).or_default().push(base + offset);
                 added += 1;
@@ -64,7 +66,7 @@ impl Index {
                 let first = posting.offsets.partition_point(|&i| i < base);
                 let end = posting
                     .offsets
-                    .partition_point(|&i| i < base + MAX_CAPTION_BYTES);
+                    .partition_point(|&i| i < base + MAX_PASSAGE_BYTES);
                 posting.offsets.splice(first..end, offsets);
                 if !posting.title && posting.offsets.is_empty() {
                     self.remove_posting(file, &word);

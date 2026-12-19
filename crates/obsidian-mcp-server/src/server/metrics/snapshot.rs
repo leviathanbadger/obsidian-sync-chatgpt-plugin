@@ -115,6 +115,44 @@ impl Samples<'_> {
             "Video metadata API requests.",
             videos.provider_attempts,
         )?;
+        let analysis = &videos.analysis;
+        s.gauge(
+            "video_analysis_enabled",
+            "Automatic video analysis enabled.",
+            analysis.enabled.into(),
+        )?;
+        for (state, count) in [
+            ("ready", analysis.ready),
+            ("pending", analysis.pending),
+            ("skipped", analysis.skipped),
+            ("deferred", analysis.deferred),
+            ("failed", analysis.failed),
+        ] {
+            let gauge = IntGauge::with_opts(
+                s.opts(
+                    "video_analysis_videos",
+                    "Distinct videos by analysis state.",
+                )
+                .const_label("state", state),
+            )?;
+            gauge.set(count as i64);
+            registry.register(Box::new(gauge))?;
+        }
+        s.counter(
+            "video_analysis_cache_hits_total",
+            "Video analysis cache hits.",
+            analysis.cache_hits,
+        )?;
+        s.counter(
+            "video_analysis_provider_attempts_total",
+            "Video analysis API requests.",
+            analysis.provider_attempts,
+        )?;
+        s.counter(
+            "video_analysis_tokens_total",
+            "Total tokens reported by the video analysis provider.",
+            analysis.total_tokens,
+        )?;
         s.gauge(
             "image_analysis_enabled",
             "Automatic image analysis enabled.",

@@ -6,6 +6,16 @@ vaults:
 # videoMetadata:
 #   Example: [youtube]
 
+# Optional paid Gemini analysis requires videoMetadata for this vault.
+# geminiApiKeyFile: /run/obsidian-gemini/apiKey
+# videoAnalysis:
+#   Example:
+#     provider: gemini
+#     model: gemini-3.1-flash-lite
+#     maxDurationSeconds: 900
+#     maxVideosPerDay: 5
+#     maxOutputTokens: 2048
+
 # Optional read_image origins by vault. Mount a private transient volume
 # writable by the reader at /run/obsidian-images.
 # remoteImages:

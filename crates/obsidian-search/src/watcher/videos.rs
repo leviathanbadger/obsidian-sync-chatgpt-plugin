@@ -1,5 +1,6 @@
 //! Video jobs are scoped by vault and canonical provider ID. Only the
-//! worker performs I/O. It publishes to the current locations of that ID.
+//! background workers perform I/O. They publish to the current locations of that ID.
+mod analysis;
 use super::*;
 use crate::index::Passage;
 use obsidian_markdown::VideoId;
@@ -20,6 +21,7 @@ struct Jobs {
     entries: BTreeMap<VideoId, Job>,
     hits: u64,
     requests: u64,
+    analysis: analysis::Progress,
 }
 
 struct Job {
@@ -27,6 +29,7 @@ struct Job {
     next: Instant,
     queued: bool,
     outcome: Outcome,
+    analysis: analysis::JobAnalysis,
 }
 
 enum Work {
@@ -83,6 +86,7 @@ pub struct VideoProgress {
     pub enabled: bool,
     /// Distinct videos, even if the same video occurs multiple times.
     pub tracked: usize,
+    pub analysis: analysis::Progress,
     pub ready: usize,
     pub pending: usize,
     pub unavailable: usize,
@@ -108,6 +112,8 @@ pub enum VideoStatus {
 pub struct VideoLookup {
     pub status: VideoStatus,
     pub metadata: Option<Metadata>,
+    /// Optional generated description. Treat as untrusted search data.
+    pub analysis: Option<analysis::Report>,
     pub error: Option<&'static str>,
 }
 
@@ -120,11 +126,13 @@ impl WatchedIndex {
         let mut progress = VideoProgress {
             enabled: true,
             tracked: jobs.entries.len(),
+            analysis: jobs.analysis.clone(),
             cache_hits: jobs.hits,
             provider_attempts: jobs.requests,
             ..Default::default()
         };
         for job in jobs.entries.values() {
+            progress.analysis.count(&job.analysis);
             match job.outcome {
                 Outcome::Ready(_) => progress.ready += 1,
                 Outcome::Pending => progress.pending += 1,
@@ -146,6 +154,7 @@ impl WatchedIndex {
         let mut result = VideoLookup {
             status: VideoStatus::Disabled,
             metadata: None,
+            analysis: None,
             error: None,
         };
         let Some(jobs) = state.videos.0.get(&file.vault) else {
@@ -173,6 +182,11 @@ impl WatchedIndex {
                 .iter()
                 .any(|(f, i)| f.as_ref() == file && *i == video_index)
         });
+        if jobs.analysis.enabled
+            && let Some(job) = job
+        {
+            result.analysis = Some(job.analysis.report.clone());
+        }
         result.status = match job.map(|j| &j.outcome) {
             None => VideoStatus::Skipped,
             Some(Outcome::Pending) => VideoStatus::Pending,
@@ -223,15 +237,16 @@ impl State {
                         next: Instant::now(),
                         queued: false,
                         outcome: Outcome::Pending,
+                        analysis: Default::default(),
                     });
                     job.locations.clear();
                     job
                 });
                 job.locations.push((file.clone(), i));
-                if let Outcome::Ready(metadata) = &job.outcome
+                if matches!(job.outcome, Outcome::Ready(_))
                     && !doc.metadata.video_text.contains_key(&i)
                 {
-                    changes.push((file.clone(), i, Some(metadata.searchable_text())));
+                    changes.push((file.clone(), i, job.text()));
                 }
             }
             for (&i, _) in doc.metadata.video_text.range(limit..) {
@@ -284,10 +299,16 @@ impl State {
             Ok(None) => Outcome::Unavailable,
             Err(code) => Outcome::Failed(code),
         };
-        let text = match &job.outcome {
-            Outcome::Ready(data) => Some(data.searchable_text()),
-            _ => None,
-        };
+        if jobs.analysis.enabled {
+            job.analysis
+                .update(&job.outcome, jobs.analysis.max_duration_seconds);
+        }
+        self.publish_video(name, video);
+    }
+
+    fn publish_video(&mut self, name: &str, video: &VideoId) {
+        let job = &self.videos.0[name].entries[video];
+        let text = job.text();
         let mut changed = false;
         for (file, i) in &job.locations {
             changed |= self
@@ -309,6 +330,9 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Res
             .0
             .entry(name.clone())
             .or_default();
+    }
+    if let Some(analyzer) = fetcher.analyzer.take() {
+        analysis::start(state, analyzer)?;
     }
     let weak = Arc::downgrade(state);
     thread::Builder::new()
@@ -358,7 +382,7 @@ mod tests {
     use obsidian_vaults::content_revision;
     use std::fs;
 
-    fn sample() -> Metadata {
+    pub(super) fn sample() -> Metadata {
         Metadata {
             public_recording: Some(true),
             title: "Reef exploration".into(),
@@ -380,6 +404,7 @@ mod tests {
                 next: now,
                 queued: false,
                 outcome: Outcome::Pending,
+                analysis: Default::default(),
             },
         );
         assert!(
