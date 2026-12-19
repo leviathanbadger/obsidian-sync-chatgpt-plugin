@@ -1,6 +1,40 @@
 use obsidian_markdown::{Lines, Structure};
 
 #[test]
+fn special_fields_do_not_discard_unrelated_properties() {
+    for bad in ["aliases: [42, Desk]", "aliases: ~\ntitle: [invalid]"] {
+        let note = Structure::parse(&format!(
+            "---\n{bad}\npriority: 3\ntags: [a, 123, b]\n---\n#body"
+        ));
+        assert_eq!(note.frontmatter.properties.get("priority"), Some(&3.into()));
+        assert!(note.frontmatter.warning.is_some());
+        assert_eq!(
+            note.tags.into_iter().collect::<Vec<_>>(),
+            ["a", "b", "body"]
+        );
+    }
+}
+
+#[test]
+fn metadata_handles_legacy_and_mixed_newlines() {
+    let note = Structure::parse("---\rtags: [first]\r\npriority: 7\r---\r# Body #second");
+    assert_eq!(note.frontmatter.properties.get("priority"), Some(&7.into()));
+    assert!(note.tags.contains("first"));
+    assert!(note.tags.contains("second"));
+    assert_eq!(note.headings[0].lines.start, 5);
+}
+
+#[test]
+fn inline_html_comments_and_escaped_percent_signs_do_not_hide_following_tags() {
+    let note = Structure::parse("start <!-- #hidden --> #here\n\\%% #visible\n# End");
+    assert_eq!(
+        note.tags.into_iter().collect::<Vec<_>>(),
+        ["here", "visible"]
+    );
+    assert_eq!(note.headings.len(), 1);
+}
+
+#[test]
 fn mixed_line_endings_do_not_merge_headings_or_shift_source_ranges() {
     let text = "# First\rbody ^id\r# Next\r\n![[map.png]]\nlast\r";
     let note = Structure::parse(text);

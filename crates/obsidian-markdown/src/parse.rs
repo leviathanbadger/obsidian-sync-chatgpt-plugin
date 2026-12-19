@@ -56,12 +56,13 @@ impl Structure {
         // Ignore a UTF-8 signature for parsing, but keep all ranges relative
         // to the original bytes returned by read_file and hashed for revisions.
         let markdown = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let (frontmatter, body) = crate::Frontmatter::split(markdown);
+        result.frontmatter = frontmatter;
+        let markdown = &markdown[body..];
         let offset = text.len() - markdown.len();
-        result.frontmatter = crate::Frontmatter::parse(markdown);
         result.collect_property_tags();
         let mut link_depth = 0usize;
         let options = Options::ENABLE_WIKILINKS
-            | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_TABLES
             | Options::ENABLE_STRIKETHROUGH
             | Options::ENABLE_MATH;
@@ -92,8 +93,7 @@ impl Structure {
                         previous = Some(result.line_at(span.start));
                     }
                 }
-                Event::Start(Tag::MetadataBlock(_)) => literal = true,
-                Event::End(TagEnd::CodeBlock | TagEnd::MetadataBlock(_)) => literal = false,
+                Event::End(TagEnd::CodeBlock) => literal = false,
                 _ if literal => {}
                 Event::Start(Tag::Heading { level, .. }) if !comment => {
                     previous = None;
@@ -178,10 +178,27 @@ impl Structure {
                 }
                 Event::Text(value) => {
                     // Inline code, HTML comments, math and fences never enter here.
+                    // A backslash escape starts a text event just after the slash.
+                    // Keep the escaped percent literal in both views of this event.
+                    let escaped = value.starts_with("%%")
+                        && text[..span.start]
+                            .bytes()
+                            .rev()
+                            .take_while(|&b| b == b'\\')
+                            .count()
+                            % 2
+                            == 1;
+                    let skip = usize::from(escaped);
                     if link_depth == 0 {
-                        result.collect_inline_tags(text, span.clone(), comment);
+                        result.collect_inline_tags(text, span.start + skip..span.end, comment);
                     }
-                    for (part, segment) in value.split("%%").enumerate() {
+                    if escaped
+                        && !comment
+                        && let Some(i) = title
+                    {
+                        result.headings[i].title.push('%');
+                    }
+                    for (part, segment) in value[skip..].split("%%").enumerate() {
                         if part > 0 {
                             comment = !comment;
                         }

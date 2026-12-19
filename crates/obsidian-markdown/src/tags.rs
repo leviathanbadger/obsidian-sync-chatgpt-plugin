@@ -33,13 +33,10 @@ impl Structure {
 
     pub(crate) fn collect_property_tags(&mut self) {
         let props = &self.frontmatter.properties;
-        let values = names(props.get("tags").or_else(|| props.get("tag")));
-        let Some(values) = values else {
-            self.frontmatter
-                .warning
-                .get_or_insert("Expected a tag or list of tags.");
-            return;
-        };
+        let values = names(
+            props.get("tags").or_else(|| props.get("tag")),
+            &mut self.frontmatter.warning,
+        );
         let tags: Vec<_> = values
             .into_iter()
             .flat_map(|s| s.split([',', ' ', '\t', '\n', '\r']))

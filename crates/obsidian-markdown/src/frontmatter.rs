@@ -8,33 +8,50 @@ pub struct Frontmatter {
     pub warning: Option<&'static str>,
 }
 
-pub(crate) fn names(value: Option<&Value>) -> Option<Vec<&str>> {
-    match value {
-        None | Some(Value::Null) => Some(vec![]),
-        Some(Value::String(s)) => Some(vec![s]),
-        Some(Value::Array(items)) => items.iter().map(Value::as_str).collect(),
-        _ => None,
+pub(crate) fn names<'a>(
+    value: Option<&'a Value>,
+    warning: &mut Option<&'static str>,
+) -> Vec<&'a str> {
+    let items = match value {
+        None | Some(Value::Null) => return vec![],
+        Some(Value::Array(items)) => items.as_slice(),
+        Some(item) => std::slice::from_ref(item),
+    };
+    let names: Vec<_> = items.iter().filter_map(Value::as_str).collect();
+    if names.len() != items.len() {
+        warning.get_or_insert("Non-string aliases or tags were ignored.");
     }
+    names
 }
 
 impl Frontmatter {
     fn from_yaml(yaml: &str) -> Option<Self> {
         let properties = crate::properties::parse(yaml)?;
-        let title = properties
-            .get("title")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|s| !s.is_empty());
-        let aliases = names(
+        // Display fields are projections. A malformed field must not remove
+        // unrelated typed values from inventory, filtering or get_note_info.
+        let mut warning = None;
+        let title = match properties.get("title") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if s.trim().len() <= 512 => {
+                Some(s.trim()).filter(|s| !s.is_empty())
+            }
+            _ => {
+                warning = Some("Invalid or oversized title ignored.");
+                None
+            }
+        };
+        let mut aliases = names(
             properties
                 .get("aliases")
                 .or_else(|| properties.get("alias")),
-        )?;
+            &mut warning,
+        );
         if aliases.len() > 32
             || aliases.iter().map(|s| s.len()).sum::<usize>() > 4096
-            || aliases.iter().chain(title.iter()).any(|s| s.len() > 512)
+            || aliases.iter().any(|s| s.len() > 512)
         {
-            return None;
+            aliases.clear();
+            warning = Some("Oversized aliases ignored.");
         }
         Some(Self {
             title: title.map(str::to_owned),
@@ -45,36 +62,45 @@ impl Frontmatter {
                 .map(str::to_owned)
                 .collect(),
             properties,
-            warning: None,
+            warning,
         })
     }
 
-    pub(crate) fn parse(text: &str) -> Self {
-        let Some((first, rest)) = text.split_once('\n') else {
-            return Self::default();
+    #[cfg(test)]
+    fn parse(text: &str) -> Self {
+        Self::split(text).0
+    }
+
+    /// Find the body once for both parsers. Even invalid metadata inside
+    /// closed delimiters must not become a heading, tag or image job.
+    pub(crate) fn split(text: &str) -> (Self, usize) {
+        let mut starts = crate::line_starts(text).skip(1);
+        let Some(first) = starts.next() else {
+            return (Self::default(), 0);
         };
-        if first.trim_end() != "---" {
-            return Self::default();
+        if text[..first].trim_end() != "---" {
+            return (Self::default(), 0);
         }
         let invalid = || Self {
             warning: Some("Invalid or oversized YAML frontmatter. Properties ignored."),
             ..Self::default()
         };
-        let mut end = 0;
-        for line in rest.split_inclusive('\n') {
-            if matches!(line.trim_end(), "---" | "...") {
-                let yaml = &rest[..end];
-                if yaml.trim().is_empty() {
-                    return Self::default();
-                }
-                return Self::from_yaml(yaml).unwrap_or_else(invalid);
+        let mut start = first;
+        for end in starts.chain(std::iter::once(text.len())) {
+            if matches!(text[start..end].trim_end(), "---" | "...") {
+                let yaml = &text[first..start];
+                let fields = if yaml.len() > 16 * 1024 {
+                    invalid()
+                } else if yaml.trim().is_empty() {
+                    Self::default()
+                } else {
+                    Self::from_yaml(yaml).unwrap_or_else(invalid)
+                };
+                return (fields, end);
             }
-            end += line.len();
-            if end > 16 * 1024 {
-                break;
-            }
+            start = end;
         }
-        invalid()
+        (invalid(), 0)
     }
 }
 
