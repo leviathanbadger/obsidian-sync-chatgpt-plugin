@@ -66,7 +66,8 @@ spec:
           command: ["node", "/opt/worker.mjs"]
           env:
             - name: VAULT
-              value: {{ $vault.name | quote }}
+              # Kubelet expands $(VAR) and folds $$ in environment values.
+              value: {{ $vault.name | replace "$" "$$" | quote }}
             - name: HOME
               value: /private
             {{- with $vault.headless.dailyNotes }}

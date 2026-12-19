@@ -117,6 +117,12 @@ def validate_chart(cli, vaults):
     assert render(vaults, redis={"enabled": False}) == 0
     assert render(vaults, redis={"existingClaim": first["headless"]["claimName"]}) != 0
     assert render(vaults, redis={"maxMemoryMiB": 0}) != 0
+    manifest = subprocess.check_output(
+        [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
+        input=json.dumps({"vaults": [dict(first, name="Cash$$ $(HOME)")]}),
+    )
+    assert '- "Cash$$ $(HOME)"' in manifest
+    assert 'value: "Cash$$$$ $$(HOME)"' in manifest
     for invalid in [
         [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
         [first, dict(second, name=first["name"])],
