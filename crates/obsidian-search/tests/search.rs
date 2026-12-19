@@ -19,6 +19,25 @@ fn match_lines_follow_the_same_breaks_as_section_reads() {
 }
 
 #[test]
+fn a_title_match_does_not_hide_a_body_match_on_an_inflection() {
+    let mut index = Index::default();
+    index.insert(
+        file("One", "Child.md"),
+        format!("{}\nThe children moved.", "intro ".repeat(80)),
+    );
+    index.insert(file("One", "Child.txt"), "Unrelated".into());
+    let hits = index.search("child", Some("One"), 5).unwrap();
+    let body = hits.iter().find(|hit| hit.file.path == "Child.md").unwrap();
+    assert_eq!(body.line, Some(2));
+    assert!(body.snippet.contains("children"));
+    let title = hits
+        .iter()
+        .find(|hit| hit.file.path == "Child.txt")
+        .unwrap();
+    assert_eq!(title.line, None);
+}
+
+#[test]
 fn finds_inflections_synonyms_and_typographical_errors() {
     let mut index = Index::default();
     index.insert(

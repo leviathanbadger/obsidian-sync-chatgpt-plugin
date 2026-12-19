@@ -23,6 +23,16 @@ struct Score {
     matched: Vec<String>,
 }
 
+/// A strong filename match can rank a document even when a different
+/// inflection supplies the best readable passage in its body.
+#[derive(Default)]
+struct TermMatch {
+    value: f64,
+    body_value: f64,
+    offset: Option<usize>,
+    form: String,
+}
+
 impl Index {
     fn variants(&self, word: &str, vault: Option<&str>) -> BTreeMap<String, f64> {
         let in_scope = |form: &str| {
@@ -145,23 +155,28 @@ impl Index {
                     let norm = 0.4 + 0.6 * self.docs[file].len as f64 / average;
                     let title = if posting.title { 2.0 } else { 0.0 };
                     let value = weight * (title + tf * 2.2 / (tf + 1.2 * norm));
-                    let current = best
-                        .entry(file.as_ref())
-                        .or_insert((0.0, None, String::new()));
-                    if value > current.0 {
-                        *current = (value, posting.offsets.first().copied(), form.clone());
+                    let current = best.entry(file.as_ref()).or_insert_with(TermMatch::default);
+                    if let Some(&offset) = posting.offsets.first() {
+                        if value > current.body_value {
+                            current.body_value = value;
+                            current.offset = Some(offset);
+                            current.form.clone_from(&form);
+                        }
+                    } else if current.offset.is_none() && value > current.value {
+                        current.form.clone_from(&form);
                     }
+                    current.value = current.value.max(value);
                 }
             }
             let idf = ((n + 1.0) / (best.len() as f64 + 0.5)).ln();
-            for (file, (value, offset, form)) in best {
+            for (file, term) in best {
                 let score = scores.entry(file).or_default();
-                let contribution = value * idf;
-                score.value += contribution;
-                score.matched.push(form);
-                if offset.is_some() && contribution > score.best {
+                score.value += term.value * idf;
+                score.matched.push(term.form);
+                let contribution = term.body_value * idf;
+                if contribution > score.best {
                     score.best = contribution;
-                    score.offset = offset;
+                    score.offset = term.offset;
                 }
             }
         }
