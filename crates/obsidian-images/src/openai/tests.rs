@@ -124,6 +124,25 @@ fn serve(listener: &TcpListener, key: &str, url: &str, status: u16, response: &s
 
 const REMOTE: &str = "https://example.org/image.png";
 
+#[test]
+fn provider_and_cached_captions_share_one_byte_limit() {
+    assert!(valid_caption(&"é".repeat(8192)));
+    assert!(!valid_caption(&"é".repeat(8193)));
+    assert!(!valid_caption("sample\0text"));
+    assert!(!valid_caption("  "));
+}
+
+#[test]
+fn key_file_must_fit_without_truncation() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key");
+    let key = "x".repeat(4096);
+    fs::write(&path, format!("{key}\r\n")).unwrap();
+    assert_eq!(read_key(&path).unwrap().len(), 4096);
+    fs::write(&path, format!("{key}\r\n ")).unwrap();
+    assert!(read_key(&path).is_none());
+}
+
 #[tokio::test]
 async fn chat_payload_and_rotated_credentials_over_loopback() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();

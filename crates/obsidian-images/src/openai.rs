@@ -9,7 +9,7 @@ use async_openai::types::chat::{
     ImageUrl,
 };
 use client::ChatClient;
-use obsidian_cache::{CacheKey, ResultCache};
+use obsidian_cache::{CacheError, CacheKey, ResultCache};
 use obsidian_vaults::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -109,8 +109,22 @@ pub struct Analyzer {
     paused: Option<(Instant, String)>,
 }
 
+fn valid_caption(text: &str) -> bool {
+    text.len() <= 16 * 1024 && !text.trim().is_empty() && !text.contains('\0')
+}
+
 fn read_key(path: &std::path::Path) -> Option<String> {
-    let key = fs::read_to_string(path).ok()?;
+    use std::io::Read;
+    // Allow a CRLF after a full-length key and reject truncated input.
+    let mut key = String::new();
+    fs::File::open(path)
+        .ok()?
+        .take(4099)
+        .read_to_string(&mut key)
+        .ok()?;
+    if key.len() > 4098 {
+        return None;
+    }
     let key = key.trim();
     (!key.is_empty()
         && key != "REPLACE_ME"
@@ -212,7 +226,19 @@ impl Analyzer {
                             }
                         }
                     })
-                    .map_err(|_| failure.unwrap_or_else(|| "cache_unavailable_or_busy".into()))
+                    .and_then(|text| {
+                        if valid_caption(&text) {
+                            Ok(text)
+                        } else {
+                            Err(CacheError::Invalid)
+                        }
+                    })
+                    .map_err(|error| {
+                        failure.unwrap_or_else(|| match error {
+                            CacheError::Invalid => "invalid_cached_caption".into(),
+                            _ => "cache_unavailable_or_busy".into(),
+                        })
+                    })
             }
         }
     }

@@ -84,7 +84,7 @@ impl ChatClient {
             .as_deref()
             .ok_or("invalid_response")?
             .trim();
-        if text.is_empty() || text.len() > 16384 {
+        if !super::valid_caption(text) {
             return Err("invalid_response".into());
         }
         Ok(text.into())

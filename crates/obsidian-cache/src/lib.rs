@@ -17,7 +17,7 @@ const LEASE_SECONDS: u64 = 600;
 // Publish or release only the caller's own reservation. A late worker
 // cannot overwrite a result from a newer attempt after its lease expires.
 const FINISH: &str = r#"
-if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
+if redis.call('GETRANGE', KEYS[1], 0, #ARGV[1]) ~= ARGV[1] then return 0 end
 if ARGV[2] == '' then
     redis.call('DEL', KEYS[1])
 else
@@ -85,24 +85,22 @@ impl ResultCache {
         let mut connection = self.connect()?;
         // Reads still work at the noeviction memory limit, even when Redis
         // refuses all writes. Make a reservation only on a miss.
-        if let Some(value) = cmd("GET")
-            .arg(&key.0)
-            .query::<Option<String>>(&mut connection)?
-        {
-            return decode(&value);
+        if let Some(value) = lookup(&mut connection, key)? {
+            return Ok(value);
         }
         let owner = format!("pending:{}", Uuid::new_v4());
-        // A competing worker may have populated the key since the GET.
-        let previous: Option<String> = cmd("SET")
+        // Never ask SET to return the previous, potentially unbounded value.
+        let acquired: Option<String> = cmd("SET")
             .arg(&key.0)
             .arg(&owner)
             .arg("NX")
-            .arg("GET")
             .arg("EX")
             .arg(LEASE_SECONDS)
             .query(&mut connection)?;
-        if let Some(value) = previous {
-            return decode(&value);
+        if acquired.as_deref() != Some("OK") {
+            // A competing writer won. An empty or expired entry does not
+            // grant ownership and must never start a paid computation.
+            return lookup(&mut connection, key)?.ok_or(CacheError::Busy);
         }
         drop(connection);
         let result = compute().filter(|s| valid(s));
@@ -122,6 +120,24 @@ impl ResultCache {
         }
         result.ok_or(CacheError::Invalid)
     }
+}
+
+fn lookup(connection: &mut Connection, key: &CacheKey) -> Result<Option<String>, CacheError> {
+    const LIMIT: usize = MAX_BYTES + "ready:".len();
+    // Inclusive end fetches one extra byte to distinguish an oversized value
+    // from an exact fit. Check bytes before interpreting the UTF-8 payload.
+    let bytes: Vec<u8> = cmd("GETRANGE")
+        .arg(&key.0)
+        .arg(0)
+        .arg(LIMIT)
+        .query(connection)?;
+    if bytes.is_empty() {
+        return Ok(None);
+    }
+    if bytes.len() > LIMIT {
+        return Err(CacheError::Invalid);
+    }
+    decode(std::str::from_utf8(&bytes).map_err(|_| CacheError::Invalid)?).map(Some)
 }
 
 fn decode(value: &str) -> Result<String, CacheError> {

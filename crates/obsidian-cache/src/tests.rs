@@ -68,6 +68,22 @@ fn redis_reservations_and_results() {
     });
     assert_eq!(late, Err(CacheError::Expired));
     assert_eq!(cache.get_or_compute(&other, never).unwrap(), "new");
+    let full = "x".repeat(MAX_BYTES);
+    cmd("SET")
+        .arg(&other.0)
+        .arg(format!("ready:{full}"))
+        .exec(&mut conn)
+        .unwrap();
+    assert_eq!(cache.get_or_compute(&other, never).unwrap(), full);
+    for raw in [format!("ready:{full}x").into_bytes(), vec![0xff]] {
+        cmd("SET").arg(&other.0).arg(raw).exec(&mut conn).unwrap();
+        assert_eq!(
+            cache.get_or_compute(&other, never),
+            Err(CacheError::Invalid)
+        );
+    }
+    cmd("SET").arg(&other.0).arg("").exec(&mut conn).unwrap();
+    assert_eq!(cache.get_or_compute(&other, never), Err(CacheError::Busy));
     cmd("SET")
         .arg(&other.0)
         .arg("corrupt")
