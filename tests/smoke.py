@@ -6,6 +6,7 @@ import http.client
 import json
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import time
 import unittest
@@ -34,6 +35,8 @@ def docker(*args):
 
 
 class LocalMcp(unittest.TestCase):
+    fixture_image = None
+
     def check_cache(self, port, enabled=True):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
@@ -203,7 +206,7 @@ class LocalMcp(unittest.TestCase):
         (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
         (vault / "other.txt").write_text("second", encoding="utf-8")
 
-        image = reader()["image"]
+        image = self.fixture_image or reader()["image"]
         container = docker(
             "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",
@@ -294,7 +297,7 @@ class LocalMcp(unittest.TestCase):
 
         note = vault / "New" / "Details.md"
         note.write_text("---\naliases: [Trip]\ntags: [Travel/Café, travel/café]\n"
-                        "ready: true\nseats: 2\nowner:\nroute: {stops: [A, B]}\n---\n"
+                        "ready: true\nseats: 2.0\nowner:\nroute: {stops: [A, B]}\n---\n"
                         "A bicycle #Day #travel/café\nBoard at 9:30.\n"
                         "%% #private %% and `#code`", encoding="utf-8")
         (vault / "New" / "Other.md").write_text("---\nseats: '2'\n---\n#travelogue #day", encoding="utf-8")
@@ -341,6 +344,14 @@ class LocalMcp(unittest.TestCase):
             ("search_notes", {"since": "2025-01-01"}),
         ]:
             self.assertTrue(call(tool, vault="Example", **args)["isError"])
+        note.write_bytes(b"---\raliases: [42, Desk]\rtags: [day, revised]\rseats: 4\r---\rBody")
+        revised = read("get_note_info", path="New/Details.md")
+        self.assertTrue(revised["warning"])
+        self.assertEqual(revised["aliases"], ["Desk"])
+        self.assertEqual(revised["properties"]["seats"], 4)
+        wait_for_tag("revised")
+        result, = read("search_notes", properties={"seats": 4}, tags=["revised"])["results"]
+        self.assertEqual(result["revision"], revised["revision"])
         note.write_text("---\ninvalid: [\n---\n#replaced #day searchablebody", encoding="utf-8")
         changed = read("get_note_info", path="New/Details.md")
         self.assertTrue(changed["warning"])
@@ -547,4 +558,8 @@ class LocalMcp(unittest.TestCase):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--local-fixture"]:
+        # Check the candidate before a Helm upgrade, even with no live reader.
+        LocalMcp.fixture_image = "obsidian-mcp:local"
+        sys.argv[1:] = ["LocalMcp.test_fixture_reads"]
     unittest.main(verbosity=2)

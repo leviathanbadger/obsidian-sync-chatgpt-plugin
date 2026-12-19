@@ -516,6 +516,16 @@ Run `python -B tests/redis_cache.py` for the isolated Rust cache tests and
 
 ## Run and verify
 
+To check a candidate reader against synthetic notes before upgrading, run
+the isolated Docker test. It leaves the running Helm release alone.
+
+```bash
+docker --context desktop-linux build -t obsidian-mcp:local .
+python -B tests/smoke.py --local-fixture
+```
+
+To deploy and verify the installed release, run the full suite.
+
 ```bash
 # Only when migrating from the previous Compose service
 docker compose stop mcp
