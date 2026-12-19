@@ -289,7 +289,64 @@ class LocalMcp(unittest.TestCase):
         self.check_sections(call, vault)
         self.check_discovery(call, vault)
         self.check_metadata(call, vault)
+        self.check_links(call, vault)
         self.assertEqual(docker("logs", container), "")
+
+    def check_links(self, call, vault):
+        def read(tool, **args):
+            return call(tool, vault="Example", **args)["structuredContent"]
+
+        def wait_for(path, status):
+            deadline = time.monotonic() + 15
+            while read("resolve_link", link=path)["status"] != status:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+
+        source, target = "Index.md", "Map.md"
+        (vault / "Guide.pdf").write_bytes(b"\0")
+        (vault / target).write_text("---\nalias: Atlas\n---\n# Route\nPlatform ^arrival\n[[Index]]",
+                                    encoding="utf-8")
+        (vault / source).write_text("# Start\n[[Map#Route|Trip]]\n![[Atlas#^arrival]]\n"
+                                    "[Future](Updated.md)\n![[Guide.pdf]]\n", encoding="utf-8")
+        wait_for("Index", "resolved")
+        wait_for("Atlas", "resolved")
+        first = read("get_links", path=source, limit=1)
+        self.assertTrue(first["next_cursor"])
+        row, = first["links"]
+        self.assertEqual((row["line"], row["label"], row["syntax"]), (2, "Trip", "wiki"))
+        resolved = read("resolve_link", link="[[Map#Route|Trip]]", source_path=source,
+                        revision=first["revision"])
+        self.assertEqual(resolved["path"], target)
+        self.assertEqual(resolved["range"], {"start_line": 4, "end_line": 6})
+        fragment = read("read_section", path=target, revision=resolved["revision"], **resolved["range"])
+        self.assertIn("Platform", fragment["content"])
+        more = read("get_links", path=source, cursor=first["next_cursor"])
+        block, future, attachment = more["links"]
+        self.assertTrue(block["embed"])
+        self.assertEqual(block["resolution"]["range"]["start_line"], 5)
+        self.assertEqual(future["resolution"]["status"], "unresolved")
+        self.assertEqual(attachment["resolution"]["kind"], "attachment")
+        self.assertEqual(len(read("get_backlinks", path="Guide.pdf")["links"]), 1)
+        back = read("get_backlinks", path=target, revision=resolved["revision"])
+        self.assertEqual([r["line"] for r in back["links"]], [2, 3])
+        context = read("get_note_context", path=source)
+        self.assertEqual(context["unresolved_count"], 1)
+        self.assertEqual([n["path"] for n in context["neighbors"]], ["Guide.pdf", target])
+        self.assertEqual(context["neighbors"][1]["direction"], "both")
+        for tool, args in [
+            ("get_backlinks", dict(path=source, cursor=first["next_cursor"])),
+            ("get_links", dict(path=target, cursor=first["next_cursor"])),
+            ("resolve_link", dict(link="../Other/Secret.md", source_path=source)),
+            ("get_note_context", dict(path=source, limit=21)),
+            ("get_note_context", dict(path=source, revision="old")),
+            ("get_links", dict(path=source, recursive=True)),
+        ]:
+            self.assertTrue(call(tool, vault="Example", **args)["isError"])
+        (vault / target).rename(vault / "Updated.md")
+        wait_for("Updated", "resolved")
+        self.assertEqual(read("resolve_link", link="Map")["status"], "unresolved")
+        self.assertTrue(call("get_links", vault="Example", path=source, cursor=first["next_cursor"])["isError"])
+        self.assertEqual([r["line"] for r in read("get_backlinks", path="Updated.md")["links"]], [3, 4])
 
     def check_metadata(self, call, vault):
         def read(tool, **args):

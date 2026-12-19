@@ -61,6 +61,8 @@ def verify_health(test, call, port, pod):
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
             ("find_notes", {"query": "Example"}), ("list_recent_notes", {}),
             ("list_tags", {}), ("list_properties", {}),
+            ("resolve_link", {"link": "[[Example]]"}), ("get_links", {"path": path}),
+            ("get_backlinks", {"path": path}), ("get_note_context", {"path": path}),
             ("search_notes", {"folder": "Notes", "phrase": "Synthetic"}),
             ("list_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("read_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
@@ -71,6 +73,8 @@ def verify_health(test, call, port, pod):
         assert call("search_notes", query="Synthetic")["isError"]
         assert call("search_notes", query="Synthetic", vault="Second")["structuredContent"]["results"]
         assert call("read_file", path=path, vault="Second")["structuredContent"]["content"]
+        assert call("resolve_link", vault="Second", link="[[Example]]")["structuredContent"]["path"] == path
+        assert call("get_note_context", vault="Second", path=path)["structuredContent"]["excerpt"]
         assert call("get_index_status", vault="First")["structuredContent"]
 
     test.check_health(port)

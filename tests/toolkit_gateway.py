@@ -41,7 +41,8 @@ class ToolkitTest(unittest.TestCase):
         ) if k in os.environ}
         reader = self.obsidian_tools()
         self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes",
-                              "list_tags", "list_properties"},
+                              "list_tags", "list_properties", "resolve_link", "get_links",
+                              "get_backlinks", "get_note_context"},
                              set(reader))
         self.assertLessEqual({"phrase", "tags", "properties", "exclude", "since", "before", "folder"},
                              set(reader["search_notes"]["inputSchema"]["properties"]))
