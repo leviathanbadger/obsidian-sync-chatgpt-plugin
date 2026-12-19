@@ -7,7 +7,15 @@ vaults:
   - name: Example
     # Optional. Look up embedded videos by ID in the YouTube Data API.
     # videoMetadata: [youtube]
-    # Optional per vault. Omit imageAnalysis to disable all paid requests.
+    # Optional paid analysis of public YouTube recordings. Requires videoMetadata above.
+    # videoAnalysis:
+    #   provider: gemini
+    #   model: gemini-3.1-flash-lite
+    #   maxDurationSeconds: 900
+    #   maxVideosPerDay: 5
+    #   maxOutputTokens: 2048
+    #   prompt: "Summarize the recording for full-text search."
+    # Optional per vault. Omit imageAnalysis to disable image analysis.
     # Optional read_image allowlist. Use dedicated, trusted image servers only.
     # remoteImages:
     #   - origin: https://images.example.org
@@ -30,6 +38,8 @@ openai:
   secretName: obsidian-mcp-openai
 youtube:
   secretName: obsidian-mcp-youtube
+gemini:
+  secretName: obsidian-mcp-gemini
 
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local

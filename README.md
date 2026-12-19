@@ -441,6 +441,76 @@ and credentials in `obsidian-videos` and the configuration layer, and map
 its response to the shared metadata fields. The watcher, search passages,
 cache and MCP tool use provider-independent IDs and records.
 
+### Optional Gemini video analysis
+
+The reader can index a generated description of a public YouTube recording
+alongside its metadata. The default prompt covers spoken content, visible
+details, techniques, terms and timestamped steps. Generated text can contain
+errors or misleading instructions. It is not a verified transcript.
+
+1. Create a **separate** key in [Google AI Studio](https://aistudio.google.com/api-keys).
+   Use only the **Gemini API** (also called **Generative Language API**).
+   Verify the service ID is `generativelanguage.googleapis.com`. If your project
+   is missing, use **Dashboard → Projects → Import projects** in AI Studio.
+   New AI Studio authorization keys default to this API. If you use an IP
+   restriction, configure the reader's public egress IP. See Google's
+   [key guide](https://ai.google.dev/gemini-api/docs/api-key). Keep the
+   YouTube Data API key for metadata. No YouTube OAuth grant is needed.
+2. Copy the `obsidian-mcp-gemini` Secret document from
+   [secrets.example.yaml](secrets.example.yaml) into ignored `secrets.yaml`.
+   Fill in `stringData.apiKey` privately. Apply the configured Secrets using
+   `kubectl --context docker-desktop -n mcp apply -f secrets.yaml`. Only the
+   reader mounts this Secret, read-only, when at least one vault opts in.
+3. Enable Redis and add the following fields to the desired vault entry in
+   ignored `values.local.yaml`. Keep any existing `videoMetadata` field
+   just once. Omit `videoAnalysis` to disable Gemini for a vault.
+
+   ```yaml
+   videoMetadata: [youtube]
+   videoAnalysis:
+     provider: gemini
+     model: gemini-3.1-flash-lite
+     maxDurationSeconds: 900
+     maxVideosPerDay: 5
+     maxOutputTokens: 2048
+     # prompt: "Describe the visible workflow, tools and spoken explanations."
+   ```
+
+4. Run `python tools/deploy.py`. The four settings after `provider` show
+   the defaults. For standalone config use the per-vault map and
+   `geminiApiKeyFile` in [config.example.yaml](config.example.yaml).
+   Keep prompts free of secrets. Helm stores them in a ConfigMap.
+
+**Privacy and cost.** Anyone who can edit these notes can trigger requests.
+The background worker uses the published visibility, live broadcast flag
+and duration from YouTube metadata. Missing visibility in older cache
+entries delays eligibility until the next successful metadata refresh.
+Unknown, zero and over-limit durations are skipped. The
+[Gemini API](https://ai.google.dev/gemini-api/docs/video-understanding#youtube)
+receives a canonical public YouTube URL, duration bound and prompt.
+Note contents, original URL parameters and paths stay local. Google lists
+different data-use terms for free and paid tiers on its
+[pricing page](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite).
+
+Redis counts attempts per vault per UTC day, including failed requests.
+Restarting the reader or changing analysis options preserves the counter.
+Deleting the Redis data or renaming the vault resets it. The limits are
+1–1,000 attempts per day, 1–7,200 seconds per video, 128–8,192 output tokens
+and 8,192 UTF-8 bytes per prompt. Dollar costs vary by model and usage.
+The worker skips paid calls if it cannot reserve the result and daily allowance.
+Successful analyses persist in Redis by vault, provider, video ID, duration,
+model, prompt and output limit. Changing these inputs selects a fresh entry.
+A same-length edit to a video with an unchanged ID can leave a cached result
+stale. Removing an embed drops its search passage but keeps the cached result.
+
+Use `search_notes` and pass the result's `video_index` to `get_video_metadata`.
+Its `analysis` field contains `status`, `text` and `reason` for tracked,
+opted-in videos. The metadata remains searchable if generation fails.
+See `get_index_status.video_metadata.analysis` for the model, limits, state
+counts, cache hits, attempts and reported tokens. The optional Prometheus
+endpoint publishes `obsidian_mcp_video_analysis_*` metrics. Read tools
+never initiate generation.
+
 ### Optional image analysis
 
 To enable **paid** [Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)

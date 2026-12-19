@@ -12,12 +12,17 @@ timeoutSeconds: 3
 {{- end -}}
 {{- $analysis := false -}}
 {{- $youtube := false -}}
+{{- $gemini := false -}}
 {{- $remote := false -}}
 {{- $claims := dict -}}
 {{- $redis := .Values.redis -}}
 {{- $cacheClaim := default (printf "%s-redis" .Release.Name) $redis.existingClaim -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
+{{- if .videoAnalysis }}
+{{- if not .videoMetadata }}{{ fail "Video analysis requires videoMetadata on the same vault" }}{{ end }}
+{{- $gemini = true }}
+{{- end }}
 {{- if .videoMetadata }}{{ $youtube = true }}{{ end }}
 {{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
 {{- if .remoteImages }}{{ $remote = true }}{{ end }}
@@ -27,6 +32,11 @@ timeoutSeconds: 3
 {{- end }}
 {{- $_ := set $claims .claimName true }}
 {{- $_ := set $secrets .secretName true }}
+{{- end }}
+{{- end }}
+{{- if $gemini }}
+{{- if or (hasKey $secrets .Values.gemini.secretName) (eq .Values.gemini.secretName .Values.openai.secretName) (eq .Values.gemini.secretName .Values.youtube.secretName) }}
+{{- fail "Gemini needs a separate Secret" }}
 {{- end }}
 {{- end }}
 {{- if $youtube }}
@@ -173,6 +183,11 @@ spec:
             - name: remote-images
               mountPath: /run/obsidian-images
             {{- end }}
+            {{- if $gemini }}
+            - name: gemini
+              mountPath: /run/obsidian-gemini
+              readOnly: true
+            {{- end }}
             {{- if $youtube }}
             - name: youtube
               mountPath: /run/obsidian-youtube
@@ -259,6 +274,15 @@ spec:
               mountPath: /data
         {{- end }}
       volumes:
+        {{- if $gemini }}
+        - name: gemini
+          secret:
+            secretName: {{ .Values.gemini.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: apiKey
+                path: apiKey
+        {{- end }}
         {{- if $youtube }}
         - name: youtube
           secret:

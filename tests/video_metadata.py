@@ -13,7 +13,9 @@ from helm_sidecars import KUBE, deploy, smoke
 
 
 VIDEO = "aBc_1234-XY"
+SUMMARY = "A kaleidoscopic school of barracudas."
 DATA = {
+    "public_recording": True,
     "title": "Exploring corals", "description": "A cuttlefish hides in the sand.",
     "tags": ["cephalopod"], "channel": "Diving", "channel_id": "fixture",
     "duration": "PT3M", "published_at": "2024-02-29T10:00:00Z",
@@ -21,13 +23,18 @@ DATA = {
 
 
 def seed(deployment, video=VIDEO, data=DATA):
+    store(deployment, [b"compute", b"Fixture", b"video-metadata:v1", b"youtube", video.encode()],
+          json.dumps(data))
+
+
+def store(deployment, fields, value):
     digest = hashlib.sha256()
-    for part in [b"compute", b"Fixture", b"video-metadata:v1", b"youtube", video.encode()]:
+    for part in fields:
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
     result = smoke.kube("exec", deployment, "-c", "redis", "--", "redis-cli", "-s",
                         "/run/obsidian-cache/redis.sock", "SET", "obsidian:result:v1:" + digest.hexdigest(),
-                        "ready:" + json.dumps(data), "EX", "3600")
+                        "ready:" + value, "EX", "3600")
     assert result.strip() == "OK"
 
 
@@ -54,31 +61,52 @@ def check(deployment, note):
         def progress():
             return read("get_index_status")["video_metadata"]
 
-        wait_for(lambda: progress()["ready"] == 1)
+        wait_for(lambda: progress()["analysis"]["ready"] == 1)
+        assert progress()["analysis"]["cache_hits"] == 1
+        assert progress()["analysis"]["model"] == "gemini-3.1-flash-lite"
+        assert progress()["ready"] == 1
         assert progress()["tracked"] == 1 and progress()["cache_hits"] == 1
         outline = read("get_outline", path=note.name)
         assert len(outline["videos"]) == 2 and not outline["images"]
-        for term in ["cuttlefish", "corals", "Diving", "cephalopod"]:
+        for term in ["cuttlefish", "corals", "Diving", "cephalopod", "barracudas"]:
             hit, = read("search_notes", phrase=term)["results"]
             assert hit["line"] == 2 and hit["video_index"] == 0 and hit["image_index"] is None
         for index in [0, 1]:
             data = read("get_video_metadata", path=hit["path"], video_index=index, revision=hit["revision"])
+            assert data["analysis"]["status"] == "ready" and data["analysis"]["text"] == SUMMARY
             assert data["metadata"] == DATA and data["status"] == "ready"
             assert data["line"] == index + 2 and data["video_id"] == VIDEO
         samples = smoke.scrape(metrics)
         assert 'obsidian_mcp_video_cache_hits_total{vault="1"} 1\n' in samples
         assert 'obsidian_mcp_video_provider_attempts_total{vault="1"} 0\n' in samples
-        assert VIDEO not in samples
+        assert 'obsidian_mcp_video_analysis_cache_hits_total{vault="1"} 1\n' in samples
+        assert 'obsidian_mcp_video_analysis_provider_attempts_total{vault="1"} 0\n' in samples
+        assert VIDEO not in samples and "barracudas" not in samples
         started = time.monotonic()
         note.write_text("![](https://youtu.be/abcdefghijk)", encoding="utf-8")
         wait_for(lambda: progress()["pending"] == 1)
         wait_for(lambda: progress()["failed"] == 1)
         assert time.monotonic() - started >= 9.9, "Single cache miss skipped the batch window"
         assert not read("search_notes", query="cuttlefish")["results"]
+        assert not read("search_notes", query="barracudas")["results"]
         missing = read("get_video_metadata", path=note.name, video_index=0)
         assert missing["error"] == "key_unavailable" and progress()["provider_attempts"] == 0
         note.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
+
+        # Old metadata lacking visibility and overlong videos must not reach Gemini.
+        for record, reason in [(dict(DATA, public_recording=None), "public_recording_required"),
+                               (dict(DATA, duration="PT16M"), "duration_limit"), (DATA, "key_unavailable")]:
+            other = "zzzzz12345X"
+            seed(deployment, other, record)
+            note.write_text(f"![](https://youtu.be/{other})", encoding="utf-8")
+            wait_for(lambda: progress()["analysis"]["skipped" if reason != "key_unavailable" else "failed"] == 1)
+            result = read("get_video_metadata", path=note.name, video_index=0)
+            assert result["analysis"]["reason"] == reason and result["metadata"]["title"] == DATA["title"]
+            assert progress()["analysis"]["provider_attempts"] == 0
+            note.unlink()
+            wait_for(lambda: progress()["tracked"] == 0)
+        hits = progress()["cache_hits"]
 
         # Two notes exceed a single YouTube batch. Simulate a competing worker
         # filling one key after the initial Redis probes but before dispatch.
@@ -92,7 +120,7 @@ def check(deployment, note):
         seed(deployment, "00000000000", None)
         wait_for(lambda: progress()["failed"] == 51)
         result = progress()
-        assert result["unavailable"] == 1 and result["cache_hits"] == 3
+        assert result["unavailable"] == 1 and result["cache_hits"] == hits + 2
         assert result["provider_attempts"] == 0 and result["pending"] == 0
         for path in burst:
             path.unlink()
@@ -109,10 +137,13 @@ def main():
         mount = "/run/desktop/mnt/host/" + folder.drive[0].lower() + folder.as_posix()[2:]
         values = {"image": "obsidian-mcp:local", "metrics": {"enabled": True},
                   "redis": {"storage": "128Mi", "maxMemoryMiB": 32},
-                  "youtube": {"secretName": release},
-                  "vaults": [{"name": "Fixture", "hostPath": mount, "videoMetadata": ["youtube"]}]}
-        subprocess.run([*KUBE, "create", "secret", "generic", release, "--from-literal=apiKey=REPLACE_ME"], check=True)
-        cleanup.callback(subprocess.run, [*KUBE, "delete", "secret", release], check=True)
+                  "youtube": {"secretName": release}, "gemini": {"secretName": release + "-gemini"},
+                  "vaults": [{"name": "Fixture", "hostPath": mount, "videoMetadata": ["youtube"],
+                              "videoAnalysis": {"provider": "gemini", "prompt": "Describe"}}]}
+        for secret in [release, release + "-gemini"]:
+            subprocess.run([*KUBE, "create", "secret", "generic", secret,
+                            "--from-literal=apiKey=REPLACE_ME"], check=True)
+            cleanup.callback(subprocess.run, [*KUBE, "delete", "secret", secret], check=True)
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
                                          "--ignore-not-found", "--timeout=90s"], check=True)
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
@@ -120,11 +151,13 @@ def main():
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         seed(deployment)
+        store(deployment, [b"gemini-video:v1", b"Fixture", b"youtube", b"gemini-3.1-flash-lite", b"Describe",
+                           struct.pack(">I", 2048), struct.pack(">I", 180), VIDEO.encode()], SUMMARY)
         note = folder / "Test.md"
         note.write_text(f"# Video\n![](https://youtu.be/{VIDEO}?t=7)\n![](https://youtube.com/watch?v={VIDEO})",
                         encoding="utf-8")
         check(deployment, note)
-        print("Verified search, deduplication, metadata, metrics, timed batching, cache rechecks and removal without API calls.")
+        print("Verified Gemini and metadata search, gates, metrics, batching and cache rechecks without API calls.")
 
 
 if __name__ == "__main__":

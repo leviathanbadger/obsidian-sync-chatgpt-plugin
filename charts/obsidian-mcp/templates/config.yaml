@@ -11,6 +11,7 @@ data:
     {{- $headless := list }}
     {{- $analysis := dict }}
     {{- $videos := dict }}
+    {{- $gemini := dict }}
     {{- $remote := dict }}
     {{- range .Values.vaults }}
     {{- $namesToCheck := list .name }}
@@ -41,6 +42,10 @@ data:
     {{- end }}
     {{- end }}
     {{- if .remoteImages }}{{ $_ := set $remote .name .remoteImages }}{{ end }}
+    {{- if .videoAnalysis }}
+    {{- if gt (len (default "" .videoAnalysis.prompt)) 8192 }}{{ fail "Video prompt exceeds the UTF-8 byte limit" }}{{ end }}
+    {{- $_ := set $gemini .name .videoAnalysis }}
+    {{- end }}
     {{- if .videoMetadata }}{{ $_ := set $videos .name .videoMetadata }}{{ end }}
     {{- if .imageAnalysis }}{{ $_ := set $analysis .name .imageAnalysis }}{{ end }}
     {{- if .headless }}{{ $headless = append $headless .name }}{{ end }}
@@ -51,6 +56,10 @@ data:
     headless: {{ $headless | toJson }}
     {{- if $remote }}
     remoteImages: {{ $remote | toJson }}
+    {{- end }}
+    {{- if $gemini }}
+    geminiApiKeyFile: /run/obsidian-gemini/apiKey
+    videoAnalysis: {{ $gemini | toJson }}
     {{- end }}
     {{- if $videos }}
     youtubeApiKeyFile: /run/obsidian-youtube/apiKey

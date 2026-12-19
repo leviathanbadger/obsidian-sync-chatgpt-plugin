@@ -156,6 +156,16 @@ def validate_chart(cli, vaults):
     assert render(videos, youtube={"secretName": "obsidian-mcp-openai"}) != 0
     for invalid in [[], ["unknown"], ["youtube", "youtube"]]:
         assert render([dict(first, videoMetadata=invalid)]) != 0
+    gemini = {"provider": "gemini"}
+    analyzed = [dict(videos[0], videoAnalysis=gemini), second]
+    assert render(analyzed) == 0
+    assert render([dict(first, videoAnalysis=gemini)]) != 0
+    assert render(analyzed, redis={"enabled": False}) != 0
+    for name in ["obsidian-mcp-openai", "obsidian-mcp-youtube", second["headless"]["secretName"]]:
+        assert render(analyzed, gemini={"secretName": name}) != 0
+    for invalid in [{}, {"provider": "other"}, {"maxVideosPerDay": 0}, {"maxOutputTokens": 8193},
+                    {"maxDurationSeconds": 7201}, {"prompt": "😀" * 2049}, {"model": "gemini-../host"}]:
+        assert render([dict(videos[0], videoAnalysis={**gemini, **invalid} if invalid else {})]) != 0
     analysis = {"provider": "openai"}
     enabled = [dict(first, imageAnalysis=analysis), second]
     assert render(enabled) == 0
