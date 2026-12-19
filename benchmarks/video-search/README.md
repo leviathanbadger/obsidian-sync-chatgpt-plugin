@@ -159,3 +159,31 @@ prevent accidental duplicate charges. Check provider job history against
 the staged display name before reconciling a failure. Keep the ledger and
 metadata together. Archive the entire `.work/` directory before intentionally
 starting a separate experiment.
+
+## Flash 3.8 processing comparison
+
+`modes.py` uses the public raccoon pilot and the same 2,048-token cap. It
+keeps diagnostic results separate from the main matrix and counts them
+against the same cumulative budget. The plain comparison reuses the original
+AUTO result and submits STATIC and AGENTIC. Add `--video-mime` to **each**
+command to test all three modes with `fileData.mimeType` set to `video/mp4`.
+The YouTube URL, prompt and generation settings remain identical.
+
+Run from this directory. Set `BUDGET_USD` to the cumulative amount approved
+for this experiment before using the two paid commands.
+
+```bash
+python modes.py batch --video-mime --allow-paid --budget "$BUDGET_USD"
+python modes.py collect --video-mime
+# Repeat collect until the batch finishes, then retry only unusable responses.
+python modes.py retry --video-mime --allow-paid --budget "$BUDGET_USD"
+python modes.py rank --video-mime
+```
+
+Each standard retry sends the same generation request once. The runner
+keeps the original Batch result, including failures, in the ledger. See
+`.work/modes.json` and `.work/modes-mp4.json` for descriptions, error codes,
+usage and costs. Missing usage retains a conservative estimate, including
+for validation errors. The `rank` step reruns the four frozen queries with
+the other 14 notes held at their metadata baseline. This measures the
+effect of one description and cannot establish a winner for the full corpus.

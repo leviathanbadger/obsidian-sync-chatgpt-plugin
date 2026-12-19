@@ -9,6 +9,7 @@ import unittest
 from unittest.mock import patch
 
 import experiment as e
+import modes
 import report
 import run
 
@@ -54,6 +55,12 @@ class Benchmark(unittest.TestCase):
         self.assertIn("humor", req["response_format"]["json_schema"]["schema"]["required"])
 
     def test_no_implicit_payment(self):
+        for step in ("batch", "retry"):
+            with patch.object(sys, "argv", ["modes.py", step, "--budget", "1"]), \
+                    patch.object(run, "call") as http, contextlib.redirect_stderr(io.StringIO()):
+                with self.assertRaises(SystemExit):
+                    modes.main()
+                http.assert_not_called()
         for step in ("pilot", "main", "grade"):
             with patch.object(sys, "argv", ["run.py", step, "--budget", "999"]), \
                     patch.object(run, "call") as http, contextlib.redirect_stderr(io.StringIO()):
@@ -67,6 +74,69 @@ class Benchmark(unittest.TestCase):
         with self.assertRaises(ValueError):
             run.reserve(db, "b", 2, 4)
         self.assertEqual(run.spent(db), 3)
+
+    def test_mode_comparison_isolated_and_only_retries_failures(self):
+        db = run.connect(":memory:", "comparison")
+        self.addCleanup(db.close)
+        original = e.fingerprint(self.rows)
+        plain = modes.variants(self.rows)
+        typed = modes.variants(self.rows, video_mime=True)
+        self.assertEqual(original, e.fingerprint(self.rows))
+        self.assertEqual([r["mode"] for r in modes.group(plain)[1]], ["STATIC", "AGENTIC"])
+        self.assertEqual(len(modes.group(typed)[1]), 3)
+        self.assertEqual(len({r["key"] for r in plain + typed}), 6)
+        for left, right in zip(plain, typed):
+            self.assertEqual(right["request"]["contents"][0]["parts"][0]["fileData"]["mimeType"],
+                             "video/mp4")
+            self.assertNotIn("mimeType", left["request"]["contents"][0]["parts"][0]["fileData"])
+        success = {"candidates": [{"finishReason": "STOP", "content": {"parts": [{"text": "test"}]}}],
+                   "usageMetadata": {"promptTokenCount": 120, "totalTokenCount": 140}}
+        results = [{"metadata": {"key": r["key"]},
+                    **({"error": {"code": 3}} if r["mode"] == "AUTO" else {"response": success})}
+                   for r in reversed(typed)]
+        responses = [{"name": "batches/example"},
+                     {"metadata": {"state": "BATCH_STATE_SUCCEEDED"},
+                      "response": {"inlinedResponses": results}}, success]
+        with patch.object(run, "key", return_value="dummy"), \
+                patch.object(run, "call", side_effect=responses) as http, \
+                contextlib.redirect_stdout(io.StringIO()):
+            for _ in range(2):
+                modes.submit(db, typed, self.cfg, 1)
+                modes.collect(db, typed, self.cfg)
+                modes.retry(db, typed, self.cfg, 1)
+        self.assertEqual(http.call_count, 3)
+        http.assert_called_with("gemini", modes.ENDPOINT + ":generateContent", "dummy",
+                                typed[0]["request"], diagnostic=True)
+        saved = run.answers(db)
+        self.assertEqual(saved[typed[0]["key"]]["error_code"], 3)
+        self.assertNotIn(plain[0]["key"], saved)
+        self.assertAlmostEqual(saved["standard-" + typed[0]["key"]]["usd"],
+                               2 * saved[typed[1]["key"]]["usd"])
+
+    def test_mode_diagnostics_do_not_expose_provider_body(self):
+        with patch.object(run.http.client, "HTTPSConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 400
+            response.read.return_value = b'{"message":"media_processing requires a video MIME type, private"}'
+            result = run.call("gemini", "/example", "dummy", {}, diagnostic=True)
+            self.assertEqual(result, {"error": {"code": 400, "topics": ["media_processing", "mime"]}})
+            with self.assertRaisesRegex(RuntimeError, "^gemini HTTP 400$"):
+                run.call("gemini", "/example", "dummy", {})
+
+    def test_mode_rankings_only_change_target_and_skip_failures(self):
+        target = next(i for i, c in enumerate(self.cases) if c["id"] == "raccoon")
+        def rank(corpora, queries):
+            before, after = corpora
+            self.assertEqual([i for i in range(len(before)) if before[i] != after[i]], [target])
+            self.assertEqual(after[target], before[target] + "\nexample")
+            self.assertEqual(queries, [self.cases[target]["queries"][k] for k in e.KINDS])
+            return [[[] for _ in queries], [[f"n{target:04}.md"] for _ in queries]]
+        with patch.object(modes, "rank", side_effect=rank), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            modes.compare(self.cases, self.meta, {"bad": {"status": "ERROR"},
+                          "good": {"status": "STOP", "text": "example"}})
+        self.assertIn("good 1 1 1 1", output.getvalue())
+        self.assertNotIn("bad", output.getvalue())
 
     def test_partial_or_malformed_outputs(self):
         row = self.rows[0]

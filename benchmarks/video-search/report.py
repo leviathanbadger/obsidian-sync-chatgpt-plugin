@@ -23,14 +23,19 @@ def accepted(result):
     return result.get("status") == "STOP" and 0 < len(result["text"].encode()) <= 16384 and "\0" not in result["text"]
 
 
-def retrieval(cases, cfg, meta, results, ranker=rank):
-    labels = [("notes", "", 0), ("metadata", "", 0)]
-    notes = [c["note"] for c in cases]
+def with_metadata(cases, meta):
     published = []
     for c in cases:
         m = meta[c["id"]]
         published.append(c["note"] + " "*128 + "\n".join([m["title"], m["channel"], m["description"],
                                                          " ".join(m["tags"])]))
+    return published
+
+
+def retrieval(cases, cfg, meta, results, ranker=rank):
+    labels = [("notes", "", 0), ("metadata", "", 0)]
+    notes = [c["note"] for c in cases]
+    published = with_metadata(cases, meta)
     corpora = [notes, published]
     for config in settings(cfg):
         answers = [results.get(identifier(c, *config)) for c in cases]

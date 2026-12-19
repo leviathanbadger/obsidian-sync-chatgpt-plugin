@@ -23,7 +23,7 @@ def key(service):
     return value.strip()
 
 
-def call(service, path, token, payload=None):
+def call(service, path, token, payload=None, *, diagnostic=False):
     # Fixed HTTPS hosts. Never automatically follow redirects or retry a POST.
     host = {"youtube": "youtube.googleapis.com", "gemini": "generativelanguage.googleapis.com",
             "openai": "api.openai.com"}[service]
@@ -35,6 +35,14 @@ def call(service, path, token, payload=None):
         connection.request("GET" if body is None else "POST", path, body, headers)
         response = connection.getresponse()
         if response.status != 200:
+            if diagnostic:
+                # Capture only known validation topics, never raw provider errors.
+                body = response.read(65536).lower()
+                topics = [term for term in ("agentic", "auto", "static", "mediaProcessing",
+                          "media_processing", "mime", "youtube", "candidateCount", "thinking",
+                          "invalid argument", "not supported", "not allowed")
+                          if term.lower().encode() in body]
+                return {"error": {"code": response.status, "topics": topics}}
             raise RuntimeError(f"{service} HTTP {response.status}")
         return json.loads(response.read(64 * 1024 * 1024))
     finally:
@@ -128,6 +136,21 @@ def submit(db, stage, rows, cfg, budget):
         print("Submitted", name, len(group))
 
 
+def decode_response(output, row, cfg, *, standard=False):
+    candidate = (output.get("candidates") or [{}])[0]
+    status = candidate.get("finishReason", "ERROR")
+    text = "\n".join(p["text"] for p in candidate.get("content", {}).get("parts", [])
+                     if "text" in p and not p.get("thought")).strip()
+    if status == "STOP" and not text:
+        status = "EMPTY"
+    usage = output.get("usageMetadata", {})
+    known = "totalTokenCount" in usage
+    usd = cost(usage, cfg["models"][row["model"]]) if known else estimate(row, cfg)
+    # Matrix costs include a 50% Batch discount.
+    return dict(status=status, text=text, usage=usage, usd=usd * (2 if standard else 1),
+                estimated=not known)
+
+
 def decode_batch(result, group, cfg):
     entries = result["response"]["inlinedResponses"]
     if isinstance(entries, dict):
@@ -138,18 +161,9 @@ def decode_batch(result, group, cfg):
         k = entry["metadata"]["key"]
         if k in records or k not in expected:
             raise ValueError("Unexpected batch member")
-        row = expected[k]
-        output = entry.get("response", {})
-        candidate = (output.get("candidates") or [{}])[0]
-        status = candidate.get("finishReason", "ERROR")
-        text = "\n".join(p["text"] for p in candidate.get("content", {}).get("parts", [])
-                         if "text" in p and not p.get("thought")).strip()
-        if status == "STOP" and not text:
-            status = "EMPTY"
-        usage = output.get("usageMetadata", {})
-        known = "totalTokenCount" in usage
-        usd = cost(usage, cfg["models"][row["model"]]) if known else estimate(row, cfg)
-        records[k] = dict(status=status, text=text, usage=usage, usd=usd, estimated=not known)
+        records[k] = decode_response(entry.get("response", {}), expected[k], cfg)
+        if "error" in entry:
+            records[k]["error_code"] = entry["error"].get("code")
     if set(expected) != set(records):
         raise ValueError("Incomplete batch. Reservations retained.")
     return records
