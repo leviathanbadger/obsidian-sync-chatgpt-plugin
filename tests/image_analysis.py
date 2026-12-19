@@ -14,7 +14,10 @@ import uuid
 from helm_sidecars import KUBE, deploy, fixture_png, smoke
 
 
-def check(release, png, live=False):
+CAPTION = "Red swatch. " + "A uniform field of color without visible edges. " * 8 + "End of caption."
+
+
+def check(release, png, live=False, expected=None):
     with ExitStack() as cleanup:
         forward = cleanup.enter_context(subprocess.Popen(
             [*KUBE, "port-forward", "--address=127.0.0.1", "deployment/" + release, ":8765", ":9091"],
@@ -52,6 +55,17 @@ def check(release, png, live=False):
         assert combined["matched_terms"] == ["fixture", "palette", "red"]
         assert combined["revision"] == hit["revision"] and "base64" not in combined["snippet"]
         args = {"path": hit["path"], "vault": "Fixture", "revision": hit["revision"]}
+        for _ in range(2):
+            result = call("get_image_description", image_index=hit["image_index"], **args)["structuredContent"]
+            assert result["status"] == "ready" and result["line"] == hit["line"]
+            assert result["revision"] == hit["revision"] and result["image_index"] == 0
+            assert "red" in result["description"].lower()
+            if expected:
+                assert result["description"] == expected and len(expected) > len(hit["snippet"])
+        after = smoke.scrape(metrics_port)
+        for prefix in ("obsidian_mcp_image_cache_hits_total", "obsidian_mcp_image_provider_attempts_total"):
+            assert [s for s in metrics.splitlines() if s.startswith(prefix)] == [
+                s for s in after.splitlines() if s.startswith(prefix)]
         picture = call("read_image", image_index=0, **args)["content"][0]
         assert picture["type"] == "image" and base64.b64decode(picture["data"]) == png
         note = call("read_section", start_line=2, **args)["structuredContent"]
@@ -75,7 +89,7 @@ def seed(release, png, settings, reuse):
         digest.update(part)
     result = smoke.kube("exec", "deployment/" + release, "-c", "redis", "--", "redis-cli",
                         "-s", "/run/obsidian-cache/redis.sock", "SET",
-                        "obsidian:result:v1:" + digest.hexdigest(), "ready:Red")
+                        "obsidian:result:v1:" + digest.hexdigest(), "ready:" + CAPTION)
     assert result.strip() == "OK"
 
 
@@ -117,7 +131,8 @@ def main():
         if not args.live:
             seed(release, png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
         note.write_text('Fixture\n![](a.png "Palette")\n')
-        check(release, png, args.live)
+        expected = None if args.live else CAPTION
+        check(release, png, args.live, expected)
         print(("Live" if args.live else "Seeded") + " description found at original image line.", flush=True)
 
         # Ensure a cache miss cannot incur another charge on restart.
@@ -134,7 +149,7 @@ def main():
                        input=json.dumps(values), text=True, check=True)
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
-        check(release, png)
+        check(release, png, expected=expected)
         print("Redis reused the local image description for an inline embed with no working API key.")
 
 

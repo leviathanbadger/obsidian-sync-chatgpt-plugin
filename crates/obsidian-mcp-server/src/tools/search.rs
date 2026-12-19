@@ -60,7 +60,7 @@ struct Match {
     matched_terms: Vec<String>,
     /// One-based line of the matching passage, null for title or metadata-only hits.
     line: Option<usize>,
-    /// Present for an AI-generated image snippet. Use with read_image and the note path.
+    /// Use with the note path and revision for get_image_description or read_image.
     image_index: Option<usize>,
     snippet: String,
 }

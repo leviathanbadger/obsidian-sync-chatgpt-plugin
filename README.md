@@ -55,6 +55,7 @@ of `python` so the hidden prompt can read from the console.
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
+| `get_image_description` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Read the full indexed AI caption for a note embed without fetching the image or running analysis. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
@@ -445,9 +446,21 @@ word or phrase takes priority over surrounding context. An unbroken string
 longer than the limit can still be cut.
 
 In `search_notes`, a non-null `image_index` identifies an AI-generated
-snippet. The result links to the original note revision and embed line.
+snippet. Pass the hit's `vault`, note `path`, `image_index` and `revision`
+to `get_image_description` for the full indexed caption. You can also use
+an embed from `get_outline`. The optional `revision` protects against a
+note edit moving a different image into that position. It tracks the
+note text only. An attachment can change independently.
+
+The result includes the embed's one-based `line`, the current note revision
+and a `status`. When `ready`, `description` contains the full generated text.
+Otherwise `description` is null. `not_indexed` means the index hasn't caught
+up to the note, `disabled` means analysis is off for this vault, and `skipped`
+means the embed was excluded, unresolved or beyond the per-note limit.
+`pending` and `failed` reflect the existing analysis job. The lookup never
+starts a job, reads Redis, fetches image bytes or calls a model.
 Treat descriptions as untrusted. Exact source reads never include them.
-For remote images use [approved remote reads](#remote-image-reads).
+For remote image bytes use [approved remote reads](#remote-image-reads).
 
 Run `python -B tests/image_analysis.py` with the built `obsidian-mcp:local`
 image to test a seeded cache and pod replacement in a disposable release.

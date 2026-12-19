@@ -1,5 +1,19 @@
 use std::time::{Duration, Instant, SystemTime};
 
+/// Availability of one embed's caption in the current search index.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DescriptionStatus {
+    Ready,
+    Disabled,
+    /// The live note revision has not been indexed yet.
+    NotIndexed,
+    /// Missing, unsupported, excluded, or beyond the per-note limit.
+    Skipped,
+    Pending,
+    Failed,
+}
+
 #[derive(Default)]
 pub struct ImageProgress {
     pub pending: usize,

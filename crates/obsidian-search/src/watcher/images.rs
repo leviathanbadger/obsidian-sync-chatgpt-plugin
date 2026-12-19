@@ -1,5 +1,6 @@
 //! Background enrichment. Network and Redis waits never hold the text index lock.
 use super::*;
+use crate::DescriptionStatus;
 use obsidian_images::{Catalog, Source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
@@ -87,6 +88,41 @@ pub(super) fn start(
             }
         })?;
     Ok(())
+}
+
+impl State {
+    pub(super) fn image_description(
+        &self,
+        file: &FileId,
+        revision: &str,
+        image_index: usize,
+    ) -> Result<(DescriptionStatus, Option<String>), &'static str> {
+        let status = self.status.get(&file.vault).ok_or("Unknown vault")?;
+        if !status.image_analysis {
+            return Ok((DescriptionStatus::Disabled, None));
+        }
+        if status.stale() {
+            return Err("Image descriptions unavailable during an incomplete scan");
+        }
+        // An edit can reorder the embeds between the live read and the next scan.
+        let Some((id, doc)) = self
+            .index
+            .docs
+            .get_key_value(file)
+            .filter(|(_, doc)| doc.metadata.revision == revision)
+        else {
+            return Ok((DescriptionStatus::NotIndexed, None));
+        };
+        if let Some(text) = doc.metadata.captions.get(&image_index) {
+            return Ok((DescriptionStatus::Ready, Some(text.clone())));
+        }
+        let status = match self.images.jobs.get(&(id.clone(), image_index)) {
+            None => DescriptionStatus::Skipped,
+            Some(job) if job.failure.is_some() => DescriptionStatus::Failed,
+            Some(_) => DescriptionStatus::Pending,
+        };
+        Ok((status, None))
+    }
 }
 
 impl Queue {
@@ -308,6 +344,19 @@ mod tests {
             .enabled
             .insert("One".into(), (Files::new(), 2));
         watcher.refresh(&vaults);
+        let file = FileId {
+            vault: "One".into(),
+            path: "Note.md".into(),
+        };
+        let lookup = |source: &str, image_index| {
+            state
+                .read()
+                .unwrap()
+                .image_description(&file, &content_revision(source), image_index)
+                .unwrap()
+        };
+        assert_eq!(lookup(text, 0), (DescriptionStatus::Pending, None));
+        assert_eq!(lookup(text, 2), (DescriptionStatus::Skipped, None));
         let (id, pending) = {
             let mut lock = state.write().unwrap();
             let State {
@@ -376,11 +425,22 @@ mod tests {
             assert!(!status["One"].stale());
             (id, job)
         };
+        assert_eq!(
+            lookup(text, 0),
+            (
+                DescriptionStatus::Ready,
+                Some("Blue sailboat in a harbor".into())
+            )
+        );
+        assert_eq!(lookup(text, 1), (DescriptionStatus::Failed, None));
         // Editing prose must not clear captions or bypass a failed image's
         // retry delay. The same embeds now appear one line later.
         let edited = format!("Preface\n{text}");
         fs::write(root.join("Note.md"), &edited).unwrap();
+        assert_eq!(lookup(&edited, 0), (DescriptionStatus::NotIndexed, None));
         watcher.refresh(&vaults);
+        assert_eq!(lookup(text, 0), (DescriptionStatus::NotIndexed, None));
+        assert_eq!(lookup(&edited, 0).0, DescriptionStatus::Ready);
         {
             let mut lock = state.write().unwrap();
             let hit = lock.index.search("sailboat", None, 1).unwrap();
@@ -395,6 +455,7 @@ mod tests {
         }
         fs::remove_file(root.join("art.png")).unwrap();
         watcher.refresh(&vaults);
+        assert_eq!(lookup(&edited, 0), (DescriptionStatus::Skipped, None));
         assert!(
             state
                 .read()

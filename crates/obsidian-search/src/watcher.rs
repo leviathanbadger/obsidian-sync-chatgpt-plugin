@@ -181,6 +181,18 @@ impl WatchedIndex {
             .discover(vault, request, offset, limit)
     }
 
+    /// Look up an existing caption only. The caller must verify the embed in
+    /// the live note and supply that revision, even without a client revision.
+    pub fn image_description(
+        &self,
+        file: &FileId,
+        revision: &str,
+        image_index: usize,
+    ) -> Result<(crate::DescriptionStatus, Option<String>), &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        state.image_description(file, revision, image_index)
+    }
+
     pub fn sync_progress(
         &self,
         vault: &str,

@@ -53,7 +53,7 @@ struct Block {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Image {
-    /// Zero-based image index in the note for read_image, independent of pagination.
+    /// Zero-based index for get_image_description or read_image, independent of pagination.
     image_index: usize,
     /// Literal destination. Inline image payloads are omitted.
     target: String,

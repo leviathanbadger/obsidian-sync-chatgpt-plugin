@@ -4,6 +4,7 @@ pub(crate) mod directory;
 pub(crate) mod discovery;
 pub(crate) mod files;
 pub(crate) mod image;
+pub(crate) mod image_description;
 pub(crate) mod inventory;
 pub(crate) mod links;
 pub(crate) mod note;

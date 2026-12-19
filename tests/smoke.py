@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "list_tasks", "list_changes",
+            "get_outline", "read_section", "read_image", "get_image_description", "list_tasks", "list_changes",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -723,6 +723,13 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(more["blocks"], [{"block_id": "decision-1", "start_line": 3, "end_line": 4}])
         self.assertEqual([i["target"] for i in more["images"]], ["diagram.png", "chart.jpg"])
         self.assertEqual([i["image_index"] for i in more["images"]], [0, 1])
+        result = read("get_image_description", image_index=1, revision=revision)
+        self.assertEqual(result, {"vault": "Example", "path": name, "revision": revision,
+                                  "line": 5, "image_index": 1, "status": "disabled", "description": None})
+        for args in [{"path": name, "image_index": 2}, {"path": name, "image_index": 0, "revision": "old"},
+                     {"path": name}, {"path": "../Plan.md", "image_index": 0},
+                     {"path": "https://example.org/test.png", "image_index": 0}]:
+            self.assertTrue(call("get_image_description", vault="Example", **args)["isError"])
         import base64
         png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+c9XcAAAAASUVORK5CYII="
         (vault / "diagram.png").write_bytes(base64.b64decode(png))
