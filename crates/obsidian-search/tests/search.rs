@@ -34,6 +34,11 @@ fn image_titles_and_alt_text_are_searchable_without_analysis_or_data_payloads() 
         assert_eq!(hits[0].line, Some(line), "{query}");
         assert!(hits[0].snippet.contains(query));
         assert!(!hits[0].snippet.contains("base64"));
+        let expanded = index
+            .search_with_excerpt(Some(query), None, 1, Default::default(), Some(2048))
+            .unwrap();
+        assert!(expanded[0].snippet.contains(query));
+        assert!(!expanded[0].snippet.contains("base64"));
     }
     for payload in ["QUJDREVG", "R0hJSktM"] {
         assert!(index.search(payload, None, 1).unwrap().is_empty());

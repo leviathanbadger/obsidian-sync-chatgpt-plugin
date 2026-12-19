@@ -138,10 +138,25 @@ impl Index {
         query: Option<&str>,
         vault: Option<&str>,
         limit: usize,
+        filters: Filters,
+    ) -> Result<Vec<Hit>, &'static str> {
+        self.search_with_excerpt(query, vault, limit, filters, None)
+    }
+
+    pub fn search_with_excerpt(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        limit: usize,
         mut filters: Filters,
+        excerpt_length: Option<usize>,
     ) -> Result<Vec<Hit>, &'static str> {
         if !(1..=50).contains(&limit) {
             return Err("Use a result limit between 1 and 50");
+        }
+        let excerpt_length = excerpt_length.unwrap_or(snippet::DEFAULT_LENGTH);
+        if !(1..=2048).contains(&excerpt_length) {
+            return Err("Use an excerpt_length between 1 and 2048 characters");
         }
         filters.validate()?;
         let terms = match query {
@@ -270,7 +285,8 @@ impl Index {
                     score: score.value,
                     matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
                     image_index,
-                    snippet: snippet(text, offset, filters.phrase.as_deref()).to_owned(),
+                    snippet: snippet(text, offset, filters.phrase.as_deref(), excerpt_length)
+                        .to_owned(),
                     line: score.offset.map(|i| match &document.metadata.structure {
                         Some(note) => image_index
                             .map_or_else(|| note.line_at(i), |idx| note.images[idx].lines.start),

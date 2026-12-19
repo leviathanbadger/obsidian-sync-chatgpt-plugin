@@ -132,11 +132,22 @@ impl WatchedIndex {
         limit: usize,
         filters: crate::Filters,
     ) -> Result<Vec<Hit>, &'static str> {
+        self.search_with_excerpt(query, vault, limit, filters, None)
+    }
+
+    pub fn search_with_excerpt(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        limit: usize,
+        filters: crate::Filters,
+        excerpt_length: Option<usize>,
+    ) -> Result<Vec<Hit>, &'static str> {
         self.state
             .read()
             .map_err(|_| "Search index unavailable")?
             .index
-            .search_filtered(query, vault, limit, filters)
+            .search_with_excerpt(query, vault, limit, filters, excerpt_length)
     }
 
     pub fn tasks(

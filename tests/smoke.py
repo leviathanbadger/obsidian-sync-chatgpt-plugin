@@ -369,8 +369,49 @@ class LocalMcp(unittest.TestCase):
         self.check_metadata(call, vault)
         self.check_links(call, vault)
         self.check_weekly_review(call, vault)
+        self.check_excerpt_limits(call, vault)
         if container:
             self.assertEqual(docker("logs", container), "")
+
+    def check_excerpt_limits(self, call, vault):
+        def request(tool, **kwargs):
+            result = call(tool, vault="Example", limit=20, **kwargs)
+            encoded = json.dumps(result, ensure_ascii=False, separators=(",", ":")).encode()
+            self.assertLessEqual(len(encoded), 256 * 1024)
+            return result["structuredContent"]
+
+        root = "Excerpts.md"
+        paths = [f"Budget{i:02}.md" for i in range(20)]
+        # Multibyte text plus quotes and backslashes exercise both JSON copies.
+        passage = "excerptneedle " + ('🎨' * 7 + '"\\ ') * 440
+        for path in paths:
+            (vault / path).write_text(passage, encoding="utf-8")
+        (vault / root).write_text(" ".join(f"[[{p}]]" for p in paths), encoding="utf-8")
+        deadline = time.monotonic() + 20
+        while True:
+            response = call("get_note_context", vault="Example", path=root, limit=20)
+            if len(response.get("structuredContent", {}).get("neighbors", [])) == len(paths):
+                break
+            self.assertLess(time.monotonic(), deadline)
+            time.sleep(0.2)
+
+        for tool, args, maximum, key, flag, field in [
+            ("search_notes", {"query": "excerptneedle"}, 2048, "results", "truncated", "snippet"),
+            ("get_note_context", {"path": root}, 4096, "neighbors", "more_neighbors", "excerpt"),
+        ]:
+            for size in [0, maximum + 1]:
+                self.assertTrue(call(tool, vault="Example", excerpt_length=size, **args)["isError"])
+            short = request(tool, excerpt_length=1, **args)
+            self.assertEqual([row["path"] for row in short[key]], paths)
+            self.assertTrue(all(row[field] == "e" for row in short[key]))
+            self.assertFalse(short.get(flag))
+            long = request(tool, excerpt_length=maximum, **args)
+            self.assertTrue(long[flag])
+            self.assertTrue(0 < len(long[key]) < len(paths))
+            self.assertEqual([row["path"] for row in long[key]], paths[:len(long[key])])
+            for row in long[key]:
+                self.assertTrue(maximum - 12 <= len(row[field]) <= maximum)
+                self.assertTrue(passage.startswith(row[field]))
 
     def check_weekly_review(self, call, vault):
         def read(tool, **args):
@@ -462,6 +503,8 @@ class LocalMcp(unittest.TestCase):
         wait_for("Excerpt", "resolved")
         excerpt = read("get_note_context", path="Excerpt.md")
         self.assertEqual((excerpt["line"], excerpt["excerpt"]), (2, intro))
+        expanded = read("get_note_context", path="Excerpt.md", excerpt_length=4096)
+        self.assertEqual(expanded["excerpt"], intro + " [[Another project]]")
         original = read("read_section", path="Excerpt.md", revision=excerpt["revision"], start_line=1)
         self.assertEqual(original["content"].strip(), expression)
         wait_for("Index", "resolved")

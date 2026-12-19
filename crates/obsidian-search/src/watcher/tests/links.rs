@@ -290,6 +290,14 @@ fn context_ends_before_partial_words_and_whole_link_spans() {
             let neighbor = &context.neighbors[0];
             assert_eq!(neighbor.line, Some(2));
             assert_eq!(neighbor.excerpt.as_deref(), Some(intro.as_str()));
+            let expanded = view.context_with_excerpt("Central Station.md", None, 1, Some(4096))?;
+            assert_eq!(
+                expanded.neighbors[0].excerpt,
+                Some(format!("{intro} [[Central Station]]"))
+            );
+            let small = view.context_with_excerpt("Central Station.md", None, 1, Some(1))?;
+            assert_eq!(small.excerpt, "H");
+            assert_eq!(small.neighbors[0].excerpt.as_deref(), Some("é"));
             assert_eq!(view.context("Exact.md", None, 1)?.excerpt, exact);
             assert_eq!(view.context("Oversized.md", None, 1)?.excerpt, "…");
             Ok(())

@@ -99,7 +99,7 @@ mod tests {
             "morning ".repeat(25),
             "sailboats ".repeat(30)
         );
-        index.set_caption(&file, 0, Some(caption));
+        index.set_caption(&file, 0, Some(caption.clone()));
         let hits = index.search("harbor", None, 1).unwrap();
         let hit = &hits[0];
         assert_eq!((hit.image_index, hit.line), (Some(0), Some(2)));
@@ -107,6 +107,18 @@ mod tests {
         assert!(hit.snippet.contains("harbor"));
         assert!(hit.snippet.ends_with("sailboats"));
         assert!(hit.snippet.chars().count() <= 240);
+        let longer = index
+            .search_with_excerpt(
+                Some("harbor"),
+                None,
+                1,
+                crate::Filters::default(),
+                Some(2048),
+            )
+            .unwrap();
+        assert_eq!(longer[0].snippet, caption);
+        assert_eq!(longer[0].image_index, hit.image_index);
+        assert_eq!(longer[0].score, hit.score);
     }
 
     #[test]

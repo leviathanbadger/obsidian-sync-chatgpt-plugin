@@ -2,6 +2,7 @@ pub(crate) mod changes;
 pub(crate) mod daily;
 pub(crate) mod directory;
 pub(crate) mod discovery;
+mod excerpt;
 pub(crate) mod files;
 pub(crate) mod image;
 pub(crate) mod image_description;

@@ -101,6 +101,9 @@ pub(crate) struct GetNoteContext {
     path: String,
     /// Optional indexed revision of path.
     revision: Option<String>,
+    /// Maximum characters each for the note and each neighbor, default 320. Total cap 256 KiB.
+    #[schemars(range(min = 1, max = 4096))]
+    excerpt_length: Option<usize>,
     /// Maximum distinct direct neighbors, default 8.
     #[schemars(range(min = 1, max = 20))]
     limit: Option<usize>,
@@ -117,16 +120,21 @@ pub(crate) struct NoteContext {
 impl GetNoteContext {
     pub fn run(self, index: &WatchedIndex) -> Result<NoteContext, String> {
         let context = index.with_links(&self.vault, |v| {
-            v.context(
+            v.context_with_excerpt(
                 &self.path,
                 self.revision.as_deref(),
                 self.limit.unwrap_or(8),
+                self.excerpt_length,
             )
         })?;
-        Ok(NoteContext {
+        let mut response = NoteContext {
             vault: self.vault,
             path: self.path,
             context,
-        })
+        };
+        if super::excerpt::limit_rows(&mut response, |r| &mut r.context.neighbors)? {
+            response.context.more_neighbors = true;
+        }
+        Ok(response)
     }
 }

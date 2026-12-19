@@ -1,6 +1,6 @@
 use super::*;
 
-const EXCERPT_LIMIT: usize = 320;
+const DEFAULT_LENGTH: usize = 320;
 
 /// Keep original byte positions even after removing markup. A gap between
 /// visible passages costs one separator, regardless of the query size.
@@ -44,7 +44,7 @@ struct Connection<'a> {
 }
 
 impl View<'_> {
-    fn excerpt(&self, note: &Note, anchor: Option<usize>) -> (usize, String) {
+    fn excerpt(&self, note: &Note, anchor: Option<usize>, length: usize) -> (usize, String) {
         let doc = self.document(note);
         let start = anchor
             .and_then(|line| {
@@ -78,7 +78,7 @@ impl View<'_> {
                 boundary = Some(excerpt.len());
             }
             // Look one character ahead to keep a word that fits exactly.
-            if count == EXCERPT_LIMIT {
+            if count == length {
                 match boundary {
                     // Never emit the opening markup of an oversized first link.
                     Some(0) => return (line, "…".into()),
@@ -98,6 +98,20 @@ impl View<'_> {
         revision: Option<&str>,
         limit: usize,
     ) -> Result<Neighborhood, &'static str> {
+        self.context_with_excerpt(path, revision, limit, None)
+    }
+
+    pub fn context_with_excerpt(
+        &self,
+        path: &str,
+        revision: Option<&str>,
+        limit: usize,
+        excerpt_length: Option<usize>,
+    ) -> Result<Neighborhood, &'static str> {
+        let excerpt_length = excerpt_length.unwrap_or(DEFAULT_LENGTH);
+        if !(1..=4096).contains(&excerpt_length) {
+            return Err("Use an excerpt_length between 1 and 4096 characters");
+        }
         if !(1..=20).contains(&limit) {
             return Err("Use a neighbor limit between 1 and 20");
         }
@@ -155,7 +169,7 @@ impl View<'_> {
                         None
                     }
                 });
-                let (line, excerpt) = self.excerpt(other, anchor);
+                let (line, excerpt) = self.excerpt(other, anchor, excerpt_length);
                 neighbor.kind = "note";
                 neighbor.revision = Some(self.document(other).metadata.revision.clone());
                 neighbor.line = Some(line);
@@ -163,7 +177,7 @@ impl View<'_> {
             }
             neighbors.push(neighbor);
         }
-        let (line, excerpt) = self.excerpt(note, None);
+        let (line, excerpt) = self.excerpt(note, None, excerpt_length);
         Ok(Neighborhood {
             revision: self.document(note).metadata.revision.clone(),
             excerpt,

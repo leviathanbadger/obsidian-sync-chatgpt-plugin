@@ -233,8 +233,9 @@ note for the other three tools. All four use the last published scan.
   with the same vault, path and revision. Pages default to 20 occurrences
   and stop at 50 or 256 KiB of serialized entries. Restart after an index change.
 - `get_note_context` groups direct neighbors by exact path, skips self-links
-  and returns up to eight neighbors by default (1–20). Excerpts have up to
-  320 characters and stop at whole words and complete Wiki or Markdown links.
+  and returns up to eight neighbors by default (1–20). Set `excerpt_length`
+  to limit each excerpt, including the main note (1–4,096 characters,
+  default 320). Excerpts stop at whole words and complete Wiki or Markdown links.
   A single oversized word can still be cut. An oversized first link yields `…`.
   Incoming excerpts start at the first referring line. Outgoing excerpts use
   the first link's unique section when available.
@@ -243,7 +244,8 @@ note for the other three tools. All four use the last published scan.
   (`=` and `$=`). Queries are never executed. Use the returned line and
   revision with `read_section` to see the original Markdown.
   `unresolved_count` counts missing and ambiguous file destinations.
-  If `more_neighbors` is true, use the two paged tools for the rest.
+  If the neighbor limit or 256 KiB response budget leaves out neighbors,
+  `more_neighbors` is true. Try shorter excerpts or use the paged link tools.
 - Attachment resolution uses visible filenames only. Headless can resolve
   only what its export contains. For a local or inline image, pass the
   referring note's path, source revision and `image_index` to `read_image`.
@@ -440,10 +442,17 @@ failure pauses new API calls while cache hits remain available.
 `search_notes` ranks each note using its text and any generated image
 descriptions together. Markdown image titles, alt text and Obsidian embed
 aliases are searchable even with analysis disabled. Search skips embedded
-image data URLs when indexing and building snippets. Snippets use up to
-240 characters and break at whitespace to keep words intact. The matched
-word or phrase takes priority over surrounding context. An unbroken string
-longer than the limit can still be cut.
+image data URLs when indexing and building snippets. Set `excerpt_length`
+to limit each snippet (1–2,048 characters, default 240). For example,
+`{"query":"harbor","excerpt_length":800}` gives more context around each
+match. Snippets break at whitespace and prioritize the matched word or
+phrase. An unbroken string or a match longer than the limit can still be cut.
+
+Both `search_notes` and `get_note_context` count Unicode characters per
+excerpt and cap the combined MCP result at 256 KiB, including the structured
+and text copies. If the byte budget removes search hits, `truncated` is
+true and the highest-ranked hits are retained. Request shorter excerpts to
+fit more hits. Changing the length does not affect scores or require reindexing.
 
 In `search_notes`, a non-null `image_index` identifies an AI-generated
 snippet. Pass the hit's `vault`, note `path`, `image_index` and `revision`

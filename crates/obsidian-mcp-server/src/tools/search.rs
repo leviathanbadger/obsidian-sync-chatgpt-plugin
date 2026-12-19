@@ -14,6 +14,9 @@ pub(crate) struct SearchNotes {
     /// Maximum number of results, defaults to 10.
     #[schemars(range(min = 1, max = 50))]
     limit: Option<usize>,
+    /// Maximum characters per snippet, default 240. The combined response is capped at 256 KiB.
+    #[schemars(range(min = 1, max = 2048))]
+    excerpt_length: Option<usize>,
     /// Exact vault-relative folder and its descendants.
     folder: Option<String>,
     /// Require all these tags. Leading # is optional. Case-insensitive.
@@ -47,6 +50,9 @@ pub(crate) struct SearchNotes {
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchResults {
     results: Vec<Match>,
+    /// True only if the response budget removed hits. Retry with shorter excerpts.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    truncated: bool,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -80,11 +86,12 @@ impl SearchNotes {
             exclude_tags: self.exclude_tags.unwrap_or_default(),
             exclude_folders: self.exclude_folders.unwrap_or_default(),
         };
-        let hits = search.search_filtered(
+        let hits = search.search_with_excerpt(
             self.query.as_deref(),
             self.vault.as_deref(),
             self.limit.unwrap_or(10),
             filters,
+            self.excerpt_length,
         )?;
         let results = hits
             .into_iter()
@@ -99,6 +106,11 @@ impl SearchNotes {
                 snippet: hit.snippet,
             })
             .collect();
-        Ok(SearchResults { results })
+        let mut response = SearchResults {
+            results,
+            truncated: false,
+        };
+        response.truncated = super::excerpt::limit_rows(&mut response, |r| &mut r.results)?;
+        Ok(response)
     }
 }
