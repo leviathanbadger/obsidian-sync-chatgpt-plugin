@@ -63,7 +63,7 @@ def verify_health(test, call, port, pod, metrics_port):
             ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
             ("find_notes", {"query": "Example"}), ("list_recent_notes", {}),
-            ("list_tags", {}), ("list_properties", {}),
+            ("list_tags", {}), ("list_properties", {}), ("list_tasks", {}), ("list_changes", {}),
             ("resolve_link", {"link": "[[Example]]"}), ("get_links", {"path": path}),
             ("get_backlinks", {"path": path}), ("get_note_context", {"path": path}),
             ("search_notes", {"folder": "Notes", "phrase": "Synthetic"}),
@@ -318,11 +318,15 @@ def main():
         cleanup.callback(test.doCleanups)
         call = test.connect_mcp(port)
         test.check_cache(port)
+        baseline = call("list_changes", vault="First")["structuredContent"]
+        assert baseline["baseline"] and not baseline["changes"]
+        assert call("list_changes", vault="Second", cursor=baseline["next_cursor"])["isError"]
         for vault in vaults:
             name = vault["name"]
             def read(tool, **params):
                 return call(tool, vault=name, **params)["structuredContent"]
             assert read("get_sync_status")["ready"]
+            assert read("list_tasks")["tasks"] == []
             assert call("read_image", vault=name, path="Notes/Test.png")["content"][0]["type"] == "image"
             nested = name == "Second"
             assert read("get_index_status")["eligible_files"] == (4 if nested else 3)
@@ -374,6 +378,17 @@ def main():
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
         replacement = verify_startup(release)
         assert replacement != target
+        with subprocess.Popen([*KUBE, "port-forward", "--address=127.0.0.1", deployment, ":8765"],
+                              stdout=subprocess.PIPE, text=True) as restarted:
+            try:
+                reader = smoke.LocalMcp()
+                again = reader.connect_mcp(int(restarted.stdout.readline().split()[2].split(":")[1]))
+                expired = again("list_changes", vault="First", cursor=baseline["next_cursor"])
+                assert expired["isError"] and "expired" in str(expired["content"])
+                print("The replacement reader explicitly rejected the previous change cursor.")
+            finally:
+                reader.doCleanups()
+                restarted.terminate()
         assert not smoke.kube("exec", replacement, "-c", "reader", "--", "ls", "-A", "/run/obsidian-images").strip()
         print("The replacement reader started with an empty remote image cache.")
         assert redis_cli(replacement, "GET", "fixture") == "synthetic-description"

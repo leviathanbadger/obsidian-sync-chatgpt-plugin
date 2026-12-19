@@ -47,6 +47,8 @@ of `python` so the hidden prompt can read from the console.
 | `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
 | `get_backlinks` | `{"vault":"Example","path":"Notes/Plan.md"}` | References to a note or attachment, ordered by referring path and position. |
 | `get_note_context` | `{"vault":"Example","path":"Notes/Plan.md","limit":5}` | An excerpt and direct neighbors with incoming, outgoing or mutual links. |
+| `list_tasks` | `{"vault":"Example","status":"open","folder":"Projects","tags":["work"]}` | Checkboxes with original markers, dates, headings, lines and source revisions. |
+| `list_changes` | `{"vault":"Example"}` | Establish a checkpoint, then pass `cursor` to read later Markdown changes. |
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
 | `read_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Daily note contents, missing days and individual errors in date order. |
@@ -124,6 +126,76 @@ Daily listings default to 31 days with a maximum of 31. To continue, pass
 `next_cursor` as `cursor` with the original vault and filters until it is
 null. Restart without a cursor after an index generation change or reader
 restart. A cursor cannot be reused for another vault or query.
+
+### Tasks and reviews
+
+Use [the weekly review prompt](docs/weekly-review.md) to combine daily notes,
+tasks and observed changes. Both tools are read-only and scoped to one vault.
+
+#### Find tasks
+
+`list_tasks` returns Markdown list checkboxes in path and source order. For
+example, find open tasks due in the first week of April in a project folder.
+
+```json
+{
+  "vault": "Example",
+  "status": "open",
+  "folder": "Projects",
+  "tags": ["work"],
+  "date_field": "due",
+  "start_date": "2024-04-01",
+  "end_date": "2024-04-07"
+}
+```
+
+- `[ ]` is `open` and `[x]` or `[X]` is `completed`. Other single characters
+  are `custom`. Use `"marker":"/"` for exactly `[/]`. Omit both filters for all.
+- `path` selects one exact note. `folder` includes descendants. Each of up
+  to 16 `tags` must occur on the task line or in the note's frontmatter.
+  Nested tags match by default. Set `include_subtags` to false for exact tags.
+  The result's `tags` field lists the inline tags.
+- Date bounds are inclusive ISO calendar dates. Either bound works alone.
+  The default field for bounds is `due`. Specifying only `date_field` selects
+  tasks that have that date. Omit all date filters to keep undated tasks.
+  Dates come from explicit markers followed by `YYYY-MM-DD` on the checkbox
+  line. Bare dates, filenames and file times do not establish a task date.
+
+| Field | Marker | Example inline field |
+| --- | --- | --- |
+| `due` | 📅 | `[due:: 2024-04-03]` |
+| `scheduled` | ⏳ | `[scheduled:: 2024-04-02]` |
+| `start` | 🛫 | `[start:: 2024-04-01]` |
+| `created` | ➕ | `[created:: 2024-04-01]` |
+| `done` | ✅ | `[completion:: 2024-04-07]` |
+| `cancelled` | ❌ | `[cancelled:: 2024-04-06]` |
+
+Use `path`, `revision` and one-based `line` as `start_line` with `read_section`
+for context or continuation lines. `text` covers the first line after the
+checkbox. `truncated` signals a shortened field or omitted inline image data.
+Pages default to 20 tasks and stop at 50 tasks or 256 KiB of task rows.
+Follow `next_cursor` until null, retaining the filters. An index generation
+change invalidates a task page cursor.
+
+#### Track observed changes
+
+1. Call `list_changes` with just `vault`. This establishes a baseline at the
+   latest complete scan. Save `next_cursor` even when `changes` is empty.
+2. Later, call it with the same vault and `cursor` set to that token. Each
+   event includes `path`, `kind`, UTC `observed_at` and the available previous
+   and current revisions. The default limit is 20, maximum 50.
+3. While `has_more` is true, continue with `next_cursor`. Save the last token
+   for the next review. This cursor survives edits. It expires after reader
+   restart, after falling behind the 2,048-event history, or when a single
+   batch exceeds capacity. On expiry, establish a new baseline and reconcile
+   current notes. Historical removals cannot be reconstructed from timestamps.
+
+Changes describe the visible Markdown index. `created` means newly indexed,
+`modified` means different content, and `removed` includes notes that became
+ineligible. A rename produces removal and creation. The watcher reports
+changes between complete scans, ordered by path within a scan. Intermediate
+edits between polls, timestamp-only changes, attachments and generated
+captions are outside this history. Use `list_recent_notes` for file times.
 
 ### Links and context
 

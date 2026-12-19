@@ -1,6 +1,6 @@
 # Obsidian MCP roadmap
 
-**Steps 1 through 6 are implemented.** The reader reports [local freshness and note
+**Steps 1 through 7 are implemented.** The reader reports [local freshness and note
 revisions](../README.md#checking-local-freshness), [Sync observations](headless-proof.md)
 and [precise reads](../README.md#precise-reads). [Optional image descriptions](../README.md#optional-image-analysis) are available per vault.
 [Note discovery](../README.md#note-discovery) covers names, recent changes and daily ranges.
@@ -8,6 +8,8 @@ and [precise reads](../README.md#precise-reads). [Optional image descriptions](.
 cover note metadata, vault-wide counts and combined filters.
 [Links and context](../README.md#links-and-context) cover individual destinations,
 outgoing links, backlinks and one-hop excerpts.
+[Tasks and reviews](../README.md#tasks-and-reviews) combine checkbox queries,
+observed Markdown changes and a [weekly review](weekly-review.md).
 Keep changes to real vault contents behind a separate, optional integration.
 
 See [reader performance and crate boundaries](reader-performance.md) for repeatable
@@ -31,7 +33,7 @@ The last column is the check to pass before moving on.
 | 4 | **Done — note discovery.** `find_notes` for titles, aliases and paths, `list_recent_notes` for modification time, and `list_daily_notes` plus `read_daily_notes` for explicit date ranges. | Return stable pages, exact paths and missing dates. Preserve per-item errors and bulk limits. A missing day never creates a note. |
 | 5 | **Done — properties, tags and filtered search.** `get_note_info` includes aliases, tags and typed frontmatter. `list_tags` and `list_properties` count distinct notes. `search_notes` accepts optional folder, tag, property, time range, literal phrase and exclusion filters. | Combine filters before ranking and limiting. Distinguish nested tags from prefix collisions. Preserve natural-language results when filters are omitted. |
 | 6 | **Done — links and context.** `resolve_link`, `get_links`, `get_backlinks` and `get_note_context` cover a bounded one-hop neighborhood with excerpts. Include unresolved links, embeds and attachment references. | Follow Wiki and Markdown links, aliases, headings and blocks. Rename a target and verify both directions refresh, including formerly unresolved links. Never cross vaults. |
-| 7 | **Tasks and reviews.** Add `list_tasks` with status, folder, tag and optional date filters. Add `list_changes` for changes observed since a cursor. Build a weekly review from these tools and daily notes. | Preserve custom checkbox markers, parent headings and source lines. Ignore examples in code. After a restart, expire in-memory change cursors explicitly. |
+| 7 | **Done — tasks and reviews.** `list_tasks` filters by status, marker, note, folder, tags and explicit dates. `list_changes` tracks observations since a checkpoint. [Weekly review](weekly-review.md) combines both tools with daily reads. | Preserve custom checkbox markers, parent headings and source lines. Ignore examples in code. After a restart, expire in-memory change cursors explicitly. |
 | 8 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
 | 9 | **Optional writes.** Follow the [limited write plan](limited-writes.md), starting with a preview and one approved append to an existing inbox. | Demonstrate a stale edit, replay, denied approval and Templater-enabled vault without unintended changes before enabling any remote write. |
 
@@ -102,7 +104,7 @@ Write work can stop at local previews indefinitely.
 
 ## Release checks
 
-For steps 4 through 6, run `python -B tests/discovery_benchmark.py --image obsidian-mcp:local`
+For steps 4 through 7, run `python -B tests/discovery_benchmark.py --image obsidian-mcp:local`
 against each build. The disposable 500-note fixture includes aliases, headings,
 blocks and image embeds. Single Docker Desktop runs measured the following.
 Startup and refresh include filesystem and polling latency.
@@ -115,6 +117,13 @@ Startup and refresh include filesystem and polling latency.
 | With properties and tags | 2.45 s | 17,972 KiB | 2.24 s |
 | Before step 6 | 2.64 s | 17,720 KiB | 2.35 s |
 | With links and context | 2.41 s | 20,668 KiB | 2.45 s |
+| Before step 7 | 3.44 s | 20,720 KiB | 2.14 s |
+| With tasks and changes | 2.15 s | 20,888 KiB | 2.24 s |
+
+The shared 500-note fixture has no checkboxes. Step 7 measures the cost
+on ordinary notes. The [weekly review fixture](../tests/smoke.py) checks
+task extraction, edits, deletion, paging and missing days separately.
+Startup differences in single runs are inconclusive.
 
 Step 6 rebuilds the [link graph](../crates/obsidian-search/src/links) for
 the affected vault when note content or attachment names change. It reuses
