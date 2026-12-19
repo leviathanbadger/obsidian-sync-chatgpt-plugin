@@ -1,6 +1,7 @@
 //! Local, in-memory full-text search. No file or network access is needed to query.
 
 mod discovery;
+mod filters;
 mod index;
 mod inventory;
 mod language;
@@ -9,6 +10,7 @@ mod status;
 mod watcher;
 
 pub use discovery::{Discovery, NoteMatch};
+pub use filters::Filters;
 pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
 pub use ranking::Hit;

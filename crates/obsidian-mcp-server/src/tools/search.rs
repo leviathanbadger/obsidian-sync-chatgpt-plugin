@@ -1,18 +1,47 @@
-use obsidian_search::WatchedIndex;
+use super::discovery::bound;
+use obsidian_search::{Filters, WatchedIndex};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchNotes {
-    /// A question or keywords, with up to 24 distinct search terms.
+    /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
     #[schemars(length(min = 1, max = 512))]
-    query: String,
+    query: Option<String>,
     /// Exact configured vault name. Omit to search all vaults.
     pub vault: Option<String>,
     /// Maximum number of results, defaults to 10.
     #[schemars(range(min = 1, max = 50))]
     limit: Option<usize>,
+    /// Exact vault-relative folder and its descendants.
+    folder: Option<String>,
+    /// Require all these tags. Leading # is optional. Case-insensitive.
+    #[schemars(length(max = 16))]
+    tags: Option<Vec<String>>,
+    /// Include slash-delimited descendants for required and excluded tags. Default true.
+    include_subtags: Option<bool>,
+    /// Require exact, typed YAML values for all supplied top-level property names.
+    properties: Option<std::collections::BTreeMap<String, serde_json::Value>>,
+    /// Require these top-level properties, even if their value is null.
+    #[schemars(length(max = 16))]
+    has_properties: Option<Vec<String>>,
+    /// Inclusive modified time, RFC 3339 with UTC offset or Z.
+    since: Option<String>,
+    /// Exclusive modified time, RFC 3339 with UTC offset or Z.
+    before: Option<String>,
+    /// Exact case-sensitive substring of source text or one image description.
+    #[schemars(length(min = 1, max = 512))]
+    phrase: Option<String>,
+    /// Reject any of these case-sensitive literal substrings in text or captions.
+    #[schemars(length(max = 16))]
+    exclude: Option<Vec<String>>,
+    /// Reject any of these tags.
+    #[schemars(length(max = 16))]
+    exclude_tags: Option<Vec<String>>,
+    /// Reject these vault-relative folders and their descendants.
+    #[schemars(length(max = 16))]
+    exclude_folders: Option<Vec<String>>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -29,7 +58,7 @@ struct Match {
     /// Relative relevance for this query, highest first.
     score: f64,
     matched_terms: Vec<String>,
-    /// One-based line of the matching passage, null for title-only hits.
+    /// One-based line of the matching passage, null for title or metadata-only hits.
     line: Option<usize>,
     /// Present for an AI-generated image snippet. Use with read_image and the note path.
     image_index: Option<usize>,
@@ -38,7 +67,25 @@ struct Match {
 
 impl SearchNotes {
     pub fn run(self, search: &WatchedIndex) -> Result<SearchResults, String> {
-        let hits = search.search(&self.query, self.vault.as_deref(), self.limit.unwrap_or(10))?;
+        let filters = Filters {
+            folder: self.folder,
+            tags: self.tags.unwrap_or_default(),
+            include_subtags: self.include_subtags,
+            properties: self.properties.unwrap_or_default(),
+            has_properties: self.has_properties.unwrap_or_default(),
+            since: bound(self.since.as_deref())?,
+            before: bound(self.before.as_deref())?,
+            phrase: self.phrase,
+            exclude: self.exclude.unwrap_or_default(),
+            exclude_tags: self.exclude_tags.unwrap_or_default(),
+            exclude_folders: self.exclude_folders.unwrap_or_default(),
+        };
+        let hits = search.search_filtered(
+            self.query.as_deref(),
+            self.vault.as_deref(),
+            self.limit.unwrap_or(10),
+            filters,
+        )?;
         let results = hits
             .into_iter()
             .map(|hit| Match {

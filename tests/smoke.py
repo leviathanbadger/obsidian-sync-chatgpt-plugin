@@ -285,7 +285,70 @@ class LocalMcp(unittest.TestCase):
         self.check_search(call, vault, path)
         self.check_sections(call, vault)
         self.check_discovery(call, vault)
+        self.check_metadata(call, vault)
         self.assertEqual(docker("logs", container), "")
+
+    def check_metadata(self, call, vault):
+        def read(tool, **args):
+            return call(tool, vault="Example", **args)["structuredContent"]
+
+        note = vault / "New" / "Details.md"
+        note.write_text("---\naliases: [Trip]\ntags: [Travel/Café, travel/café]\n"
+                        "ready: true\nseats: 2\nowner:\nroute: {stops: [A, B]}\n---\n"
+                        "A bicycle #Day #travel/café\nBoard at 9:30.\n"
+                        "%% #private %% and `#code`", encoding="utf-8")
+        (vault / "New" / "Other.md").write_text("---\nseats: '2'\n---\n#travelogue #day", encoding="utf-8")
+        info = read("get_note_info", path="New/Details.md")
+        self.assertEqual(info["aliases"], ["Trip"])
+        self.assertEqual(info["tags"], ["day", "travel/café"])
+        self.assertEqual(info["properties"]["route"], {"stops": ["A", "B"]})
+        self.assertIs(info["properties"]["ready"], True)
+        self.assertIsNone(info["warning"])
+
+        def wait_for_tag(name):
+            deadline = time.monotonic() + 15
+            while True:
+                counts = {item["tag"]: item["count"] for item in read("list_tags")["tags"]}
+                if counts.get(name) == 1 and counts.get("day") == 2:
+                    return counts
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+
+        counts = wait_for_tag("travel/café")
+        self.assertNotIn("private", counts)
+        first = read("list_tags", limit=1)
+        self.assertTrue(first["next_cursor"])
+        rest = read("list_tags", cursor=first["next_cursor"])
+        self.assertEqual(first["tags"] + rest["tags"], read("list_tags")["tags"])
+        props = {p["name"]: p for p in read("list_properties")["properties"]}
+        self.assertEqual(props["seats"]["count"], 2)
+        self.assertEqual(props["seats"]["types"], {"number": 1, "string": 1})
+        self.assertEqual(props["owner"]["types"], {"null": 1})
+        match, = read("search_notes", query="bicycel", folder="New", tags=["#TRAVEL", "day"],
+                      properties={"ready": True, "seats": 2}, has_properties=["owner"],
+                      since=info["modified_at"], phrase="Board at 9:30.", exclude=["obsolete"],
+                      exclude_tags=["archive"], exclude_folders=["New/Old"], limit=1)["results"]
+        self.assertEqual((match["path"], match["line"], match["revision"]),
+                         ("New/Details.md", 10, info["revision"]))
+        self.assertFalse(read("search_notes", tags=["travel"], include_subtags=False)["results"])
+        self.assertEqual(len(read("search_notes", tags=["travel"])["results"]), 1)
+        self.assertFalse(read("search_notes", tags=["travel"], exclude_tags=["day"])["results"])
+        self.assertFalse(read("search_notes", phrase="Board at 9:30.", exclude=["bicycle"])["results"])
+        for tool, args in [
+            ("list_properties", {"cursor": first["next_cursor"]}), ("list_tags", {"limit": 101}),
+            ("list_tags", {"unknown": "test"}), ("search_notes", {"tags": ["bad//tag"]}),
+            ("search_notes", {}), ("search_notes", {"query": "bicycle", "folder": "../Other"}),
+            ("search_notes", {"since": "2025-01-01"}),
+        ]:
+            self.assertTrue(call(tool, vault="Example", **args)["isError"])
+        note.write_text("---\ninvalid: [\n---\n#replaced #day searchablebody", encoding="utf-8")
+        changed = read("get_note_info", path="New/Details.md")
+        self.assertTrue(changed["warning"])
+        self.assertEqual(changed["properties"], {})
+        self.assertNotEqual(info["revision"], changed["revision"])
+        self.assertNotIn("travel/café", wait_for_tag("replaced"))
+        self.assertTrue(call("list_tags", vault="Example", cursor=first["next_cursor"])["isError"])
+        self.assertTrue(read("search_notes", query="searchablebody")["results"])
 
     def check_discovery(self, call, vault):
         def read(tool, **args):

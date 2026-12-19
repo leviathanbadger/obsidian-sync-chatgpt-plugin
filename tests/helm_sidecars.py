@@ -60,6 +60,8 @@ def verify_health(test, call, port, pod):
             ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
             ("find_notes", {"query": "Example"}), ("list_recent_notes", {}),
+            ("list_tags", {}), ("list_properties", {}),
+            ("search_notes", {"folder": "Notes", "phrase": "Synthetic"}),
             ("list_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("read_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("read_image", {"path": "Notes/Test.png"}), ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
@@ -247,6 +249,10 @@ def main():
             found, = read("find_notes", query="Example")["notes"]
             assert found["path"] == "Notes/Example.md" and found["revision"] == outline["revision"]
             assert len(read("list_recent_notes")["notes"]) == (3 if nested else 2)
+            assert read("list_tags")["tags"] == []
+            assert read("list_properties")["properties"] == []
+            match, = read("search_notes", folder="Notes", phrase="Synthetic")["results"]
+            assert match["path"] == "Notes/Example.md" and match["vault"] == name
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
         verify_health(test, call, port, target)

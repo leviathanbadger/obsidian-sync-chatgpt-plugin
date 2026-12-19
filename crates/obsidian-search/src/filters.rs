@@ -1,0 +1,155 @@
+use std::{collections::BTreeMap, time::SystemTime};
+
+use crate::index::Document;
+use obsidian_markdown::normalize_tag;
+use serde_json::Value;
+
+#[derive(Default)]
+pub struct Filters {
+    pub folder: Option<String>,
+    pub tags: Vec<String>,
+    pub include_subtags: Option<bool>,
+    pub properties: BTreeMap<String, Value>,
+    pub has_properties: Vec<String>,
+    pub since: Option<SystemTime>,
+    pub before: Option<SystemTime>,
+    pub phrase: Option<String>,
+    pub exclude: Vec<String>,
+    pub exclude_tags: Vec<String>,
+    pub exclude_folders: Vec<String>,
+}
+
+fn in_folder(path: &str, folder: &str) -> bool {
+    path.strip_prefix(folder)
+        .is_some_and(|rest| rest.starts_with('/'))
+}
+
+fn validate_text(text: &str) -> Result<(), &'static str> {
+    if text.trim().is_empty() || text.chars().count() > 512 {
+        return Err("Use a nonblank literal of at most 512 characters");
+    }
+    Ok(())
+}
+
+// A caption is a separate passage. Never match across two images or across
+// a skipped data URL. Virtual caption offsets use the same layout as ranking.
+fn literal(doc: &Document, text: &str) -> Option<usize> {
+    doc.metadata
+        .body_parts(&doc.text)
+        .chain(
+            doc.metadata
+                .passages(doc.text.len())
+                .map(|(start, _, part)| (start, part)),
+        )
+        .find_map(|(start, part)| part.find(text).map(|i| start + i))
+}
+
+impl Filters {
+    pub(crate) fn active(&self) -> bool {
+        self.folder.is_some()
+            || self.since.is_some()
+            || self.before.is_some()
+            || self.phrase.is_some()
+            || !self.tags.is_empty()
+            || !self.properties.is_empty()
+            || !self.has_properties.is_empty()
+            || !self.exclude.is_empty()
+            || !self.exclude_tags.is_empty()
+            || !self.exclude_folders.is_empty()
+    }
+
+    pub(crate) fn validate(&mut self) -> Result<(), &'static str> {
+        if [
+            self.tags.len(),
+            self.exclude.len(),
+            self.properties.len(),
+            self.has_properties.len(),
+            self.exclude_tags.len(),
+            self.exclude_folders.len(),
+        ]
+        .into_iter()
+        .any(|len| len > 16)
+        {
+            return Err("Use at most 16 entries per search filter");
+        }
+        for folder in self.folder.iter_mut().chain(&mut self.exclude_folders) {
+            if folder.ends_with('/') {
+                folder.pop();
+            }
+            if folder.len() > 4096
+                || folder.split('/').any(|p| {
+                    p.trim().is_empty() || p.starts_with('.') || p.contains(['\\', ':', '\0'])
+                })
+            {
+                return Err("Use a visible vault-relative folder path");
+            }
+        }
+        for tag in self.tags.iter_mut().chain(&mut self.exclude_tags) {
+            *tag = normalize_tag(tag).ok_or("Invalid tag name")?;
+        }
+        for name in self.has_properties.iter().chain(self.properties.keys()) {
+            if name.trim().is_empty() || name.len() > 256 {
+                return Err("Invalid property name");
+            }
+        }
+        if !self.properties.is_empty()
+            && serde_json::to_vec(&self.properties)
+                .map_err(|_| "Invalid properties")?
+                .len()
+                > 32768
+        {
+            return Err("Property filters exceed 32 KiB");
+        }
+        if self.since.zip(self.before).is_some_and(|(a, b)| a >= b) {
+            return Err("since must precede before");
+        }
+        for entry in self.phrase.iter().chain(&self.exclude) {
+            validate_text(entry)?
+        }
+        Ok(())
+    }
+
+    pub(crate) fn matches(&self, path: &str, doc: &Document) -> bool {
+        if self.folder.as_ref().is_some_and(|f| !in_folder(path, f))
+            || self.exclude_folders.iter().any(|f| in_folder(path, f))
+        {
+            return false;
+        }
+        let meta = &doc.metadata;
+        if self
+            .since
+            .is_some_and(|t| meta.modified.is_none_or(|m| m < t))
+            || self
+                .before
+                .is_some_and(|t| meta.modified.is_none_or(|m| m >= t))
+        {
+            return false;
+        }
+        let has_tag = |tag: &String| {
+            meta.structure.as_ref().is_some_and(|s| {
+                s.tags.contains(tag)
+                    || (self.include_subtags.unwrap_or(true)
+                        && s.tags.iter().any(|actual| in_folder(actual, tag)))
+            })
+        };
+        if !self.tags.iter().all(has_tag) || self.exclude_tags.iter().any(has_tag) {
+            return false;
+        }
+        if !self.properties.is_empty() || !self.has_properties.is_empty() {
+            let Some(note) = &meta.structure else {
+                return false;
+            };
+            let props = &note.frontmatter.properties;
+            if !self.has_properties.iter().all(|k| props.contains_key(k))
+                || !self.properties.iter().all(|(k, v)| props.get(k) == Some(v))
+            {
+                return false;
+            }
+        }
+        !self.exclude.iter().any(|term| literal(doc, term).is_some())
+    }
+
+    pub(crate) fn phrase_offset(&self, doc: &Document) -> Option<usize> {
+        self.phrase.as_ref().and_then(|phrase| literal(doc, phrase))
+    }
+}

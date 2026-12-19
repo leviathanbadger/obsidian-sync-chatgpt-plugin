@@ -71,7 +71,7 @@ impl FindNotes {
     }
 }
 
-fn bound(input: Option<&str>) -> Result<Option<SystemTime>, String> {
+pub(super) fn bound(input: Option<&str>) -> Result<Option<SystemTime>, String> {
     input
         .map(|s| {
             s.parse::<jiff::Timestamp>()

@@ -284,6 +284,25 @@ mod tests {
             assert_eq!(hits[0].snippet, "Blue sailboat in a harbor");
             assert_eq!(hits[0].line, Some(2));
             assert_eq!(hits[0].image_index, Some(0));
+            let filter = crate::Filters {
+                phrase: Some("sailboat in a harbor".into()),
+                ..Default::default()
+            };
+            let hit = index
+                .search_filtered(Some("Houdini"), None, 1, filter)
+                .unwrap();
+            assert_eq!(hit[0].image_index, Some(0));
+            assert_eq!(hit[0].line, Some(2));
+            let exclude = crate::Filters {
+                exclude: vec!["sailboat".into()],
+                ..Default::default()
+            };
+            assert!(
+                index
+                    .search_filtered(Some("Houdini"), None, 1, exclude)
+                    .unwrap()
+                    .is_empty()
+            );
             assert_eq!(hits[0].revision, content_revision(text));
             let combined = index.search("Houdini Moonlight sailboat", None, 1).unwrap();
             assert_eq!(

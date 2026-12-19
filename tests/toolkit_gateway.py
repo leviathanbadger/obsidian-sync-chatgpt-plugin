@@ -40,8 +40,11 @@ class ToolkitTest(unittest.TestCase):
             "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "TEMP", "TMP",
         ) if k in os.environ}
         reader = self.obsidian_tools()
-        self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes"},
+        self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes",
+                              "list_tags", "list_properties"},
                              set(reader))
+        self.assertLessEqual({"phrase", "tags", "properties", "exclude", "since", "before", "folder"},
+                             set(reader["search_notes"]["inputSchema"]["properties"]))
         expected = list(reader) + [
             "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
             "kubectl_scale", "list_api_resources", "ping",

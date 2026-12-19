@@ -3,6 +3,48 @@ use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
 #[test]
+fn filtered_search_observes_time_boundaries_and_edited_metadata() {
+    use crate::Filters;
+    let (tmp, vaults, mut watcher, index) = fixture();
+    let path = tmp.path().join("A/test.md");
+    fs::write(&path, "---\nstate: open\n---\n#work apple").unwrap();
+    let start = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    let end = start + Duration::from_secs(60);
+    let touch = |t| {
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_modified(t)
+            .unwrap()
+    };
+    let search = |since, before, state: &str| {
+        index.search_filtered(
+            Some("apple"),
+            Some("A"),
+            1,
+            Filters {
+                since,
+                before,
+                properties: [("state".into(), state.into())].into(),
+                ..Default::default()
+            },
+        )
+    };
+    touch(start);
+    watcher.refresh(&vaults);
+    assert_eq!(search(Some(start), Some(end), "open").unwrap().len(), 1);
+    assert!(search(Some(end), Some(start), "open").is_err());
+    touch(end);
+    watcher.refresh(&vaults);
+    assert!(search(Some(start), Some(end), "open").unwrap().is_empty());
+    fs::write(&path, "---\nstate: closed\n---\n#done apple").unwrap();
+    watcher.refresh(&vaults);
+    assert!(search(None, None, "open").unwrap().is_empty());
+    assert_eq!(search(None, None, "closed").unwrap().len(), 1);
+}
+
+#[test]
 fn metadata_counts_distinct_notes_and_tracks_replacements_and_removals() {
     use crate::Inventory::{Properties, Tags};
     let (tmp, vaults, mut watcher, index) = fixture();

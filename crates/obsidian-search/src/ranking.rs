@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
-    FileId, Index,
+    FileId, Filters, Index,
     language::{query_words, roots, synonyms},
 };
 
@@ -35,10 +35,8 @@ struct TermMatch {
 }
 
 impl Index {
-    fn variants(&self, word: &str, vault: Option<&str>) -> BTreeMap<String, f64> {
-        let in_scope = |form: &str| {
-            vault.is_none_or(|name| self.postings[form].keys().any(|file| file.vault == name))
-        };
+    fn variants(&self, word: &str, eligible: &impl Fn(&FileId) -> bool) -> BTreeMap<String, f64> {
+        let in_scope = |form: &str| self.postings[form].keys().any(|file| eligible(file));
         let mut weights = BTreeMap::<String, f64>::new();
         let mut expand = |root: &str, weight: f64| {
             if let Some(forms) = self.forms.get(root) {
@@ -130,26 +128,71 @@ impl Index {
         vault: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Hit>, &'static str> {
+        self.search_filtered(Some(query), vault, limit, Filters::default())
+    }
+
+    pub fn search_filtered(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        limit: usize,
+        mut filters: Filters,
+    ) -> Result<Vec<Hit>, &'static str> {
         if !(1..=50).contains(&limit) {
             return Err("Use a result limit between 1 and 50");
         }
-        let terms = query_words(query)?;
-        let (count, length) = match vault {
-            None => (self.docs.len(), self.total_len),
-            Some(name) => self
-                .docs
+        filters.validate()?;
+        let terms = match query {
+            Some(text) => query_words(text)?,
+            None if filters.active() => Vec::new(),
+            None => return Err("Supply a query or at least one filter"),
+        };
+        // Derive the eligible corpus once, before spelling suggestions, IDF,
+        // length normalization or limiting. Keep the unfiltered fast path.
+        let scope = filters.active().then(|| {
+            self.docs
+                .iter()
+                .filter_map(|(file, doc)| {
+                    if vault.is_some_and(|v| v != file.vault) || !filters.matches(&file.path, doc) {
+                        return None;
+                    }
+                    let offset = filters.phrase_offset(doc);
+                    if filters.phrase.is_some() && offset.is_none() {
+                        return None;
+                    }
+                    Some((file.as_ref(), offset))
+                })
+                .collect::<HashMap<_, _>>()
+        });
+        let eligible = |file: &FileId| match &scope {
+            Some(scope) => scope.contains_key(file),
+            None => vault.is_none_or(|v| v == file.vault),
+        };
+        let (count, length) = if let Some(scope) = &scope {
+            (scope.len(), scope.keys().map(|id| self.docs[*id].len).sum())
+        } else if let Some(name) = vault {
+            self.docs
                 .iter()
                 .filter(|(file, _)| file.vault == name)
-                .fold((0, 0), |(count, len), (_, doc)| (count + 1, len + doc.len)),
+                .fold((0, 0), |(count, len), (_, doc)| (count + 1, len + doc.len))
+        } else {
+            (self.docs.len(), self.total_len)
         };
         let n = count as f64;
         let average = (length as f64 / n.max(1.0)).max(1.0);
         let mut scores = HashMap::<&FileId, Score>::new();
+        if terms.is_empty()
+            && let Some(scope) = &scope
+        {
+            for &file in scope.keys() {
+                scores.insert(file, Score::default());
+            }
+        }
         for word in &terms {
             let mut best = HashMap::new();
-            for (form, weight) in self.variants(word, vault) {
+            for (form, weight) in self.variants(word, &eligible) {
                 for (file, posting) in &self.postings[&form] {
-                    if vault.is_some_and(|name| file.vault != name) {
+                    if !eligible(file) {
                         continue;
                     }
                     let tf = posting.offsets.len() as f64;
@@ -183,8 +226,13 @@ impl Index {
         }
         let mut ranked: Vec<_> = scores.into_iter().collect();
         for (file, score) in &mut ranked {
-            self.boost_passage(file, score);
-            score.value *= score.matched.len() as f64 / terms.len() as f64;
+            if !terms.is_empty() {
+                self.boost_passage(file, score);
+                score.value *= score.matched.len() as f64 / terms.len() as f64;
+            }
+            if let Some(offset) = scope.as_ref().and_then(|s| s[*file]) {
+                score.offset = Some(offset);
+            }
         }
         ranked.sort_unstable_by(|(a, x), (b, y)| y.value.total_cmp(&x.value).then(a.cmp(b)));
         Ok(ranked
