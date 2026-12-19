@@ -1,6 +1,6 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
-use crate::{Block, Heading, Image, Lines, Structure};
+use crate::{Block, Heading, Image, Lines, Link, Structure};
 use std::{collections::HashSet, ops::Range, sync::Arc};
 
 fn data_url(text: &str, span: Range<usize>, target: &str) -> Option<Range<usize>> {
@@ -63,6 +63,7 @@ impl Structure {
         result.collect_property_tags();
         let mut link_depth = 0usize;
         let mut hidden_target = None;
+        let mut labels = Vec::<Option<usize>>::new();
         // A single large reference definition may be embedded thousands of times.
         let mut destinations = HashSet::<Arc<str>>::new();
         let options = Options::ENABLE_WIKILINKS
@@ -83,9 +84,16 @@ impl Structure {
         }
         for (event, range) in parser.into_offset_iter() {
             let span = range.start + offset..range.end + offset;
+            let embed = matches!(event, Event::Start(Tag::Image { .. }));
             match &event {
-                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => link_depth += 1,
-                Event::End(TagEnd::Link | TagEnd::Image) => link_depth -= 1,
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
+                    link_depth += 1;
+                    labels.push(None);
+                }
+                Event::End(TagEnd::Link | TagEnd::Image) => {
+                    link_depth -= 1;
+                    labels.pop();
+                }
                 _ => {}
             }
             if let Some(depth) = hidden_target {
@@ -93,6 +101,17 @@ impl Structure {
                     hidden_target = None;
                 }
                 continue;
+            }
+            if let Some(&Some(i)) = labels.last() {
+                let part = match &event {
+                    Event::Text(s) | Event::Code(s) => s.as_ref(),
+                    Event::SoftBreak | Event::HardBreak => " ",
+                    _ => "",
+                };
+                if !part.is_empty() {
+                    let name = result.links[i].label.get_or_insert_default();
+                    name.push_str(&part[..part.floor_char_boundary(512 - name.len().min(512))]);
+                }
             }
             match event {
                 Event::Start(Tag::CodeBlock(_)) => {
@@ -152,11 +171,18 @@ impl Structure {
                         previous = start;
                     }
                 }
-                Event::Start(Tag::Image {
-                    link_type,
-                    dest_url,
-                    ..
-                }) => {
+                Event::Start(
+                    Tag::Link {
+                        link_type,
+                        dest_url,
+                        ..
+                    }
+                    | Tag::Image {
+                        link_type,
+                        dest_url,
+                        ..
+                    },
+                ) => {
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
                     // In table cells the separator in ![[map.png\|200]] is
                     // escaped. The parser includes the escape in the target.
@@ -182,7 +208,8 @@ impl Structure {
                         continue;
                     }
                     visible_block = true;
-                    if !target.is_empty() && (!wiki || wiki_image(target)) {
+                    if !target.is_empty() {
+                        let is_image = embed && (!wiki || wiki_image(target));
                         let target = if let Some(old) = destinations.get(target) {
                             old.clone()
                         } else {
@@ -190,15 +217,35 @@ impl Structure {
                             destinations.insert(new.clone());
                             new
                         };
-                        result.images.push(Image {
-                            target,
+                        let lines = Lines {
+                            start: result.line_at(span.start),
+                            end: result.line_at(span.end - 1),
+                        };
+                        if !matches!(
+                            link_type,
+                            LinkType::WikiLink { has_pothole: false }
+                                | LinkType::Autolink
+                                | LinkType::Email
+                        ) {
+                            *labels.last_mut().unwrap() = Some(result.links.len());
+                        }
+                        result.links.push(Link {
+                            target: target.clone(),
+                            label: None,
                             wiki,
-                            lines: Lines {
-                                start: result.line_at(span.start),
-                                end: result.line_at(span.end - 1),
-                            },
-                            source: span,
+                            embed,
+                            lines,
+                            source: span.clone(),
+                            image_index: is_image.then_some(result.images.len()),
                         });
+                        if is_image {
+                            result.images.push(Image {
+                                target,
+                                wiki,
+                                lines,
+                                source: span,
+                            });
+                        }
                     }
                 }
                 Event::Text(value) => {

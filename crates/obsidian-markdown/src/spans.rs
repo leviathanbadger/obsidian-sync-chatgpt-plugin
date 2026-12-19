@@ -31,6 +31,18 @@ pub struct Block {
 }
 
 #[derive(Debug)]
+pub struct Link {
+    pub target: std::sync::Arc<str>,
+    pub label: Option<String>,
+    pub wiki: bool,
+    pub embed: bool,
+    pub lines: Lines,
+    pub source: Range<usize>,
+    /// Index into the same structure's image table, if applicable.
+    pub image_index: Option<usize>,
+}
+
+#[derive(Debug)]
 pub struct Image {
     /// Untrusted reference, without a Wiki alias or display dimensions.
     pub target: std::sync::Arc<str>,
@@ -49,6 +61,7 @@ pub struct Structure {
     pub headings: Vec<Heading>,
     pub blocks: Vec<Block>,
     pub images: Vec<Image>,
+    pub links: Vec<Link>,
     /// Source ranges to omit from search, including reference definitions.
     pub data_urls: Vec<Range<usize>>,
     pub(crate) starts: Vec<usize>,
