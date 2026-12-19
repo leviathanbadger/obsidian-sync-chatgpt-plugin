@@ -7,7 +7,10 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 Docker Compose publishes Streamable HTTP at `http://127.0.0.1:8765/mcp`.
 **Any local client that can reach this endpoint can read vault text without
-credentials.** Keep it on loopback. Do not publish it through a tunnel.
+credentials.** Keep it on loopback. For remote use, the
+[Toolkit tunnel](#secure-mcp-tunnel-with-docker-mcp-toolkit) connects the
+OpenAI client to a dedicated Docker Gateway over stdio. Keep the direct
+HTTP URL private.
 
 For an end-to-end ChatGPT connection test, use the separate
 [echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
@@ -306,3 +309,72 @@ Press **Ctrl+C** in the launcher window to stop the client and its stdio
 child. This leaves the local Compose service alone. The profile, health URL
 and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
+
+## Secure MCP Tunnel with Docker MCP Toolkit
+
+The Windows launcher uses the `chatgpt-toolkit` tunnel profile and Docker
+Desktop's **ChatGPT Tunnel** profile (`chatgpt-tunnel`). The separate
+`chatgpt` profile is unchanged. Anyone authorized to call these tools can
+read configured vaults, inspect the Kubernetes resources described above,
+and scale Deployments in `default`, including to zero.
+
+### Restart an existing setup
+
+Start Docker Desktop and the local cluster. Stop any other client polling
+the same tunnel. From the repository root, use the verified client path.
+
+```powershell
+docker compose up -d
+$client = '.\target\tunnel-probe\client-0.0.23\tunnel-client.exe'
+python tools/run_tunnel_probe.py $client --toolkit
+```
+
+Enter the runtime key in the hidden prompt. The launcher runs `doctor`
+before starting the poller. Keep the console open. Check local readiness
+with `Invoke-RestMethod "$(Get-Content .\target\tunnel-probe\toolkit-health.url)/readyz"`.
+After tool changes, open the connection in [ChatGPT Plugins](https://chatgpt.com/plugins),
+select **Refresh** and start a new chat. Test `list_vaults` and ask
+`kubectl_get` to list Deployments in `kube-system`.
+
+Stop with **Ctrl+C**. To roll back, start the saved echo profile with
+`python tools/run_tunnel_probe.py $client` and refresh the connection again.
+
+### First-time setup or recovery
+
+Use the verified client and tunnel ID from the probe setup. Prepare the
+dedicated kubeconfig and RBAC first. Docker MCP Gateway v0.44.3 blocks
+direct host mounts under `.kube`. The pinned Kubernetes image accepts its
+configuration via `KUBECONFIG_YAML`. The helper checks the service account
+and sends the dedicated config as single-line JSON to Docker MCP's local
+secret store via stdin. Rerun the helper after credential rotation and
+restart the tunnel. Deleting a local file does not revoke the credential.
+
+```powershell
+$catalog = Join-Path $HOME '.docker\mcp\catalogs'
+New-Item -ItemType Directory -Force -Path $catalog | Out-Null
+Copy-Item .\tools\obsidian-mcp.yaml, .\tools\kubernetes-mcp.yaml $catalog
+python tools/set_toolkit_secret.py
+docker mcp profile create --id chatgpt-tunnel --name "ChatGPT Tunnel" --server file://kubernetes-mcp.yaml --server file://obsidian-mcp.yaml
+python tests/toolkit_gateway.py
+```
+
+The smoke test checks discovery, an echo nonce and the CoreDNS deployment.
+It makes no changes to workloads. Create the local tunnel profile once,
+using the same tunnel ID as the echo test. The command below assumes paths
+without spaces.
+
+```powershell
+$python = (Get-Command python.exe).Source.Replace('\', '/')
+$gateway = (Resolve-Path .\tools\toolkit_gateway.py).Path.Replace('\', '/')
+& $client init --profile-dir .\target\tunnel-probe --profile chatgpt-toolkit --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' --mcp-command "$python $gateway" --health-listen-addr '127.0.0.1:0'
+```
+
+The [Gateway launcher](tools/toolkit_gateway.py) passes a server-qualified
+allowlist of seven tools per server. Docker's `--tools` takes precedence
+over profile tool selections. Update the launcher and smoke test together
+when changing access. Dynamic management tools and call logging are off
+for this process. Docker's local HTTP exception applies to every remote
+endpoint in this Gateway. Keep the profile dedicated to these two servers.
+To retire the integration, stop the client and remove the Toolkit copy with
+`docker mcp secret rm kubernetes.chatgpt`. Revoke the underlying Kubernetes
+token separately if it is no longer needed.
