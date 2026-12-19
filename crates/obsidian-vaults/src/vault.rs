@@ -3,7 +3,7 @@ use std::{io::Read, time::SystemTime};
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 
-use crate::{VaultError, daily::DailyNotes};
+use crate::{NoteInfo, VaultError, content_revision, daily::DailyNotes};
 
 const MAX_BYTES: u64 = 256 * 1024;
 
@@ -120,12 +120,28 @@ impl Vault {
         files
     }
 
-    pub fn read_file(&self, path: &str) -> Result<String, VaultError> {
+    fn read_with_metadata(
+        &self,
+        path: &str,
+    ) -> Result<(String, cap_std::fs::Metadata), VaultError> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
         if path.starts_with('/') || !visible(name) {
             return Err(VaultError::InvalidPath);
         }
         read_text(&self.directory(parent)?, name)
+    }
+
+    pub fn read_file(&self, path: &str) -> Result<String, VaultError> {
+        self.read_with_metadata(path).map(|(text, _)| text)
+    }
+
+    pub fn note_info(&self, path: &str) -> Result<NoteInfo, VaultError> {
+        let (text, metadata) = self.read_with_metadata(path)?;
+        Ok(NoteInfo {
+            size_bytes: text.len(),
+            modified_at: metadata.modified()?.into_std(),
+            revision: content_revision(&text),
+        })
     }
 
     pub fn read_daily_note(&self, date: &str) -> Result<(String, String), VaultError> {
@@ -136,7 +152,10 @@ impl Vault {
 }
 
 /// The caller supplies a single filename within an already-open directory.
-pub(super) fn read_text(dir: &Dir, name: &str) -> Result<String, VaultError> {
+pub(super) fn read_text(
+    dir: &Dir,
+    name: &str,
+) -> Result<(String, cap_std::fs::Metadata), VaultError> {
     let mut options = OpenOptions::new();
     options.read(true).follow(FollowSymlinks::No);
     #[cfg(unix)]
@@ -160,5 +179,6 @@ pub(super) fn read_text(dir: &Dir, name: &str) -> Result<String, VaultError> {
     if bytes.contains(&0) {
         return Err(VaultError::NotText);
     }
-    String::from_utf8(bytes).map_err(|_| VaultError::NotText)
+    let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText)?;
+    Ok((text, metadata))
 }

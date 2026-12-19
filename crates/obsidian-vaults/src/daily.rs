@@ -19,8 +19,10 @@ impl DailyNotes {
         match settings.symlink_metadata(name) {
             Err(e) if e.kind() == ErrorKind::NotFound => Ok(Self::default()),
             Err(_) => Err(VaultError::DailySettings),
-            Ok(_) => serde_json::from_str(&read_text(settings, name)?)
-                .map_err(|_| VaultError::DailySettings),
+            Ok(_) => {
+                let (text, _) = read_text(settings, name)?;
+                serde_json::from_str(&text).map_err(|_| VaultError::DailySettings)
+            }
         }
     }
 

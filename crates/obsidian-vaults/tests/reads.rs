@@ -32,6 +32,44 @@ fn lists_only_visible_children_and_reads_utf8_verbatim() {
         "Folder/α.md"
     );
     assert_eq!(vault.read_file("Folder/α.md").unwrap(), "title\r\nbody ☀\n");
+    let info = vault.note_info("Folder/α.md").unwrap();
+    assert_eq!(info.size_bytes, "title\r\nbody ☀\n".len());
+    assert_eq!(
+        info.modified_at,
+        root.join("Folder/α.md")
+            .metadata()
+            .unwrap()
+            .modified()
+            .unwrap()
+    );
+}
+
+#[test]
+fn revisions_identify_exact_content_independently_of_path_and_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    let path = root.join("A.md");
+    fs::write(&path, "abc").unwrap();
+    fs::write(root.join("B.md"), "abc").unwrap();
+    let vault = mount(tmp.path());
+    let before = vault.note_info("A.md").unwrap();
+    assert_eq!(
+        before.revision,
+        "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert_eq!(vault.note_info("B.md").unwrap().revision, before.revision);
+    fs::write(&path, "xyz").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(before.modified_at)
+        .unwrap();
+    let after = vault.note_info("A.md").unwrap();
+    assert_eq!(before.size_bytes, after.size_bytes);
+    assert_eq!(before.modified_at, after.modified_at);
+    assert_ne!(before.revision, after.revision);
 }
 
 #[test]
@@ -68,6 +106,20 @@ fn blocks_paths_outside_the_visible_vault_and_non_text_files() {
     for path in ["binary", "invalid"] {
         assert_eq!(vault.read_file(path), Err(VaultError::NotText));
     }
+    for path in [
+        "binary",
+        "invalid",
+        "large",
+        "../secret",
+        ".obsidian/secret",
+        "missing",
+        "/secret",
+    ] {
+        assert_eq!(
+            vault.note_info(path).unwrap_err(),
+            vault.read_file(path).unwrap_err()
+        );
+    }
     assert_eq!(vault.read_file("large"), Err(VaultError::TooLarge));
 }
 
@@ -88,6 +140,8 @@ fn rejects_symlinks_in_directory_and_file_positions() {
     assert!(vault.list_directory("up").is_err());
     assert!(vault.read_file("link/private").is_err());
     assert!(vault.read_file("linked.md").is_err());
+    assert!(vault.note_info("link/private").is_err());
+    assert!(vault.note_info("linked.md").is_err());
 }
 
 #[test]
