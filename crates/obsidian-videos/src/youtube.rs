@@ -4,13 +4,12 @@ use reqwest::header::HeaderValue;
 use serde::Deserialize;
 use std::collections::BTreeMap;
 use std::{
-    io::Read,
     path::PathBuf,
     time::{Duration, Instant},
 };
 
 const ENDPOINT: &str = "https://youtube.googleapis.com/youtube/v3/videos";
-const FIELDS: &str = "items(id,snippet(title,description,channelTitle,channelId,publishedAt,tags),contentDetails(duration))";
+const FIELDS: &str = "items(id,snippet(title,description,channelTitle,channelId,publishedAt,tags,liveBroadcastContent),contentDetails(duration),status(privacyStatus))";
 pub(super) const MAX_IDS: usize = 50;
 const MAX_BYTES_PER_ID: usize = 64 * 1024;
 
@@ -45,15 +44,7 @@ impl Client {
         if self.paused.is_some_and(|until| until > Instant::now()) {
             return Err("provider_paused");
         }
-        let mut key = String::new();
-        std::fs::File::open(&self.key)
-            .and_then(|f| f.take(1025).read_to_string(&mut key))
-            .map_err(|_| "key_unavailable")?;
-        if key.len() > 1024 || key.trim().is_empty() || key.trim() == "REPLACE_ME" {
-            return Err("key_unavailable");
-        }
-        let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;
-        secret.set_sensitive(true);
+        let secret = super::read_key(&self.key)?;
         *requested = true;
         let result = self
             .runtime
@@ -85,7 +76,7 @@ async fn request(
         .header("x-goog-api-key", key)
         .query(&[
             ("id", ids.join(",").as_str()),
-            ("part", "snippet,contentDetails"),
+            ("part", "snippet,contentDetails,status"),
             ("fields", FIELDS),
         ])
         .send()
@@ -116,6 +107,12 @@ struct Item {
     id: String,
     snippet: Snippet,
     content_details: Details,
+    status: Option<Status>,
+}
+#[derive(Deserialize)]
+struct Status {
+    #[serde(rename = "privacyStatus")]
+    privacy: Option<String>,
 }
 #[derive(Deserialize)]
 struct Details {
@@ -124,6 +121,7 @@ struct Details {
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Snippet {
+    live_broadcast_content: Option<String>,
     title: String,
     description: String,
     channel_title: String,
@@ -145,6 +143,10 @@ fn decode(ids: &[&str], data: &[u8]) -> Result<BTreeMap<String, Metadata>, &'sta
         videos.insert(
             item.id,
             Metadata {
+                public_recording: Some(
+                    item.status.and_then(|s| s.privacy).as_deref() == Some("public")
+                        && s.live_broadcast_content.as_deref() == Some("none"),
+                ),
                 title: s.title,
                 description: s.description,
                 channel: s.channel_title,
@@ -166,7 +168,7 @@ mod tests {
         net::TcpListener,
     };
 
-    const VIDEO: &str = r#"{"items":[{"id":"aBc_1234-XY","snippet":{"title":"Ocean","description":"A reef","publishedAt":"2024-01-02T03:04:05Z","channelId":"channel","channelTitle":"Diving","tags":["fish"]},"contentDetails":{"duration":"PT1M2S"}}]}"#;
+    const VIDEO: &str = r#"{"items":[{"id":"aBc_1234-XY","status":{"privacyStatus":"public"},"snippet":{"liveBroadcastContent":"none","title":"Ocean","description":"A reef","publishedAt":"2024-01-02T03:04:05Z","channelId":"channel","channelTitle":"Diving","tags":["fish"]},"contentDetails":{"duration":"PT1M2S"}}]}"#;
 
     #[tokio::test]
     async fn sends_only_id_and_field_selection_and_handles_provider_errors() {
@@ -191,7 +193,7 @@ mod tests {
                 let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
                 let line = lines.next().unwrap();
                 assert!(line.starts_with(
-                    "GET /youtube/v3/videos?id=aBc_1234-XY%2Cmissing1234&part=snippet%2CcontentDetails&fields="
+                    "GET /youtube/v3/videos?id=aBc_1234-XY%2Cmissing1234&part=snippet%2CcontentDetails%2Cstatus&fields="
                 ));
                 assert!(!line.contains("dummy"));
                 assert!(
@@ -216,6 +218,7 @@ mod tests {
                 assert_eq!(videos.len(), 1);
                 let data = &videos["aBc_1234-XY"];
                 assert_eq!(data.searchable_text(), "Ocean\nDiving\nA reef\nfish");
+                assert_eq!(data.public_recording, Some(true));
                 assert_eq!(data.duration.as_deref(), Some("PT1M2S"));
             }
         }

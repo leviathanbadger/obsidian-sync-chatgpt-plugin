@@ -360,6 +360,7 @@ mod tests {
 
     fn sample() -> Metadata {
         Metadata {
+            public_recording: Some(true),
             title: "Reef exploration".into(),
             channel: "Dive club".into(),
             channel_id: "channel".into(),

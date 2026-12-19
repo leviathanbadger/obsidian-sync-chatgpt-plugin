@@ -1,5 +1,10 @@
 //! Provider-independent metadata and expiring, vault-scoped cache.
+mod analysis;
+mod gemini;
 mod youtube;
+pub use analysis::{Analyzer, Attempt, MAX_ANALYSIS_BYTES, Settings};
+use reqwest::header::HeaderValue;
+use std::io::Read;
 
 use obsidian_cache::{CacheKey, Entry, Reservation, ResultCache};
 use obsidian_markdown::VideoId;
@@ -10,6 +15,9 @@ pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
 #[derive(Clone, Debug, Deserialize, Serialize, schemars::JsonSchema)]
 pub struct Metadata {
+    /// Only explicitly public, non-live videos are eligible for Gemini.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub public_recording: Option<bool>,
     pub title: String,
     pub description: String,
     pub channel: String,
@@ -85,6 +93,7 @@ fn publish(lease: Reservation, result: Lookup) -> Lookup {
 
 pub struct Fetcher {
     pub vaults: BTreeSet<String>,
+    pub analyzer: Option<Analyzer>,
     cache: ResultCache,
     youtube: youtube::Client,
 }
@@ -96,6 +105,7 @@ impl Fetcher {
         }
         Ok(Self {
             vaults,
+            analyzer: None,
             cache: ResultCache::configured().map_err(|_| "Video metadata requires Redis")?,
             youtube: youtube::Client::new(key)?,
         })
@@ -159,6 +169,19 @@ fn take_batch<T>(videos: Vec<VideoId>, reserve: impl FnMut(VideoId) -> Option<T>
         .filter_map(reserve)
         .take(limit)
         .collect()
+}
+
+fn read_key(path: &std::path::Path) -> Result<HeaderValue, &'static str> {
+    let mut key = String::new();
+    std::fs::File::open(path)
+        .and_then(|f| f.take(1025).read_to_string(&mut key))
+        .map_err(|_| "key_unavailable")?;
+    if key.len() > 1024 || key.trim().is_empty() || key.trim() == "REPLACE_ME" {
+        return Err("key_unavailable");
+    }
+    let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;
+    secret.set_sensitive(true);
+    Ok(secret)
 }
 
 #[cfg(test)]
