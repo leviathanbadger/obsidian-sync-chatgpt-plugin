@@ -3,6 +3,11 @@
 A private, read-only Rust MCP server for Obsidian. Each installation specifies
 its vaults in local YAML files. The server never discovers vaults automatically.
 
+See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
+[desktop and Headless Sync options](docs/obsidian-sync.md), and
+[limited writes with Templater](docs/limited-writes.md). Today the server
+indexes local files. It does not run Sync or modify notes.
+
 ## Local access
 
 Docker Compose publishes Streamable HTTP at `http://127.0.0.1:8765/mcp`.
@@ -41,8 +46,9 @@ and receipt ID for successful probes. It does not log file contents.
 
 The server builds an in-memory index of filenames and text before it starts
 accepting connections. Search uses the same visibility rules and 256 KiB
-file limit as reads. No index files are written. Queries and notes stay
-local. The index is discarded when the server stops.
+file limit as reads. Search runs locally and the index is discarded when
+the server stops. When used through ChatGPT, tool arguments and results
+travel through the tunnel and can include note text.
 
 The watcher polls every configured vault recursively, waiting two seconds
 between scans. It compares modification times and sizes, updates changed
