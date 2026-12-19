@@ -1,0 +1,8 @@
+name: kubernetes
+title: Kubernetes (ChatGPT service account)
+description: Docker Desktop Kubernetes using the dedicated Toolkit secret.
+type: server
+image: mcp/kubernetes@sha256:5ffbf7f0a8aa7a58dfcf8d34807fd42a9cd7d88d88a5de88f472edfc3133af73
+secrets:
+  - name: kubernetes.chatgpt
+    env: KUBECONFIG_YAML
