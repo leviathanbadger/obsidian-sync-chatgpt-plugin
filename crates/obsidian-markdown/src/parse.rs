@@ -117,7 +117,15 @@ impl Structure {
                 }) if !comment => {
                     visible_block = true;
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
-                    let target = dest_url.trim();
+                    // In table cells the separator in ![[map.png\|200]] is
+                    // escaped. The parser includes the escape in the target.
+                    let target = match link_type {
+                        LinkType::WikiLink { has_pothole: true } => {
+                            dest_url.strip_suffix('\\').unwrap_or(&dest_url)
+                        }
+                        _ => &dest_url,
+                    }
+                    .trim();
                     if !target.is_empty() && (!wiki || wiki_image(target)) {
                         result.images.push(Image {
                             target: target.to_owned(),
@@ -159,6 +167,11 @@ impl Structure {
                                 && first == line
                             {
                                 first = previous.unwrap_or(line);
+                            }
+                            // Consecutive labeled lines can share one Markdown
+                            // paragraph. Never return the earlier block again.
+                            if let Some(last) = result.blocks.last() {
+                                first = first.max(last.lines.end + 1).min(line);
                             }
                             result.blocks.push(Block {
                                 id: id.to_owned(),

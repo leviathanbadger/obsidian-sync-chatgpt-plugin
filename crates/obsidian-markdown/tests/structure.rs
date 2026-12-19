@@ -108,6 +108,21 @@ fn only_the_final_plain_text_marker_labels_a_block() {
 }
 
 #[test]
+fn image_embeds_in_table_cells_retain_the_target_without_display_size() {
+    let note = Structure::parse("| Map |\n| --- |\n| ![[map.png\\|200]] |\n");
+    assert_eq!(note.images.len(), 1);
+    assert_eq!(note.images[0].target, "map.png");
+    assert_eq!(note.images[0].lines.start, 3);
+}
+
+#[test]
+fn adjacent_labels_do_not_absorb_a_previously_labeled_block() {
+    let note = Structure::parse("first ^a\nsecond ^b\n");
+    assert_eq!(note.blocks.len(), 2);
+    assert_eq!(note.blocks[1].lines, Lines { start: 2, end: 2 });
+}
+
+#[test]
 fn block_ids_cover_paragraphs_list_items_and_separately_labeled_blocks() {
     let text = "two\nlines ^para-2\n\n- one ^a\n- two ^b\n\n> quoted\n> block\n\n^quote\n";
     let note = Structure::parse(text);
