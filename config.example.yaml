@@ -1,2 +1,12 @@
 vaults:
   - Example
+# Optional. Mount a key file and configure OBSIDIAN_CACHE_SOCKET first.
+# openaiApiKeyFile: /run/obsidian-openai/apiKey
+# imageAnalysis:
+#   Example:
+#     provider: openai
+#     model: gpt-4.1-mini
+#     detail: auto
+#     maxCompletionTokens: 512
+#     temperature: 0.2
+#     prompt: "Describe visible subjects, relationships and text for search.

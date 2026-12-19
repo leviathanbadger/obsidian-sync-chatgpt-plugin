@@ -57,6 +57,7 @@ switch (args[0]) {
       break;
     }
     fs.mkdirSync("Notes", { recursive: true });
+    fs.writeFileSync("Notes/Test.png", Buffer.from("89504e470d0a1a0a00", "hex"));
     fs.writeFileSync("Notes/Example.md", "Synthetic " + name);
     fs.writeFileSync("credentials.json", "hidden");
     fs.mkdirSync(".obsidian", { recursive: true });

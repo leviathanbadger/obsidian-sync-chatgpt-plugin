@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
 };
 
@@ -26,12 +26,23 @@ pub(crate) struct Document {
     words: HashSet<String>,
 }
 
+#[derive(Clone, Default)]
 pub(crate) struct Metadata {
     pub revision: String,
     pub structure: Option<Arc<Structure>>,
+    pub captions: BTreeMap<usize, String>,
 }
 
 impl Metadata {
+    pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, usize, &str)> {
+        let mut base = len + 128;
+        self.captions.iter().map(move |(&i, caption)| {
+            let entry = (base, i, caption.as_str());
+            base += caption.len() + 128;
+            entry
+        })
+    }
+
     pub fn prepare(path: &str, text: &str) -> Self {
         let markdown = path
             .rsplit_once('.')
@@ -39,6 +50,7 @@ impl Metadata {
         Self {
             revision: content_revision(text),
             structure: markdown.then(|| Arc::new(Structure::parse(text))),
+            captions: BTreeMap::new(),
         }
     }
 }
@@ -72,10 +84,31 @@ impl Index {
             terms.entry(word).or_default().title = true;
         }
         let mut len = 0;
-        for (offset, word) in words(&text) {
-            let posting = terms.entry(word).or_default();
-            posting.offsets.push(offset);
-            len += 1;
+        // Offset ranges after the note identify generated passages. Leave a
+        // gap larger than the proximity boost so unrelated images never pair.
+        let mut index_text = |start: usize, part: &str| {
+            for (offset, word) in words(part) {
+                terms.entry(word).or_default().offsets.push(start + offset);
+                len += 1;
+            }
+        };
+        let mut start = 0;
+        if let Some(structure) = &metadata.structure {
+            for image in &structure.images {
+                if image
+                    .target
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                    && image.source.start >= start
+                {
+                    index_text(start, &text[start..image.source.start]);
+                    start = image.source.end;
+                }
+            }
+        }
+        index_text(start, &text[start..]);
+        for (base, _, caption) in metadata.passages(text.len()) {
+            index_text(base, caption);
         }
         let mut doc = Document {
             text,

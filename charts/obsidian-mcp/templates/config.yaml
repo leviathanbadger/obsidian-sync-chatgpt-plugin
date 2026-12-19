@@ -7,10 +7,16 @@ data:
     vaults:
     {{- $names := dict }}
     {{- $headless := list }}
+    {{- $analysis := dict }}
     {{- range .Values.vaults }}
+    {{- if .imageAnalysis }}{{ $_ := set $analysis .name .imageAnalysis }}{{ end }}
     {{- if .headless }}{{ $headless = append $headless .name }}{{ end }}
     {{- if or (not (trim .name)) (hasKey $names .name) }}{{ fail "Vault names must be nonblank and unique" }}{{ end }}
     {{- $_ := set $names .name true }}
       - {{ .name | quote }}
     {{- end }}
     headless: {{ $headless | toJson }}
+    {{- if $analysis }}
+    openaiApiKeyFile: /run/obsidian-openai/apiKey
+    imageAnalysis: {{ $analysis | toJson }}
+    {{- end }}

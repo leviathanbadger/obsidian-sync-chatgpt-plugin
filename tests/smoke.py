@@ -130,7 +130,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section",
+            "get_outline", "read_section", "read_image",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -229,6 +229,7 @@ class LocalMcp(unittest.TestCase):
         self.assertTrue(call("get_sync_status", vault="Example", command="sync")["isError"])
 
         status = read("get_index_status")
+        self.assertFalse(status["image_analysis"])
         self.assertEqual(status["vault"], "Example")
         self.assertEqual(status["generation"], 1)
         self.assertEqual(status["eligible_files"], 3)
@@ -305,6 +306,18 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual([h["title"] for h in more["headings"]], ["Detail", "Review", "Final"])
         self.assertEqual(more["blocks"], [{"block_id": "decision-1", "start_line": 3, "end_line": 4}])
         self.assertEqual([i["target"] for i in more["images"]], ["diagram.png", "chart.jpg"])
+        self.assertEqual([i["image_index"] for i in more["images"]], [0, 1])
+        import base64
+        png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+c9XcAAAAASUVORK5CYII="
+        (vault / "diagram.png").write_bytes(base64.b64decode(png))
+        (vault / "inline.md").write_text(f"![](data:image/png;base64,{png})\n![](https://example.org/test)")
+        for args in [{"path": "diagram.png"}, {"path": name, "image_index": 0, "revision": revision},
+                     {"path": "inline.md", "image_index": 0}]:
+            image = call("read_image", vault="Example", **args)["content"][0]
+            self.assertEqual((image["type"], image["mimeType"], image["data"]), ("image", "image/png", png))
+        for args in [{"path": "inline.md", "image_index": 1}, {"path": name, "image_index": 0, "revision": "old"},
+                     {"path": "../diagram.png"}, {"path": ".obsidian/hidden.png"}, {"path": name}]:
+            self.assertTrue(call("read_image", vault="Example", **args)["isError"])
         self.assertIsNone(more["next_offset"])
         duplicate = read(heading_path=["Café", "Review"])
         self.assertEqual(duplicate["status"], "ambiguous")

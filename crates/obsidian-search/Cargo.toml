@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-images.workspace = true
 obsidian-markdown.workspace = true
 obsidian-vaults.workspace = true
 moult.workspace = true

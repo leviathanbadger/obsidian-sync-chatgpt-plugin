@@ -22,8 +22,7 @@ cap-fs-ext = "4"
 base64 = "0.23"
 percent-encoding = "2"
 url = "2"
-ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "json"] }
-rustls = { version = "0.23", default-features = false, features = ["ring"] }
+ureq = { version = "3", default-features = false, features = ["rustls", "json"] }
 cap-std = "4"
 jiff = { version = "1", default-features = false, features = ["std"] }
 libc = "0.2"

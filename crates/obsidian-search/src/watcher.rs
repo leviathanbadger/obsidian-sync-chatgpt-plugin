@@ -7,6 +7,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod images;
+use obsidian_images::Analyzer;
 use obsidian_markdown::Structure;
 use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError};
 
@@ -20,6 +22,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     index: Index,
+    images: images::Queue,
     status: HashMap<String, IndexStatus>,
 }
 
@@ -45,11 +48,27 @@ pub struct WatchedIndex {
 
 impl WatchedIndex {
     pub fn start(vaults: Arc<MountedVaults>) -> io::Result<Self> {
-        Self::with_interval(vaults, POLL_INTERVAL)
+        Self::configured(vaults, POLL_INTERVAL, None)
     }
 
+    pub fn with_analysis(vaults: Arc<MountedVaults>, analyzer: Analyzer) -> io::Result<Self> {
+        Self::configured(vaults, POLL_INTERVAL, Some(analyzer))
+    }
+
+    #[cfg(test)]
     fn with_interval(vaults: Arc<MountedVaults>, interval: Duration) -> io::Result<Self> {
+        Self::configured(vaults, interval, None)
+    }
+
+    fn configured(
+        vaults: Arc<MountedVaults>,
+        interval: Duration,
+        analyzer: Option<Analyzer>,
+    ) -> io::Result<Self> {
         let state = Arc::new(RwLock::new(State::default()));
+        if let Some(analyzer) = analyzer {
+            images::start(&state, vaults.clone(), analyzer)?;
+        }
         let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.
         watcher.refresh(&vaults);
@@ -247,6 +266,18 @@ impl Watcher {
             revision,
         );
         state.status.insert(name.to_owned(), status);
+        let State {
+            images,
+            index,
+            status,
+        } = &mut *state;
+        images.refresh(
+            name,
+            index,
+            status.get_mut(name).unwrap(),
+            snapshot.images,
+            changed,
+        );
         *previous = current;
     }
 }

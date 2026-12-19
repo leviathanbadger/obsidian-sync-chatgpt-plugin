@@ -1,7 +1,19 @@
 # Supply vaults in a file outside the chart. The list replaces this example.
 vaults:
   - name: Example
+    # Optional per vault. Omit imageAnalysis to disable all paid requests.
+    # imageAnalysis:
+    #   provider: openai
+    #   model: gpt-4.1-mini
+    #   detail: auto
+    #   maxCompletionTokens: 512
+    #   temperature: 0.2
+    #   prompt: "Describe visible subjects, relationships and text for search."
     hostPath: /run/desktop/mnt/host/c/Users/example/Obsidian/Example
+
+# One pre-created Secret for all opted-in vaults. Only the reader mounts apiKey.
+openai:
+  secretName: obsidian-mcp-openai
 
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local

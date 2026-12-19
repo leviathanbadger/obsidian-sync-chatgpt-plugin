@@ -59,7 +59,7 @@ def verify_health(test, call, port, pod):
             ("list_directory", {}), ("read_file", {"path": path}),
             ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
-            ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
+            ("read_image", {"path": "Notes/Test.png"}), ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
         ]:
             result = call(tool, vault="First", **args)
             assert result["isError"] and "temporarily unavailable" in str(result["content"])
@@ -114,6 +114,13 @@ def validate_chart(cli, vaults):
 
     first, second = vaults
     assert render(vaults) == 0
+    analysis = {"provider": "openai", "model": "example"}
+    enabled = [dict(first, imageAnalysis=analysis), second]
+    assert render(enabled) == 0
+    assert render(enabled, redis={"enabled": False}) != 0
+    assert render(enabled, openai={"secretName": first["headless"]["secretName"]}) != 0
+    for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 3}, {"provider": "invalid"}):
+        assert render([dict(first, imageAnalysis={**analysis, **extra})]) != 0
     assert render(vaults, redis={"enabled": False}) == 0
     assert render(vaults, redis={"existingClaim": first["headless"]["claimName"]}) != 0
     assert render(vaults, redis={"maxMemoryMiB": 0}) != 0
@@ -201,6 +208,7 @@ def main():
             def read(tool, **params):
                 return call(tool, vault=name, **params)["structuredContent"]
             assert read("get_sync_status")["ready"]
+            assert call("read_image", vault=name, path="Notes/Test.png")["content"][0]["type"] == "image"
             nested = name == "Second"
             assert read("get_index_status")["eligible_files"] == (3 if nested else 2)
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name

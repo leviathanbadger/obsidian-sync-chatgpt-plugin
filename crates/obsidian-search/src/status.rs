@@ -9,6 +9,9 @@ pub struct IndexStatus {
     pub generation: u64,
     pub eligible_files: usize,
     pub failures: usize,
+    pub image_analysis: bool,
+    pub image_references: usize,
+    pub image_descriptions: usize,
     /// Digest of the indexed paths and bytes, for comparison with a Headless export.
     pub revision: String,
     finished: Instant,
@@ -31,6 +34,9 @@ impl IndexStatus {
             generation: previous.map_or(0, |s| s.generation),
             eligible_files,
             failures,
+            image_analysis: false,
+            image_references: 0,
+            image_descriptions: 0,
             revision,
             finished: Instant::now(),
         };

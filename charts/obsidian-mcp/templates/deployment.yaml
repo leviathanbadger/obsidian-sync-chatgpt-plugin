@@ -10,11 +10,13 @@ exec:
       test "$status" = 200
 timeoutSeconds: 3
 {{- end -}}
+{{- $analysis := false -}}
 {{- $claims := dict -}}
 {{- $redis := .Values.redis -}}
 {{- $cacheClaim := default (printf "%s-redis" .Release.Name) $redis.existingClaim -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
+{{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
 {{- with .headless }}
 {{- if or (hasKey $claims .claimName) (hasKey $secrets .secretName) }}
 {{- fail "Each Headless vault needs a distinct private claim and Secret" }}
@@ -22,6 +24,12 @@ timeoutSeconds: 3
 {{- $_ := set $claims .claimName true }}
 {{- $_ := set $secrets .secretName true }}
 {{- end }}
+{{- end }}
+{{- if and $analysis (not $redis.enabled) }}
+{{- fail "Image analysis requires Redis" }}
+{{- end }}
+{{- if and $analysis (hasKey $secrets .Values.openai.secretName) }}
+{{- fail "OpenAI needs a separate Secret" }}
 {{- end }}
 {{- if and $redis.enabled (hasKey $claims $cacheClaim) }}
 {{- fail "Redis needs its own claim, separate from Headless replicas" }}
@@ -42,6 +50,8 @@ spec:
       app.kubernetes.io/instance: {{ .Release.Name }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
       labels:
         app.kubernetes.io/instance: {{ .Release.Name }}
         app.kubernetes.io/name: obsidian-mcp
@@ -144,6 +154,11 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
           volumeMounts:
+            {{- if $analysis }}
+            - name: openai
+              mountPath: /run/obsidian-openai
+              readOnly: true
+            {{- end }}
             - name: config
               mountPath: /etc/obsidian-mcp
               readOnly: true
@@ -220,6 +235,15 @@ spec:
               mountPath: /data
         {{- end }}
       volumes:
+        {{- if $analysis }}
+        - name: openai
+          secret:
+            secretName: {{ .Values.openai.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: apiKey
+                path: apiKey
+        {{- end }}
         {{- if $redis.enabled }}
         - name: redis-data
           persistentVolumeClaim:

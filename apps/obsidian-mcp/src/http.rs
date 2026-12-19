@@ -39,13 +39,14 @@ pub(super) async fn serve(
     ip: Ipv4Addr,
     vaults: MountedVaults,
     headless: BTreeSet<String>,
+    analyzer: Option<obsidian_images::Analyzer>,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let status = StatusReader::open(Path::new("/sync-status"))?;
     tokio::pin!(shutdown);
     let server = tokio::select! {
         () = &mut shutdown => return Ok(()),
-        result = tokio::task::spawn_blocking(move || Server::new(vaults)) => result??,
+        result = tokio::task::spawn_blocking(move || Server::with_analysis(vaults,analyzer)) => result??,
     }
     .with_sync_status(status, headless);
     let live = server.clone();

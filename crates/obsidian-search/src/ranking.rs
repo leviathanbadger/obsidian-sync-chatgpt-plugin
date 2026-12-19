@@ -13,6 +13,7 @@ pub struct Hit {
     pub matched_terms: Vec<String>,
     pub snippet: String,
     pub line: Option<usize>,
+    pub image_index: Option<usize>,
 }
 
 #[derive(Default)]
@@ -191,8 +192,15 @@ impl Index {
             .take(limit)
             .map(|(file, score)| {
                 let document = &self.docs[file];
-                let text = &document.text;
-                let offset = score.offset.unwrap_or(0);
+                let matched = score.offset.unwrap_or(0);
+                let passage = document
+                    .metadata
+                    .passages(document.text.len())
+                    .find(|(base, _, caption)| (*base..*base + caption.len()).contains(&matched));
+                let (text, offset, image_index) = match passage {
+                    Some((base, index, caption)) => (caption, matched - base, Some(index)),
+                    None => (document.text.as_str(), matched, None),
+                };
                 let start = text[..offset]
                     .char_indices()
                     .rev()
@@ -203,9 +211,11 @@ impl Index {
                     revision: document.metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched,
+                    image_index,
                     snippet: text[start..].chars().take(240).collect(),
                     line: score.offset.map(|i| match &document.metadata.structure {
-                        Some(note) => note.line_at(i),
+                        Some(note) => image_index
+                            .map_or_else(|| note.line_at(i), |idx| note.images[idx].lines.start),
                         None => obsidian_markdown::line_starts(text)
                             .take_while(|&start| start <= i)
                             .count(),

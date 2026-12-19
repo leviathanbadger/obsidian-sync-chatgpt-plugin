@@ -31,6 +31,8 @@ struct Match {
     matched_terms: Vec<String>,
     /// One-based line of the matching passage, null for title-only hits.
     line: Option<usize>,
+    /// Present for an AI-generated image snippet. Use with read_image and the note path.
+    image_index: Option<usize>,
     snippet: String,
 }
 
@@ -46,6 +48,7 @@ impl SearchNotes {
                 score: (hit.score * 1000.0).round() / 1000.0,
                 matched_terms: hit.matched_terms,
                 line: hit.line,
+                image_index: hit.image_index,
                 snippet: hit.snippet,
             })
             .collect();

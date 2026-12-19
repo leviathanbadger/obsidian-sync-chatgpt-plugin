@@ -23,11 +23,15 @@ fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn Error>> {
     let shutdown = shutdown_signal()?;
     let yaml = fs::read_to_string("/etc/obsidian-mcp/config.yaml")?;
-    let (vaults, headless) = config::parse(&yaml)?;
+    let config::Parsed {
+        vaults,
+        headless,
+        analyzer,
+    } = config::parse(&yaml)?;
     let vaults = vaults.mount(Path::new("/vaults"))?;
 
     let ip = std::env::var("MCP_BIND_IP").unwrap_or_else(|_| "127.0.0.1".into());
-    http::serve(ip.parse()?, vaults, headless, shutdown).await?;
+    http::serve(ip.parse()?, vaults, headless, analyzer, shutdown).await?;
     Ok(())
 }
 

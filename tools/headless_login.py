@@ -65,15 +65,19 @@ def entries(text):
                for t in yaml.scan(text)):
             raise ValueError
         result = {}
+        seen = set()
         for doc in yaml.compose_all(text, Loader=yaml.SafeLoader):
             root = mapping(doc)
             meta = mapping(root["metadata"][1])
             name = meta["name"][1].value
             if (root["kind"][1].value != "Secret" or meta["namespace"][1].value != "mcp"
-                    or not re.fullmatch(r"[a-z0-9][-a-z0-9.]*", name) or name in result
+                    or not re.fullmatch(r"[a-z0-9][-a-z0-9.]*", name) or name in seen
                     or "data" in root):
                 raise ValueError
             fields = mapping(root["stringData"][1])
+            seen.add(name)
+            if set(fields) == {"apiKey"}:
+                continue  # Shared analysis credentials are never login targets.
             lines = []
             for key in AUTH_FIELDS.intersection(fields):
                 start, end = fields[key]

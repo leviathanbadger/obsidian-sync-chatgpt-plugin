@@ -33,6 +33,10 @@ pub(crate) struct IndexStatus {
     failures: usize,
     /// True on an incomplete scan or after a minute without a scan result.
     stale: bool,
+    /// Image analysis is optional and runs independently of text readiness.
+    image_analysis: bool,
+    image_references: usize,
+    image_descriptions: usize,
 }
 
 impl GetIndexStatus {
@@ -47,6 +51,9 @@ impl GetIndexStatus {
             eligible_files: status.eligible_files,
             failures: status.failures,
             stale: status.stale(),
+            image_analysis: status.image_analysis,
+            image_references: status.image_references,
+            image_descriptions: status.image_descriptions,
         })
     }
 }
