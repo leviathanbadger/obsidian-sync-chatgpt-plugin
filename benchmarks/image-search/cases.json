@@ -1,0 +1,312 @@
+[
+  {
+    "id": "h264",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/264/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/264",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "5d33d627e8c7ddbfb97060583cf2c59db63eb539fccd5653c74a05196779a68d",
+    "context": "In the process of making this it turned into more of a harsh-lit desert than the source material; partly because I know how difficult it is to light an overcast scene, and partly because I know how hard it is to make clouds in the first place. I threw these ones together in ~20 minutes, and they feel... too random. Clouds are usually more structured because they form through natural processes with rules, even if the conditions are chaotic. Storm clouds often have flat bottoms, for example. Even wispy clouds aren't uniformly wispy; they form patterns in the air due to the convection currents.\n- Where does the plant come in? ...I scattered a bunch of hastily constructed bushes into the desert using the HeightField Scatter SOP.\n- Harsh motion blur via camera movement, not geometry movement."
+  },
+  {
+    "id": "h266",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/266/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/266",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "d7a81b4432e4a5fd55e163128fab66288a645b2f347c0ef3fefd8138633bb1ac",
+    "context": "It's a fishbowl. But without any fish, because I have to cut scope somewhere. How aquatic.\n- VDB/volume modeling practice for fishbowl and rocks.\n- RBD sim with 3000+ rocks using proxy and high-res geometry.\n- Dielectric priority for nested transmissive materials.\n- I added a GOBO light filter to restrict outside light to a window shape, but the refraction caused a lot of the fishbowl to default to black because there's no geometry to collect light in those other directions. So I disabled it."
+  },
+  {
+    "id": "h267",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/267/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/267",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "edd5e67ddd36a2d6aba590c33560bda4ff2ac3a43468008434314d5b2da59c41",
+    "context": "This was meant to be a modeling exercise, with little to no new techniques. I did a few new things, and I used several nodes in new ways, but the original idea was just a stillframe of a simple, mostly geometrical Japanese arch. However, as I was setting up the render I kept on having idea for things to do, so it eventually turned into an animation, with displacement, and a warping and chromatic aberration effect on the archway, and some tint and vignette. I'm pleased with the way it turned out, but I had to rerender the entire sequence twice because of unpleasant jittering in the animation that it took a few tries to fix. It's not the kind of thing that can be noticed before you render.\n- Masked and customized chromatic aberration in postprocessing (slap comp). The distortion effect is actually done via a geometric lens in-scene."
+  },
+  {
+    "id": "h269",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/269/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/269",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "d6fc35a839e52e6fdf8fbb91b795783c09f5dc9063e654473242f36affe27095",
+    "context": "I was originally going to create a normal city block, or possibly a spaghetti overpass with a lot of lanes and cars, then use a high angle and low depth of field trick to pretend the scene is a smaller scale than it actually is. But, that's a lot of geometric detail that I don't have time to render; and I noticed that GreyscaleGorilla has a clay/playdoh material as part of their (very limited) free library of materials. So I pivoted and started actually modeling as if I were making a miniature. Ironically, I modeled everything here at the actual correct scale for a desk with a computer, keyboard, cup, books, etc.; and I didn't even bother to scale it down before creating the scene for render.\n- Used cables again when creating the clay material.\n- High aperture/low depth of field to indicate extreme closeup camera to really sell the scale, even without something specific to use as a reference point.\n- Film grain in postprocessing. This is relatively minute, and might actually look a bit like noise except that it's nonuniformly applied. I suspect it would look better if this were an animation rather than a still, but I do think it's better with than without."
+  },
+  {
+    "id": "h270",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/270/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/270",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "121cc9f767cb452ee872538b68977b0df5ab4ad3645740f2e1fb9af31b14fcd7",
+    "context": "It's getting late, so I will be brief. The main idea I had was just to use a polar projection to create a 'tiny planet' render. I did end up using the HeightField tools and the Ocean Spectrum/Houdini Ocean Procedural nodes, which I don't have a lot of practice with. Then I spend a bunch of time throwing in random postprocessing nodes in an attempt to figure out how to make the output better (or at least more stylistic.) I'm very bad at this subjective crap, so I'm honestly not sure if the end result is better or worse than it was at the start.\n- Radial blur, applied only to the sky. Had to use a wrangle to get the direction, then a Streak Blur to accomplish it."
+  },
+  {
+    "id": "h276",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/276/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/276",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "03cb0fe57a6d6353e698bc0474cde620639f200e8f79a8408b6afbcdbd407da1",
+    "context": "I created most of the scene relatively quickly -- all but the carpet -- but spent over two hours on attempting to light it the way I want it lit. The problem is that the Karma Physical Sky *really* wants a soft golden light when the sun is this low; but I'm not rendering a sunset, I just want a nice looking sun on a normal looking sky, seen through some windows in a cool-lit house. (Cool in terms of color temperature.) So I got burned out before I even started trying to create the carpet, at which point I skipped a day of Houdini practice. So now I'm on the line and can't afford to let a day slip or I'll 'fail' the challenge. (At least, the practice every day part of it.)\n- Custom (very much not physically real) sun glow. Using COPs/slap comp."
+  },
+  {
+    "id": "h278",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/278/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/278",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "e695480065d1b9797f4dbaa58acc3c6e713f4c6f1454165651b906ce1df5bb21",
+    "context": "I had several ideas for this practice that would have taken more effort and time, but because I ended up losing my lead on Mardini I decided I had to reduce the scope and try to catch up again over the weekend. I may still use some of the other ideas for later practices, but for now I just decided to go for a freebie and used COPs to composite multiple previous practices togetehr into one image."
+  },
+  {
+    "id": "h282",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/282/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/282",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "7a3697e7e4f02c594539872e7d325c8ed6ee6a7cb2353f3349a89db8f2ac79f7",
+    "context": "Finally I ran out of ideas, so I was just going to go for a very simple Tron-style terrain with light trails. In the process I had the idea of creating a Mario Kart-style track lit and rendered as if it were in Tron. So that's how I got this weird mix. There's still not enough geometric detail for a Mario Kart track, but the Tron aesthetic partially mitigates that. The result looks nice,\n- Emissive-only geometry. This is mostly true; there's nothing here that isn't either emissive or transmissive. It turned out well. I considered adding a fog volume to get a glow effect directly in the render, instead of adding it in post; but without trying it I opted against it because I think it would take away from the Tron aesthetic. The fuzzy 'glass' material on the track and terrain already doesn't perfectly fit the reference material, but I liked how it looked so I kept it anyway."
+  },
+  {
+    "id": "h286",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/286/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/286",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "c6a155003f0780e12333e5a0043dc7c8cd095e098db57c538c82f963d4d5f461",
+    "context": "Yes, it's the alphabet wall from Stranger Things. I have had this idea for a very long time, but I didn't get around to making it. To be honest, it barely fits the prompt, but it's tangentially related to electricity, which is tangentially related to a particular interpretation of the word 'transformer'. Regardless, I felt inspired to make this because I wanted practice with CHOPs and I realized this was a perfect way to do it.\n- Flow Solver in COPs network. Mostly for fun, but it created the abstract wallpaper color. I don't love the result, but hopefully it won't look terrible in the final animation.\n- Noise CHOP to add some jitter on top of keyboard input, to simulate... uh... power fluctuation or something."
+  },
+  {
+    "id": "h288",
+    "style": "houdini",
+    "genre": "practice log",
+    "url": "https://brandonslade.me/assets/images/houdini-daily-practice/288/render-0.png",
+    "source": "https://brandonslade.me/houdini-practice/288",
+    "width": 1920,
+    "height": 1080,
+    "sha256": "b5182b341d3136966386abeac1686bb6a9264218bc2720bcd03999bf0e0db496",
+    "context": "Another quick one, since I'm not super excited by this prompt. This was going to be a stream of fireflies over the ocean, but I couldn't get it to frame them how I wanted, so eventually it turned into an abstract light show with a ridiculously high aperture/low f-stop and a custom bokeh.\n- Ocean tools, incl.  Houdini Ocean Procedural LOP, and Houdini Preview Procedurals LOP."
+  },
+  {
+    "id": "ai0",
+    "style": "generated",
+    "genre": "fiction",
+    "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/diffusers/autopipeline-text2img.png",
+    "width": 768,
+    "height": 768,
+    "sha256": "44335da829b66df4ecbdf4220ea16d23d423d3c4f3126ddce0cd7421139366cf",
+    "context": "The counter went quiet when our new regular asked for the tasting menu. He took up two stools, balanced the kitten in one claw and studied the little dishes. The chef stared at the scales on his snout before deciding the dragon could stay."
+  },
+  {
+    "id": "ai1",
+    "style": "generated",
+    "genre": "design critique",
+    "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/diffusers/kandinsky-text-to-image.png",
+    "width": 768,
+    "height": 768,
+    "sha256": "835cb85d973d5d61b2553914e9b8e60dca7e881abab9cf16438fbac8aea526fa",
+    "context": "For the burger campaign I wanted the thing doing the eating to be scarier than the food. The green monster has enormous teeth and spindly arms, but the dark background swallows the outline. The sandwich is still the brightest part of the pitch."
+  },
+  {
+    "id": "ai2",
+    "style": "generated",
+    "genre": "fiction",
+    "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/diffusers/sdxl-text2img.png",
+    "width": 1024,
+    "height": 1024,
+    "sha256": "e073c8191b03635372961f219ef5ca3ad7d60b65eb2a71a7dbd1a3a28f86b4fe",
+    "context": "Mission log, day nine. I lost sight of the lander under the broad leaves. Even at noon the light barely reaches the floor of the jungle. Moisture keeps collecting on my visor and the white suit looks filthy already."
+  },
+  {
+    "id": "ai4",
+    "style": "generated",
+    "genre": "art journal",
+    "url": "https://huggingface.co/datasets/huggingface/documentation-images/resolve/main/diffusers/sdxl-double-prompt.png",
+    "width": 1024,
+    "height": 1024,
+    "sha256": "cd5db542fdd4d90f6b225006a074839cd1d868982e9fe0620b16f372534bcc11",
+    "context": "I wanted the space suit to feel at home in that field. The seated figure almost disappears into the curling yellow flowers and olive brushstrokes. Next pass I might let one patch of sky break through the branches."
+  },
+  {
+    "id": "game0",
+    "style": "game",
+    "genre": "playtest",
+    "url": "https://raw.githubusercontent.com/godotengine/godot-demo-projects/64e8cd6dd1495acf1dfa1461d632b9b18abeab0e/2d/platformer/screenshots/platformer.webp",
+    "width": 1280,
+    "height": 720,
+    "sha256": "ef5eb833df4cf3618e92c4e5853e944e5999f8c9933ca21efd02dd87fea3502c",
+    "context": "A player kept missing the jump to the middle ledge. The arc of coins over the red enemy helped on the ground, but those higher gold pickups blend into the autumn foliage. Try darkening the trees behind them."
+  },
+  {
+    "id": "game1",
+    "style": "game",
+    "genre": "bug report",
+    "url": "https://raw.githubusercontent.com/godotengine/godot-demo-projects/64e8cd6dd1495acf1dfa1461d632b9b18abeab0e/3d/truck_town/screenshots/tow.png",
+    "width": 1152,
+    "height": 648,
+    "sha256": "7bd67c542cc9030026401f9ee55055c46bfe68987599d84dde79991aed926d60",
+    "context": "Tow test on the hill. The red vehicle trails behind the yellow truck on the asphalt, but looks crooked as we approach the junction by the tall house. Recheck the joint when the front wheels crest the rise and watch the speed readout."
+  },
+  {
+    "id": "game3",
+    "style": "game",
+    "genre": "technical documentation",
+    "url": "https://raw.githubusercontent.com/godotengine/godot-demo-projects/64e8cd6dd1495acf1dfa1461d632b9b18abeab0e/2d/physics_platformer/screenshots/seesaw-riding.png",
+    "width": 800,
+    "height": 480,
+    "sha256": "e0fa011cf7ee93938b04f92bdd02b7fc4f7ea418a6f8e5896f729bbc9c31fe71",
+    "context": "To reproduce the balance puzzle, put one red enemy on the wooden seesaw and leave the other below on the grass. Use the sloped beam to launch toward the high ledge on the right. The pivot needs enough clearance to rotate."
+  },
+  {
+    "id": "photo0",
+    "style": "photo",
+    "genre": "travelogue",
+    "url": "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?fit=max&w=1600&fm=jpg&q=85",
+    "width": 1600,
+    "height": 1067,
+    "sha256": "e334d5c3fc1972a14dcf0fcd56a7755cf092e75ea4ec49483e4483e5779e4971",
+    "context": "We rented a wooden rowing boat before the tour groups arrived. By the time we reached the middle of the alpine lake, the peaks had emerged from the clouds. I sat facing the bow, watching the two dark bands of pines slip past."
+  },
+  {
+    "id": "photo1",
+    "style": "photo",
+    "genre": "travelogue",
+    "url": "https://images.unsplash.com/photo-1493976040374-85c8e12f0c0e?fit=max&w=720&fm=jpg&q=85",
+    "width": 720,
+    "height": 481,
+    "sha256": "7f4802574463a769a113cdc1b815dd6d18871d2b4cba1bccbe99d4675755ca8c",
+    "context": "We took the old street up the hill in Kyoto as the last daylight faded. The wooden shopfronts were beginning to glow and the pagoda was silhouetted at the end of the lane. I waited for a gap in the foot traffic that never came."
+  },
+  {
+    "id": "photo2",
+    "style": "photo",
+    "genre": "diary",
+    "url": "https://images.unsplash.com/photo-1470071459604-3b5ec3a7fe05?fit=max&w=1200&fm=jpg&q=85",
+    "width": 1200,
+    "height": 715,
+    "sha256": "dce2295abcb1cec1ed8dee6b5f35b6e795c6bd614a79ad39c6460a9d4a1cc9b0",
+    "context": "Mist rolled over the grassy ridge just as I got my boots off. For ten minutes I could see nothing past the cliff. Then the clouds opened enough to let a stripe of evening light hit the valley. Worth the wet socks."
+  },
+  {
+    "id": "photo3",
+    "style": "photo",
+    "genre": "recipe",
+    "url": "https://images.unsplash.com/photo-1512621776951-a57141f2eefd?fit=max&w=480&fm=jpg&q=85",
+    "width": 480,
+    "height": 320,
+    "sha256": "f4c3037d275571768e36931ae5eefe47613ae73cc236a9d12a6afb2e3081f77f",
+    "context": "For the lunch bowl, drain the chickpeas well and keep the shredded purple cabbage separate until serving. Fan the avocado along one side. Tuck the greens, tomatoes and radish slices around the edges so the colors stay distinct."
+  },
+  {
+    "id": "photo4",
+    "style": "photo",
+    "genre": "recipe",
+    "url": "https://images.unsplash.com/photo-1565299624946-b28f40a0ae38?fit=max&w=900&fm=jpg&q=85",
+    "width": 900,
+    "height": 1087,
+    "sha256": "a9e79b47c0027b913b3720d00a5b44e96fd9d291afcd8a5b34bbcf9ef7375841",
+    "context": "Slice the pizza on the dark board while the cheese is still hot. The strips of chicken brown faster than the crust, so add them late. A little fresh green garnish goes on after baking. We saved a wedge for tomorrow."
+  },
+  {
+    "id": "photo5",
+    "style": "photo",
+    "genre": "recipe",
+    "url": "https://images.unsplash.com/photo-1509440159596-0249088772ff?fit=max&w=1200&fm=jpg&q=85",
+    "width": 1200,
+    "height": 798,
+    "sha256": "56b4f1486fa56e9efdd551073699c05793b4ba8da31da66e341b6e42c6a6850c",
+    "context": "Dust the round loaf with flour just before scoring. Roll the smaller loaves in seeds while the surface is damp. I wanted a really crisp brown crust this time, so all three cooled uncovered on the worktop."
+  },
+  {
+    "id": "photo6",
+    "style": "photo",
+    "genre": "persuasive essay",
+    "url": "https://images.unsplash.com/photo-1485965120184-e220f721d03e?fit=max&w=640&fm=jpg&q=85",
+    "width": 640,
+    "height": 427,
+    "sha256": "0010bc38a1a3f9e282aa9a3d5d4846ca564c870d334abb881ef41afb31829e4b",
+    "context": "Safe bike storage deserves a line in the station budget. Even a stripped down road bicycle with narrow tires and drop handlebars is awkward to carry upstairs. Make it possible to lock the frame without bending a wheel."
+  },
+  {
+    "id": "photo7",
+    "style": "photo",
+    "genre": "diary",
+    "url": "https://images.unsplash.com/photo-1495474472287-4d71bcdd2085?fit=max&w=400&fm=jpg&q=85",
+    "width": 400,
+    "height": 267,
+    "sha256": "7441e4898372cb55c9847b27537364bdfd4ae9998999a73819cd13c1f485e1ed",
+    "context": "We finally managed to meet before work, all three of us. Two milky coffees with little leaf patterns and one black coffee in a takeaway lid. We clinked cups for the photo and almost spilled mine."
+  },
+  {
+    "id": "photo8",
+    "style": "photo",
+    "genre": "travelogue",
+    "url": "https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?fit=max&w=800&fm=jpg&q=85",
+    "width": 800,
+    "height": 1200,
+    "sha256": "c8d5f56bbee5acfe68a2ddbf946551203abadc7d2f733a647fa45cf2afd0f186",
+    "context": "The highway ran straight between layers of red sandstone. We stopped on a pullout to stretch our legs and trace the yellow center lines with our eyes until they disappeared into the desert. No traffic for miles."
+  },
+  {
+    "id": "photo9",
+    "style": "photo",
+    "genre": "persuasive essay",
+    "url": "https://images.unsplash.com/photo-1509391366360-2e959784a276?fit=max&w=1600&fm=jpg&q=85",
+    "width": 1600,
+    "height": 1065,
+    "sha256": "f526833f04cc341dfabd7664bface3648262a688f846f0bab8fbbcd488ce157d",
+    "context": "If the council wants a visible demonstration of renewable power, start with a field of photovoltaic panels. The inclined blue rows still leave room for grass underneath. A picture of a sunny afternoon cannot tell us the annual yield."
+  },
+  {
+    "id": "git",
+    "style": "diagram",
+    "genre": "technical documentation",
+    "url": "https://git-scm.com/book/en/v2/images/advance-master.png",
+    "width": 616,
+    "height": 394,
+    "sha256": "fd98bcb7253b9baa6b5fa14899d9ab31c99a3b3286ad0539c1da08a56c10cba9",
+    "context": "After the next commit on master, HEAD still points at master. The testing branch refers to a different tip. Follow the arrows back to the common parent to see where the histories split before attempting a merge."
+  },
+  {
+    "id": "plot",
+    "style": "diagram",
+    "genre": "lab notebook",
+    "url": "https://seaborn.pydata.org/_images/scatterplot_matrix.png",
+    "width": 835,
+    "height": 737,
+    "sha256": "eec1cae1df4407d92530e50266f872d41203493ac33e072bdc3ab30b1445dad4",
+    "context": "I compared flipper length, bill depth, bill length and body mass in a matrix of scatter plots. The species colors help separate the penguins into clusters. The smooth curves along the diagonal show the distribution of each measurement by itself."
+  },
+  {
+    "id": "chart",
+    "style": "diagram",
+    "genre": "research memo",
+    "url": "https://seaborn.pydata.org/_images/grouped_barplot.png",
+    "width": 514,
+    "height": 422,
+    "sha256": "ed499f8040999cc2f6d193a58359181b125853a1e8b7b28783e3bff3d3f1150f",
+    "context": "In the grouped bar chart the Gentoo penguins stand out as the heaviest. Compare male and female body mass within each species before comparing the sexes across the sample. The error bars are especially important for the closer pairs."
+  }
+]
