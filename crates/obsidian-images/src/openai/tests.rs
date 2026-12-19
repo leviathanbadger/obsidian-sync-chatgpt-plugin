@@ -8,7 +8,7 @@ use std::{
 
 #[test]
 fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
-    let settings = json!({"model":"vision"});
+    let settings = json!({});
     let chat: ChatCompletions = serde_json::from_value(settings.clone()).unwrap();
     let key = |chat: &ChatCompletions, policy| chat.cache_key("A", b"one", policy);
     assert!(key(&chat, true) != key(&chat, false));
@@ -19,7 +19,6 @@ fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
         for (field, value) in [
             ("model", json!("other")),
             ("prompt", json!("Read labels")),
-            ("temperature", json!(0.5)),
             ("detail", json!("high")),
             ("maxCompletionTokens", json!(256)),
         ] {
@@ -28,8 +27,8 @@ fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
             let updated = serde_json::from_value(changed).unwrap();
             assert_eq!(original != key(&updated, policy), policy, "{field}");
         }
-        let explicit = serde_json::from_value(json!({"model":"vision","prompt":DEFAULT_PROMPT,
-            "detail":"auto","maxCompletionTokens":512}))
+        let explicit = serde_json::from_value(json!({"model":"gpt-6-luna","prompt":DEFAULT_PROMPT,
+            "detail":"auto","maxCompletionTokens":4096}))
         .unwrap();
         assert!(original == key(&explicit, policy));
     }
@@ -38,7 +37,7 @@ fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
 fn settings() -> ChatCompletions {
     let Settings::OpenAi(chat) = serde_json::from_value(json!({
         "provider":"openai", "model":"vision", "detail":"low",
-        "prompt":"Extract labels", "maxCompletionTokens":90, "temperature":0.2
+        "prompt":"Extract labels", "maxCompletionTokens":90
     }))
     .unwrap();
     assert!(chat.valid());
@@ -47,7 +46,7 @@ fn settings() -> ChatCompletions {
 
 fn expected_request(url: &str) -> Value {
     json!({
-        "model":"vision", "store":false, "temperature":0.2, "max_completion_tokens":90,
+        "model":"vision", "store":false, "max_completion_tokens":90,
         "messages":[{"role":"user","content":[
             {"type":"text","text":"Extract labels"},
             {"type":"image_url","image_url":{"url":url,"detail":"low"}}
@@ -61,13 +60,26 @@ fn sdk_requests_preserve_existing_cache_keys() {
     assert!(
         settings().cache_key("A", b"one", true) == CacheKey::image("A", "vision", &version, b"one")
     );
-    let defaults: ChatCompletions = serde_json::from_value(json!({"model":"vision"})).unwrap();
+}
+
+#[test]
+fn provider_only_uses_luna_and_leaves_reasoning_and_sampling_to_the_model() {
+    let Settings::OpenAi(defaults) = serde_json::from_value(json!({"provider":"openai"})).unwrap();
+    assert!(defaults.valid());
     let mut expected = expected_request("");
-    expected.as_object_mut().unwrap().remove("temperature");
-    expected["max_completion_tokens"] = json!(512);
+    expected["model"] = json!("gpt-6-luna");
+    expected["max_completion_tokens"] = json!(4096);
     expected["messages"][0]["content"][0]["text"] = json!(DEFAULT_PROMPT);
     expected["messages"][0]["content"][1]["image_url"]["detail"] = json!("auto");
     assert_eq!(json!(defaults.request(String::new())), expected);
+    for field in ["temperature", "reasoningEffort"] {
+        assert!(
+            serde_json::from_value::<Settings>(json!({
+                "provider":"openai", "model":"vision", (field):0.5
+            }))
+            .is_err()
+        );
+    }
 }
 
 fn success() -> Value {

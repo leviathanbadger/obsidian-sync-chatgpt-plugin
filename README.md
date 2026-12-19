@@ -104,17 +104,22 @@ alongside `name` and either `headless` or `hostPath`.
 ```yaml
 imageAnalysis:
   provider: openai
-  model: gpt-4.1-mini
-  detail: auto
-  maxCompletionTokens: 512
-  # temperature: 0.2
+  # Optional overrides. The first three show the defaults.
+  # model: gpt-6-luna
+  # detail: auto
+  # maxCompletionTokens: 4096
   # prompt: "Describe the diagram and transcribe its important labels."
 ```
 
-Only provider and model are required. Choose a vision-capable model. Detail
-accepts `low`, `auto` or `high`. The completion limit is 1-4096 tokens. Omit
-temperature unless the model supports it. A prompt replaces the [default
-description instructions](crates/obsidian-images/src/openai.rs).
+Only `provider` is required. The reader uses `gpt-6-luna` and the
+[benchmark's evidence prompt](benchmarks/image-search/README.md) with
+automatic image detail and a 4,096-token completion cap. Each vault can
+override the model, prompt, detail (`low`, `auto` or `high`) and cap (1–4,096).
+The model controls reasoning and sampling. Remove any `temperature` option
+before upgrading. The chart and standalone reader reject it.
+
+With [settings-based cache invalidation](#persistent-result-cache) enabled, changes
+to effective defaults can trigger paid reanalysis of existing images.
 
 Copy the last document from [secrets.example.yaml](secrets.example.yaml)
 to ignored `secrets.yaml` and fill in `stringData.apiKey`. Use a dedicated
@@ -343,8 +348,8 @@ Set `invalidateImageCacheOnSettingsChange` at the top level of
 `values.local.yaml` or standalone `config.yaml`. Redeploy after changes.
 This global switch only affects vaults that opted into analysis.
 
-- `true` (default) preserves existing cache keys. Changing the model, prompt,
-  temperature, detail or completion limit selects a new key for that vault.
+- `true` (default) includes the effective settings in cache keys. Changing the
+  model, prompt, detail or completion limit selects a new key for that vault.
   Explicitly specifying an existing default keeps the same key.
 - `false` reuses the first cached caption for an image in that vault across
   changes to analysis options. New images use the current settings.

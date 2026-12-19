@@ -53,6 +53,9 @@ def check(release, png):
         assert progress["enabled"] and progress["completed"] == 1 and not progress["failed"]
         hit, = call("search_notes", vault="Fixture", query="red")["structuredContent"]["results"]
         assert hit["line"] == 2 and hit["image_index"] == 0 and "red" in hit["snippet"].lower()
+        combined, = call("search_notes", vault="Fixture", query="fixture palette red")["structuredContent"]["results"]
+        assert combined["matched_terms"] == ["fixture", "palette", "red"]
+        assert combined["revision"] == hit["revision"] and "base64" not in combined["snippet"]
         args = {"path": hit["path"], "vault": "Fixture", "revision": hit["revision"]}
         picture = call("read_image", image_index=0, **args)["content"][0]
         assert picture["type"] == "image" and base64.b64decode(picture["data"]) == png
@@ -117,7 +120,7 @@ def main():
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         if not args.live:
             seed(release, png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
-        note.write_text("Fixture\n![[a.png]]\n")
+        note.write_text('Fixture\n![](a.png "Palette")\n')
         check(release, png)
         print(("Live" if args.live else "Seeded") + " description found at original image line.", flush=True)
 
@@ -127,10 +130,10 @@ def main():
         while smoke.kube("get", "pods", "-l", "app.kubernetes.io/instance=" + release, "-o", "name").strip():
             assert time.monotonic() < deadline
             time.sleep(0.5)
-        note.write_text("Fixture\n![](data:image/png;base64," + base64.b64encode(png).decode() + ")\n")
+        note.write_text("Fixture\n![](data:image/png;base64," + base64.b64encode(png).decode() + ' "Palette")\n')
         values["openai"] = {"secretName": release}
         if args.reuse_across_settings:
-            values["vaults"][0]["imageAnalysis"].update(model="fixture-model", prompt="Changed", temperature=0.3)
+            values["vaults"][0]["imageAnalysis"].update(model="fixture-model", prompt="Changed")
         subprocess.run([*helm, "upgrade", release, deploy.CHART, "-f", "-", "--wait", "--timeout=90s"],
                        input=json.dumps(values), text=True, check=True)
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)

@@ -39,10 +39,7 @@
           "imageAnalysis": {
             "type": "object",
             "additionalProperties": false,
-            "required": [
-              "provider",
-              "model"
-            ],
+            "required": ["provider"],
             "properties": {
               "provider": {
                 "enum": [
@@ -70,11 +67,6 @@
                 "type": "integer",
                 "minimum": 1,
                 "maximum": 4096
-              },
-              "temperature": {
-                "type": "number",
-                "minimum": 0,
-                "maximum": 2
               }
             }
           },

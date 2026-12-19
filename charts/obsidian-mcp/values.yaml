@@ -4,11 +4,10 @@ vaults:
     # Optional per vault. Omit imageAnalysis to disable all paid requests.
     # imageAnalysis:
     #   provider: openai
-    #   model: gpt-4.1-mini
+    #   model: gpt-6-luna
     #   detail: auto
-    #   maxCompletionTokens: 512
-    #   temperature: 0.2
-    #   prompt: "Describe visible subjects, relationships and text for search."
+    #   maxCompletionTokens: 4096
+    # Omit prompt to use the benchmark's evidence prompt.
     hostPath: /run/desktop/mnt/host/c/Users/example/Obsidian/Example
 
 # Set false to reuse captions across analysis setting changes in each vault.

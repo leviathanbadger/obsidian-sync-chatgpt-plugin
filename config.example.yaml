@@ -9,8 +9,7 @@ invalidateImageCacheOnSettingsChange: true
 # imageAnalysis:
 #   Example:
 #     provider: openai
-#     model: gpt-4.1-mini
+#     model: gpt-6-luna
 #     detail: auto
-#     maxCompletionTokens: 512
-#     temperature: 0.2
-#     prompt: "Describe visible subjects, relationships and text for search."
+#     maxCompletionTokens: 4096
+# Omit prompt to use the benchmark's evidence prompt.

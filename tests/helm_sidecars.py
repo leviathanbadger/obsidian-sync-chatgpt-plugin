@@ -123,12 +123,13 @@ def validate_chart(cli, vaults):
 
     first, second = vaults
     assert render(vaults) == 0
-    analysis = {"provider": "openai", "model": "example"}
+    analysis = {"provider": "openai"}
     enabled = [dict(first, imageAnalysis=analysis), second]
     assert render(enabled) == 0
     assert render(enabled, redis={"enabled": False}) != 0
     assert render(enabled, openai={"secretName": first["headless"]["secretName"]}) != 0
-    for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 3}, {"provider": "invalid"}):
+    assert render([dict(first, imageAnalysis={**analysis, "model": "example", "maxCompletionTokens": 4096})]) == 0
+    for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 0.5}, {"provider": "invalid"}):
         assert render([dict(first, imageAnalysis={**analysis, **extra})]) != 0
     assert render(vaults, redis={"enabled": False}) == 0
     assert render(vaults, redis={"existingClaim": first["headless"]["claimName"]}) != 0
