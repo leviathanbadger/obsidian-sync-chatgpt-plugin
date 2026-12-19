@@ -57,6 +57,7 @@ impl Structure {
         // to the original bytes returned by read_file and hashed for revisions.
         let markdown = text.strip_prefix('\u{feff}').unwrap_or(text);
         let offset = text.len() - markdown.len();
+        result.frontmatter = crate::Frontmatter::parse(markdown);
         let options = Options::ENABLE_WIKILINKS
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_TABLES

@@ -32,7 +32,7 @@ pub struct Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
-    modified: SystemTime,
+    pub modified: SystemTime,
     size: u64,
 }
 

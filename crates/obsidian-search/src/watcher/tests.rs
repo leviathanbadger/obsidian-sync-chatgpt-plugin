@@ -2,6 +2,122 @@ use super::*;
 use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
+#[test]
+fn discovery_is_scoped_sorted_and_refreshed_with_the_note() {
+    use crate::Discovery::{Find, Recent};
+    let (tmp, vaults, mut watcher, index) = fixture();
+    let root = tmp.path();
+    fs::create_dir(root.join("A/Folder")).unwrap();
+    for path in [
+        "A/Folder/Note.md",
+        "A/Note.md",
+        "B/Note.md",
+        "A/.hidden.md",
+        "A/Note.txt",
+    ] {
+        fs::write(
+            root.join(path),
+            "\u{feff}---\naliases: [Résumé, Other]\ntitle: Schedule\n---\nbodyonly",
+        )
+        .unwrap();
+    }
+    fs::write(
+        root.join("A/Bad.md"),
+        "---\naliases: [broken\n---\nsearchable",
+    )
+    .unwrap();
+    let touch = |path: &str, seconds| {
+        fs::File::options()
+            .write(true)
+            .open(root.join(path))
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap()
+    };
+    for file in ["A/Folder/Note.md", "A/Note.md", "A/Bad.md"] {
+        touch(file, 1_600_000_000)
+    }
+    watcher.refresh(&vaults);
+    let find = |q: &str| index.discover("A", Find(q), 0, 50).unwrap().0;
+    assert_eq!(find("resume").len(), 2);
+    assert_eq!(find("SCHEDULE").len(), 2);
+    assert_eq!(find("folder/No")[0].path, "Folder/Note.md");
+    assert!(find("bodyonly").is_empty());
+    assert!(find("bad")[0].warning.is_some());
+    assert_eq!(index.search("searchable", None, 1).unwrap().len(), 1);
+    let (first, more) = index.discover("A", Find("note"), 0, 1).unwrap();
+    assert!(more);
+    assert_eq!(first[0].path, "Folder/Note.md");
+    let (second, more) = index.discover("A", Find("note"), 1, 1).unwrap();
+    assert!(!more);
+    assert_eq!(second[0].path, "Note.md");
+    let recent = || {
+        index
+            .discover(
+                "A",
+                Recent {
+                    since: None,
+                    before: None,
+                },
+                0,
+                50,
+            )
+            .unwrap()
+            .0
+    };
+    assert_eq!(recent()[0].path, "Bad.md");
+    let status = index.status("A").unwrap();
+    touch("A/Note.md", 1_600_000_001);
+    watcher.refresh(&vaults);
+    let newer = index.status("A").unwrap();
+    assert_eq!(newer.revision, status.revision);
+    assert_eq!(newer.generation, status.generation + 1);
+    let notes = recent();
+    assert_eq!(notes[0].path, "Note.md");
+    let time = notes[0].modified;
+    assert_eq!(
+        index
+            .discover(
+                "A",
+                Recent {
+                    since: Some(time),
+                    before: None
+                },
+                0,
+                50
+            )
+            .unwrap()
+            .0
+            .len(),
+        1
+    );
+    assert_eq!(
+        index
+            .discover(
+                "A",
+                Recent {
+                    since: None,
+                    before: Some(time)
+                },
+                0,
+                50
+            )
+            .unwrap()
+            .0
+            .len(),
+        2
+    );
+    fs::rename(root.join("A/Note.md"), root.join("A/New.md")).unwrap();
+    fs::remove_file(root.join("A/Folder/Note.md")).unwrap();
+    watcher.refresh(&vaults);
+    assert_eq!(find("other")[0].path, "New.md");
+    assert!(find("note.md").is_empty());
+    fs::write(root.join("A/New.md"), "# Fresh title").unwrap();
+    watcher.refresh(&vaults);
+    assert!(find("other").is_empty());
+    assert_eq!(find("Fresh title")[0].path, "New.md");
+}
+
 fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
     let tmp = tempfile::tempdir().unwrap();
     for vault in ["A", "B"] {

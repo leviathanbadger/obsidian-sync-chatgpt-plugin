@@ -1,18 +1,19 @@
 import {
   lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
-  rmSync, unlinkSync, writeFileSync,
+  rmSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { setImmediate } from "node:timers/promises";
 
-export function atomic(path, data) {
+export function atomic(path, data, modified) {
   const tmp = join(dirname(path), ".writing-" + randomUUID());
   let written = false;
   try {
     writeFileSync(tmp, data, { flag: "wx", mode: 0o644 });
     written = true;
+    if (modified) utimesSync(tmp, modified, modified);
     renameSync(tmp, path);
   } catch (error) {
     if (written || error.code !== "EEXIST") rmSync(tmp, { force: true });
@@ -77,7 +78,11 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
         beforeChange();
         if (old?.isDirectory()) rmSync(to, { recursive: true });
         else if (old && !old.isFile()) unlinkSync(to);
-        atomic(to, data);
+        atomic(to, data, image ? undefined : stat.mtime);
+      } else if (!image && Math.abs(old.mtimeMs - stat.mtimeMs) >= 1) {
+        // Migrate existing exports and propagate timestamp-only changes.
+        // The digest covers paths and bytes, so no Sync transition is needed.
+        utimesSync(to, old.atime, stat.mtime);
       }
     }
     keep.add(name);

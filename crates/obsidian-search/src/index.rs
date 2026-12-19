@@ -28,6 +28,7 @@ pub(crate) struct Document {
 
 #[derive(Clone, Default)]
 pub(crate) struct Metadata {
+    pub modified: Option<std::time::SystemTime>,
     pub revision: String,
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
@@ -63,6 +64,7 @@ impl Metadata {
             .rsplit_once('.')
             .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"));
         Self {
+            modified: None,
             revision: content_revision(text),
             structure: markdown.then(|| Arc::new(Structure::parse(text))),
             captions: BTreeMap::new(),

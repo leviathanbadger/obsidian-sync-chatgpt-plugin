@@ -1,12 +1,30 @@
 import assert from "node:assert/strict";
 import {
   existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
-  rmSync, statSync, unlinkSync, writeFileSync,
+  rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { atomic, exportNotes } from "../tools/headless/export.mjs";
+
+test("recent notes use replica timestamps even when only mtime changes", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-time-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "private");
+  const dest = join(root, "output");
+  mkdirSync(source);
+  mkdirSync(dest);
+  const path = join(source, "Note.md");
+  const copy = join(dest, "Note.md");
+  writeFileSync(path, "unchanged");
+  utimesSync(path, 1600000000, 1600000000);
+  const revision = await exportNotes(source, dest);
+  assert.equal(statSync(copy).mtimeMs, 1600000000000);
+  utimesSync(path, 1600001234, 1600001234);
+  assert.equal(await exportNotes(source, dest), revision);
+  assert.equal(statSync(copy).mtimeMs, 1600001234000);
+});
 
 test("export bounded raster images without changing the note digest", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-image-"));

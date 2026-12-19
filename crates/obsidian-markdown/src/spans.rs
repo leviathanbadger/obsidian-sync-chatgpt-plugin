@@ -43,6 +43,7 @@ pub struct Image {
 /// No copy of the note body. Only use with the exact source it was parsed from.
 #[derive(Debug, Default)]
 pub struct Structure {
+    pub frontmatter: crate::Frontmatter,
     pub headings: Vec<Heading>,
     pub blocks: Vec<Block>,
     pub images: Vec<Image>,

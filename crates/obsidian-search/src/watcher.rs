@@ -108,6 +108,20 @@ impl WatchedIndex {
             .search(query, vault, limit)
     }
 
+    pub fn discover(
+        &self,
+        vault: &str,
+        request: crate::Discovery<'_>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<crate::NoteMatch>, bool), &'static str> {
+        self.state
+            .read()
+            .map_err(|_| "Search index unavailable")?
+            .index
+            .discover(vault, request, offset, limit)
+    }
+
     pub fn sync_progress(
         &self,
         vault: &str,
@@ -192,6 +206,7 @@ impl Watcher {
         let mut failures = snapshot.failures;
         let mut current = HashMap::with_capacity(snapshot.files.len());
         let mut changes = Vec::new();
+        let mut touched = Vec::new();
         let file = |path: &str| FileId {
             vault: name.to_owned(),
             path: path.to_owned(),
@@ -215,16 +230,22 @@ impl Watcher {
                         .chain_update(text.as_bytes())
                         .finalize();
                     let id = file(&path);
-                    let unchanged = self
+                    let indexed = self
                         .state
                         .read()
                         .unwrap()
                         .index
                         .docs
                         .get(&id)
-                        .is_some_and(|doc| doc.text == text);
-                    if !unchanged {
-                        let metadata = Metadata::prepare(&path, &text);
+                        .filter(|doc| doc.text == text)
+                        .and_then(|doc| doc.metadata.modified);
+                    if let Some(old) = indexed {
+                        if old != stamp.modified {
+                            touched.push((id, stamp.modified));
+                        }
+                    } else {
+                        let mut metadata = Metadata::prepare(&path, &text);
+                        metadata.modified = Some(stamp.modified);
                         changes.push((id, text, metadata));
                     }
                     Some(digest.into())
@@ -258,8 +279,13 @@ impl Watcher {
             }
             hex
         };
-        let mut changed = !changes.is_empty();
+        let mut changed = !changes.is_empty() || !touched.is_empty();
         let mut state = self.state.write().unwrap();
+        for (id, modified) in touched {
+            if let Some(doc) = state.index.docs.get_mut(&id) {
+                doc.metadata.modified = Some(modified);
+            }
+        }
         for (path, old) in previous.iter() {
             if old.digest.is_some() && current.get(path).and_then(|item| item.digest).is_none() {
                 state.index.remove(&file(path));
