@@ -40,6 +40,10 @@ of `python` so the hidden prompt can read from the console.
 | `list_properties` | `{"vault":"Example","limit":50}` | Top-level property names, distinct note counts and counts per JSON type. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
 | `find_notes` | `{"vault":"Example","query":"launch plan"}` | Markdown notes matching a title, filename, alias or path fragment. |
+| `resolve_link` | `{"vault":"Example","source_path":"Index.md","link":"[[Notes/Plan#Review]]"}` | Resolve one destination, including headings, blocks, aliases and ambiguous matches. |
+| `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
+| `get_backlinks` | `{"vault":"Example","path":"Notes/Plan.md"}` | References to a note or attachment, ordered by referring path and position. |
+| `get_note_context` | `{"vault":"Example","path":"Notes/Plan.md","limit":5}` | An excerpt and direct neighbors with incoming, outgoing or mutual links. |
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
 | `read_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Daily note contents, missing days and individual errors in date order. |
@@ -99,6 +103,53 @@ Daily listings default to 31 days with a maximum of 31. To continue, pass
 `next_cursor` as `cursor` with the original vault and filters until it is
 null. Restart without a cursor after an index generation change or reader
 restart. A cursor cannot be reused for another vault or query.
+
+### Links and context
+
+Use `resolve_link` when you have one [Obsidian link](https://obsidian.md/help/links).
+It accepts a Wiki link, Markdown link, embed or bare destination. For
+example, `[[Plan#Review|Next steps]]` links to the Review heading in Plan.
+The text after the pipe is the display label. You can also use
+`[Next steps](Notes/Plan.md#Review)`, `![[Plan#^decision]]` or a YAML alias.
+Supply `source_path` for relative destinations and same-note links like
+`[[#Review]]`. A link is never followed outside the requested vault.
+
+For a resolved heading or block, pass the returned `path`, `revision`,
+`range.start_line` and `range.end_line` to `read_section` with the same vault.
+For a whole note use `get_outline` or `read_file`. The optional input
+`revision` checks the indexed source for `resolve_link` and the specified
+note for the other three tools. All four use the last published scan.
+
+- The reader checks explicit paths first. Folder-qualified Wiki links
+  prefer the vault root. Markdown paths and bare filenames prefer the
+  source directory. A leading slash starts at the vault root. Relative
+  steps must stay inside the vault. After path lookup the reader checks
+  unique suffixes, filenames and YAML aliases, in that order.
+- Missing files return `unresolved`. Ambiguous names return `ambiguous`
+  with `candidate_paths`. A unique note can still have a
+  `missing_fragment` or `ambiguous_fragment`. Use `candidate_ranges` to
+  choose between duplicate headings or blocks. Each list has up to 16
+  alternatives. Check `more_candidates` for overflow. Nested headings use
+  `#Parent#Child` and block IDs use `#^id`.
+- `get_links` and `get_backlinks` return `links` with a nested `resolution`,
+  source path, revision, one-based line, syntax, display label and embed flag.
+  Repeated mentions are separate entries. Backlinks include links with
+  missing sections when the target file is clear. Ambiguous files never
+  receive guessed backlinks. Pass `next_cursor` as `cursor` to the same tool
+  with the same vault, path and revision. Pages default to 20 occurrences
+  and stop at 50 or 256 KiB of serialized entries. Restart after an index change.
+- `get_note_context` groups direct neighbors by exact path, skips self-links
+  and returns up to eight neighbors by default (1–20). Excerpts have up to
+  320 characters. Incoming excerpts start at the first referring line.
+  Outgoing excerpts use the first link's unique section when available.
+  `unresolved_count` counts missing and ambiguous file destinations.
+  If `more_neighbors` is true, use the two paged tools for the rest.
+- Attachment resolution uses visible filenames only. Headless can resolve
+  only what its export contains. For a local or inline image, pass the
+  referring note's path, source revision and `image_index` to `read_image`.
+  External HTTP(S) references are labeled `external` with query and fragment
+  removed. Inline data is labeled `inline` with the payload omitted.
+  The link tools make no network requests and never expand embeds recursively.
 
 ### Precise reads
 
@@ -833,9 +884,9 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
 2. Stop the Toolkit launcher with **Ctrl+C** and
    [start it again](#restart-an-existing-setup) once the reader is ready.
 3. Refresh the existing connection in ChatGPT and start a new chat. Check
-   that `list_tags`, `list_properties` and the expanded `search_notes` are
-   available. Try listing tags and searching for one with
-   `include_subtags: false`. Check the tag on a result with `get_note_info`.
+   that `resolve_link`, `get_links`, `get_backlinks` and `get_note_context`
+   are available. Try following a link in a synthetic note, then verify
+   that its target lists the source as a backlink.
 
 The tunnel ID, profile and Kubernetes allowlist stay the same.
 
