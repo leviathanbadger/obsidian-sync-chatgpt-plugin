@@ -6,5 +6,5 @@ mod vault;
 mod vaults;
 
 pub use error::VaultError;
-pub use vault::{Entry, Vault};
+pub use vault::{Entry, FileStamp, Vault};
 pub use vaults::{MountedVaults, Vaults};

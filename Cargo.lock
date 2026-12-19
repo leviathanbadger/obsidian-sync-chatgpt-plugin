@@ -613,7 +613,9 @@ name = "obsidian-search"
 version = "0.1.0"
 dependencies = [
  "moult",
+ "obsidian-vaults",
  "strsim",
+ "tempfile",
  "unicode-normalization",
 ]
 

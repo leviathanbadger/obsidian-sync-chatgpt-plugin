@@ -1,4 +1,4 @@
-use std::io::Read;
+use std::{io::Read, time::SystemTime};
 
 use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
@@ -17,6 +17,12 @@ pub struct Vault {
 pub struct Entry {
     pub path: String,
     pub is_directory: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct FileStamp {
+    modified: Option<SystemTime>,
+    size: u64,
 }
 
 fn visible(name: &str) -> bool {
@@ -49,8 +55,12 @@ impl Vault {
         Ok(dir)
     }
 
-    pub fn list_directory(&self, path: &str) -> Result<Vec<Entry>, VaultError> {
-        let mut entries = Vec::new();
+    /// Walk the same visible children for both listings and indexing.
+    fn children(
+        &self,
+        path: &str,
+        mut visit: impl FnMut(Entry, cap_std::fs::DirEntry),
+    ) -> Result<(), VaultError> {
         for entry in self.directory(path)?.entries()? {
             let entry = entry?;
             let Ok(name) = entry.file_name().into_string() else {
@@ -61,18 +71,53 @@ impl Vault {
             }
             let kind = entry.file_type()?;
             if kind.is_dir() || kind.is_file() {
-                entries.push(Entry {
-                    path: if path.is_empty() {
-                        name
-                    } else {
-                        format!("{path}/{name}")
+                visit(
+                    Entry {
+                        path: if path.is_empty() {
+                            name
+                        } else {
+                            format!("{path}/{name}")
+                        },
+                        is_directory: kind.is_dir(),
                     },
-                    is_directory: kind.is_dir(),
-                });
+                    entry,
+                );
             }
         }
+        Ok(())
+    }
+
+    pub fn list_directory(&self, path: &str) -> Result<Vec<Entry>, VaultError> {
+        let mut entries = Vec::new();
+        self.children(path, |entry, _| entries.push(entry))?;
         entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
+    }
+
+    /// Include only accessible, size-eligible files. During a rename a directory
+    /// may disappear mid-walk; the next poll will revisit its replacement.
+    pub fn snapshot(&self) -> Vec<(String, FileStamp)> {
+        let mut folders = vec![String::new()];
+        let mut files = Vec::new();
+        while let Some(folder) = folders.pop() {
+            let _ = self.children(&folder, |entry, handle| {
+                if entry.is_directory {
+                    folders.push(entry.path);
+                } else if let Ok(meta) = handle.metadata()
+                    && meta.is_file()
+                    && meta.len() <= MAX_BYTES
+                {
+                    files.push((
+                        entry.path,
+                        FileStamp {
+                            modified: meta.modified().ok().map(|time| time.into_std()),
+                            size: meta.len(),
+                        },
+                    ));
+                }
+            });
+        }
+        files
     }
 
     pub fn read_file(&self, path: &str) -> Result<String, VaultError> {
