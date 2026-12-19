@@ -44,8 +44,10 @@ access will need an explicit design for replicas.
   visible images through bounded vault access. Never fetch URLs from notes.
   Keep credentials separate from note content and the tunnel key.
 - Process approved images asynchronously with byte, request and spending
-  limits. Cache by vault, image content revision, model and prompt version.
-  A failed description must leave ordinary note search usable.
+  limits. Use the [persistent cache](../README.md#persistent-result-cache)
+  with `CacheKey::image` and `ResultCache::get_or_compute`. Defer paid work
+  if the reservation fails. A failed description must leave ordinary note
+  search usable.
 - Mark generated descriptions clearly and link hits to the original note,
   revision and embed line. Invalidate stale associations on changes, moves
   or deletion of either source. Keep generated text out of exact source reads.

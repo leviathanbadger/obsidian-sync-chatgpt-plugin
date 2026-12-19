@@ -198,6 +198,7 @@ HTTP dependency.
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
 | [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs and image locations with no file or network access. |
+| [crates/obsidian-cache](crates/obsidian-cache/src) | Reserve expensive work and reuse successful results by vault, version and input content in Redis. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
 | [crates/obsidian-sync](crates/obsidian-sync/src) | Validate bounded, versioned status snapshots from an optional read-only mount. |
 | [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |
@@ -243,6 +244,58 @@ directory contains `.obsidian`. Missing paths fail the mount. The
 [chart](charts/obsidian-mcp) generates a read-only `config.yaml` ConfigMap
 from the same list. Names and host paths are visible to cluster readers.
 Keep credentials out of values and the chart directory.
+
+## Persistent result cache
+
+Helm enables a private Redis sidecar by default. The reader connects over
+a Unix socket. Redis has no TCP listener, Service or access to the vaults.
+Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
+storage class provisions 2 GiB on the Docker Desktop cluster.
+
+The [cache library](crates/obsidian-cache/src) is ready for
+[optional image analysis](docs/roadmap.md#next-up--optional-image-descriptions).
+The indexer still runs locally. It does not call an image API or persist
+notes, images or the text search index in Redis.
+
+- Image keys hash the vault alias, model, prompt version and exact image bytes.
+  Moving an image or embedding it twice in one vault reuses the key. Choose a
+  new alias for a different vault to keep its cache separate.
+- `ResultCache::get_or_compute` reserves a miss for ten minutes. Use it on a
+  blocking worker outside the index lock with a shorter analysis timeout.
+  A busy, unavailable or full cache must defer paid work. One worker can
+  publish a nonblank UTF-8 result up to 64 KiB. An interrupted call can
+  still incur a charge before the result is saved.
+- Successful results have no expiry. Redis uses an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+  with `appendfsync always` and a 256 MiB [noeviction](https://redis.io/docs/latest/develop/reference/eviction/)
+  limit. At capacity existing results stay readable and new reservations fail.
+  Increase `redis.maxMemoryMiB` in `values.local.yaml` to make room. Allow
+  additional RAM for Redis overhead and space on disk for log rewrites.
+- Treat the claim as private. Cached responses can outlive their source
+  notes. Helm retains the claim on uninstall and when `redis.enabled` is
+  set to `false`. To reuse an existing claim, set `redis.existingClaim` to
+  its name. Use a dedicated claim. Set `redis.storage` before provisioning
+  because Docker Desktop's default hostpath class may not support resizing.
+
+Check the reader's connection from Git Bash. `/cachez` returns 200 for a
+successful ping, 503 when unreachable and 404 when disabled. Pod readiness
+also checks Redis persistence. Ordinary text reads and search do not call
+Redis. Compose remains cache-free.
+
+```bash
+curl -fsS -o /dev/null -w '%{http_code}\n' http://127.0.0.1:8765/cachez
+```
+
+To check storage and memory usage from WSL without listing cached content,
+run these commands with your operator context.
+
+```bash
+kubectl --context=docker-desktop -n mcp get pvc obsidian-mcp-redis
+kubectl --context=docker-desktop -n mcp exec deployment/obsidian-mcp -c redis -- \
+  redis-cli -s /run/obsidian-cache/redis.sock info memory
+```
+
+Run `python -B tests/redis_cache.py` for the isolated Rust cache tests and
+`python -B tests/helm_sidecars.py` for persistence across pod replacement.
 
 ## Run and verify
 

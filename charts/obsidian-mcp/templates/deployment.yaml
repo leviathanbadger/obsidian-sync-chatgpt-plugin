@@ -11,6 +11,8 @@ exec:
 timeoutSeconds: 3
 {{- end -}}
 {{- $claims := dict -}}
+{{- $redis := .Values.redis -}}
+{{- $cacheClaim := default (printf "%s-redis" .Release.Name) $redis.existingClaim -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
 {{- with .headless }}
@@ -20,6 +22,9 @@ timeoutSeconds: 3
 {{- $_ := set $claims .claimName true }}
 {{- $_ := set $secrets .secretName true }}
 {{- end }}
+{{- end }}
+{{- if and $redis.enabled (hasKey $claims $cacheClaim) }}
+{{- fail "Redis needs its own claim, separate from Headless replicas" }}
 {{- end }}
 {{- if and $claims (not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version)) }}
 {{- fail "Headless requires Kubernetes 1.29 or later with native sidecars" }}
@@ -47,8 +52,10 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-        {{- if $claims }}
+        {{- if or $claims $redis.enabled }}
         fsGroup: 1000
+        {{- end }}
+        {{- if $claims }}
       initContainers:
         {{- range $i, $vault := .Values.vaults }}
         {{- if $vault.headless }}
@@ -110,6 +117,11 @@ spec:
         - name: reader
           image: {{ .Values.image | quote }}
           imagePullPolicy: Never
+          {{- if $redis.enabled }}
+          env:
+            - name: OBSIDIAN_CACHE_SOCKET
+              value: /run/obsidian-cache/redis.sock
+          {{- end }}
           securityContext:
             runAsUser: 65532
             runAsGroup: 65532
@@ -134,6 +146,11 @@ spec:
             - name: config
               mountPath: /etc/obsidian-mcp
               readOnly: true
+            {{- if $redis.enabled }}
+            - name: redis-socket
+              mountPath: /run/obsidian-cache
+              readOnly: true
+            {{- end }}
             {{- if $claims }}
             - name: status
               mountPath: /sync-status
@@ -144,7 +161,72 @@ spec:
               mountPath: {{ printf "/vaults/%s" $vault.name | quote }}
               readOnly: true
             {{- end }}
+        {{- if $redis.enabled }}
+        - name: redis
+          image: {{ $redis.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["redis-server"]
+          args:
+            - --port
+            - "0"
+            - --unixsocket
+            - /run/obsidian-cache/redis.sock
+            - --unixsocketperm
+            - "770"
+            - --dir
+            - /data
+            - --save
+            - ""
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - always
+            - --maxmemory
+            - {{ printf "%dmb" (int $redis.maxMemoryMiB) | quote }}
+            - --maxmemory-policy
+            - noeviction
+          securityContext:
+            runAsUser: 999
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            exec: &redisPing
+              command: ["sh", "-ec", "redis-cli -s /run/obsidian-cache/redis.sock ping | grep -qx PONG"]
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 120
+          livenessProbe:
+            exec: *redisPing
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - redis-cli -s /run/obsidian-cache/redis.sock info persistence | grep -q '^aof_last_write_status:ok'
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          volumeMounts:
+            - name: redis-socket
+              mountPath: /run/obsidian-cache
+            - name: redis-data
+              mountPath: /data
+        {{- end }}
       volumes:
+        {{- if $redis.enabled }}
+        - name: redis-data
+          persistentVolumeClaim:
+            claimName: {{ $cacheClaim }}
+        - name: redis-socket
+          emptyDir:
+            medium: Memory
+        {{- end }}
         - name: config
           configMap:
             name: {{ .Release.Name }}

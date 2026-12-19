@@ -34,6 +34,16 @@ def docker(*args):
 
 
 class LocalMcp(unittest.TestCase):
+    def check_cache(self, port, enabled=True):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            connection.request("GET", "/cachez")
+            response = connection.getresponse()
+            self.assertEqual(response.status, 200 if enabled else 404)
+            self.assertEqual(response.read(), b"")
+        finally:
+            connection.close()
+
     def check_health(self, port=8765, ready=True):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
         try:
@@ -47,6 +57,7 @@ class LocalMcp(unittest.TestCase):
 
     def test_health(self):
         self.check_health()
+        self.check_cache(8765, any(c["name"] == "redis" for c in deployment()["containers"]))
 
     def test_read_only_mounts(self):
         self.assertFalse(deployment()["automountServiceAccountToken"])
@@ -208,6 +219,7 @@ class LocalMcp(unittest.TestCase):
         sync = read("get_sync_status")
         self.assertTrue(sync["ready"])
         self.check_health(port)
+        self.check_cache(port, enabled=False)
         self.assertEqual(sync["state"], "unconfigured")
         self.assertIsNone(sync["source"])
         self.assertIsNone(sync["observed_at"])

@@ -106,14 +106,17 @@ def verify_health(test, call, port, pod):
 
 
 def validate_chart(cli, vaults):
-    def render(entries):
+    def render(entries, **values):
         return subprocess.run(
             [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
-            input=json.dumps({"vaults": entries}), capture_output=True,
+            input=json.dumps({"vaults": entries, **values}), capture_output=True,
         ).returncode
 
     first, second = vaults
     assert render(vaults) == 0
+    assert render(vaults, redis={"enabled": False}) == 0
+    assert render(vaults, redis={"existingClaim": first["headless"]["claimName"]}) != 0
+    assert render(vaults, redis={"maxMemoryMiB": 0}) != 0
     for invalid in [
         [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
         [first, dict(second, name=first["name"])],
@@ -159,7 +162,11 @@ def main():
                 spec = {"kind": kind, "apiVersion": "v1", "metadata": {"name": resource}, **data}
                 subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(spec), text=True, check=True)
                 cleanup.callback(subprocess.run, [*KUBE, "delete", kind, resource, "--timeout=90s"], check=True)
-        values = {"vaults": vaults, "headlessImage": worker, "image": reader}
+        values = {"vaults": vaults, "headlessImage": worker, "image": reader,
+                  "redis": {"storage": "128Mi", "maxMemoryMiB": 32}}
+        # Helm keeps this claim on uninstall. Delete only this test's disposable cache.
+        cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
+                                          "--ignore-not-found", "--timeout=90s"], check=True)
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
@@ -168,7 +175,11 @@ def main():
         pod = json.loads(smoke.kube("get", deployment, "-o", "json"))["spec"]["template"]["spec"]
         mounts = pod["containers"][0]["volumeMounts"]
         assert all(m["readOnly"] for m in mounts)
-        assert {m["name"] for m in mounts} == {"config", "vault-0", "vault-1", "status"}
+        assert {m["name"] for m in mounts} == {"config", "vault-0", "vault-1", "status", "redis-socket"}
+        redis = next(c for c in pod["containers"] if c["name"] == "redis")
+        assert {m["name"] for m in redis["volumeMounts"]} == {"redis-socket", "redis-data"}
+        assert all(not m["name"].startswith("redis") for c in pod["initContainers"] for m in c["volumeMounts"])
+        assert redis["args"][:2] == ["--port", "0"]
         assert len(pod["initContainers"]) == 2
         forward = cleanup.enter_context(subprocess.Popen(
             [*KUBE, "port-forward", "--address=127.0.0.1", deployment, ":8765"],
@@ -178,6 +189,7 @@ def main():
         test = smoke.LocalMcp()
         cleanup.callback(test.doCleanups)
         call = test.connect_mcp(port)
+        test.check_cache(port)
         for vault in vaults:
             name = vault["name"]
             def read(tool, **params):
@@ -199,13 +211,25 @@ def main():
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
         verify_health(test, call, port, target)
+
+        def redis_cli(pod_name, *args):
+            return smoke.kube("exec", pod_name, "-c", "redis", "--", "redis-cli",
+                              "-s", "/run/obsidian-cache/redis.sock", *args).strip()
+
+        stored = redis_cli(target, "SET", "fixture", "synthetic-description")
+        assert stored == "OK"
         test.doCleanups()
         forward.terminate()
         # Time only this synthetic pod's shutdown, excluding image build and PVC cleanup.
         started = time.monotonic()
         subprocess.run([*KUBE, "scale", deployment, "--replicas=0"], check=True)
         subprocess.run([*KUBE, "wait", "--for=delete", target, "--timeout=20s"], check=True)
-        print(f"Reader and two sidecars terminated in {time.monotonic() - started:.2f}s")
+        print(f"Reader, workers and Redis terminated in {time.monotonic() - started:.2f}s")
+        subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
+        replacement = verify_startup(release)
+        assert replacement != target
+        assert redis_cli(replacement, "GET", "fixture") == "synthetic-description"
+        print("Redis preserved the synthetic response across pod replacement.")
 
 
 if __name__ == "__main__":

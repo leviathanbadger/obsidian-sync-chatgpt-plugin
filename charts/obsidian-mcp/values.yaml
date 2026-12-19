@@ -7,6 +7,14 @@ vaults:
 image: obsidian-mcp:local
 headlessImage: obsidian-mcp-headless:local
 
+# Private Redis socket shared with the reader. Keep the claim across upgrades.
+redis:
+  enabled: true
+  image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  storage: 2Gi
+  maxMemoryMiB: 256
+  existingClaim: ""
+
 # To use a replica, replace hostPath on that entry with this mapping.
 # Each worker requires its own pre-created Secret and private claim.
 #   headless:
