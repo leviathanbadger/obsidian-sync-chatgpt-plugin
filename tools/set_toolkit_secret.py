@@ -13,7 +13,10 @@ def main():
         return subprocess.check_output([*kubectl, *args], stderr=subprocess.DEVNULL)
 
     # Require a single token-based identity before making an authenticated request.
-    data = json.loads(read("config", "view", "--raw", "-o", "json"))
+    def snapshot():
+        return json.loads(read("config", "view", "--raw", "-o", "json"))
+
+    data = snapshot()
     user, = data["users"]
     context, = data["contexts"]
     cluster, = data["clusters"]
@@ -23,6 +26,7 @@ def main():
         and context["context"]["user"] == name
         and context["context"]["cluster"] == cluster["name"] == "docker-desktop"
         and set(user["user"]) == {"token"}
+        and isinstance(user["user"]["token"], str) and user["user"]["token"].strip()
         and set(cluster["cluster"]) == {"server", "certificate-authority-data"}
         and cluster["cluster"]["server"] == "https://kubernetes.docker.internal:6443"
     ):
@@ -30,6 +34,10 @@ def main():
     identity = read("auth", "whoami", "-o", "jsonpath={.status.userInfo.username}")
     if identity != b"system:serviceaccount:default:chatgpt-mcp":
         sys.exit("Unexpected Kubernetes identity.")
+    # kubectl reads the file independently for each invocation. During a
+    # rotation, whoami might have checked a different token than the one saved.
+    if snapshot() != data:
+        sys.exit("The dedicated kubeconfig changed during verification. Retry after rotation.")
 
     # Single-line JSON is valid YAML and survives Docker's environment handling.
     subprocess.run(
