@@ -165,7 +165,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read the last reported Obsidian Sync state and independent local index progress for one vault. Unconfigured means no observer. Stale means the observation expired. Never starts or changes Sync.",
+        description = "Read the last reported Obsidian Sync state and independent local index and image analysis progress for one vault, including failures and retries. Unconfigured means no observer. Stale means the observation expired. Never starts or changes Sync.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_sync_status(

@@ -218,6 +218,7 @@ class LocalMcp(unittest.TestCase):
 
         sync = read("get_sync_status")
         self.assertTrue(sync["ready"])
+        self.assertFalse(sync["image_analysis"]["enabled"])
         self.check_health(port)
         self.check_cache(port, enabled=False)
         self.assertEqual(sync["state"], "unconfigured")

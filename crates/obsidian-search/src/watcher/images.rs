@@ -2,6 +2,7 @@
 use super::*;
 use obsidian_images::Source;
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::SystemTime;
 
 type Files = BTreeMap<String, FileStamp>;
 type Id = (Arc<FileId>, usize);
@@ -10,6 +11,7 @@ struct Job {
     revision: String,
     source: Source,
     next: Option<Instant>,
+    failure: Option<(SystemTime, String)>,
 }
 
 #[derive(Default)]
@@ -22,7 +24,7 @@ pub(super) struct Queue {
 pub(super) fn start(
     state: &Arc<RwLock<State>>,
     vaults: Arc<MountedVaults>,
-    analyzer: Analyzer,
+    mut analyzer: Analyzer,
 ) -> io::Result<()> {
     for name in vaults.keys().filter(|name| analyzer.enabled(name)) {
         state
@@ -62,6 +64,30 @@ pub(super) fn start(
 }
 
 impl Queue {
+    pub(super) fn progress(&self, name: &str, status: &IndexStatus) -> crate::ImageProgress {
+        let mut progress = crate::ImageProgress::default();
+        let mut latest = None;
+        let mut known = 0;
+        for ((file, _), job) in &self.jobs {
+            if file.vault != name {
+                continue;
+            }
+            known += 1;
+            if let Some((when, error)) = &job.failure {
+                progress.failed += 1;
+                if latest.is_none_or(|t| *when > t) {
+                    latest = Some(*when);
+                    progress.last_error = Some(error.clone());
+                }
+                let retry = *when + Duration::from_secs(900);
+                progress.next_retry = Some(progress.next_retry.map_or(retry, |r| r.min(retry)));
+            }
+        }
+        progress.skipped = status.image_references.saturating_sub(known);
+        progress.pending = known.saturating_sub(status.image_descriptions + progress.failed);
+        progress
+    }
+
     pub(super) fn refresh(
         &mut self,
         name: &str,
@@ -70,6 +96,13 @@ impl Queue {
         files: Files,
         changed: bool,
     ) {
+        status.image_references = index
+            .docs
+            .iter()
+            .filter(|(file, _)| file.vault == name)
+            .filter_map(|(_, doc)| doc.metadata.structure.as_ref())
+            .map(|note| note.images.len())
+            .sum();
         let Some(old) = self.enabled.get_mut(name) else {
             return;
         };
@@ -105,6 +138,7 @@ impl Queue {
                                 revision: doc.metadata.revision.clone(),
                                 source,
                                 next: Some(Instant::now()),
+                                failure: None,
                             }),
                         );
                     }
@@ -124,10 +158,7 @@ impl Queue {
             );
         }
         for (file, doc) in &index.docs {
-            if file.vault == name
-                && let Some(note) = &doc.metadata.structure
-            {
-                status.image_references += note.images.len();
+            if file.vault == name {
                 status.image_descriptions += doc.metadata.captions.len();
             }
         }
@@ -148,7 +179,7 @@ impl Queue {
         status: &mut IndexStatus,
         id: Id,
         job: &Arc<Job>,
-        caption: Option<String>,
+        caption: Result<String, String>,
     ) {
         // An edit, file replacement, rename or removal supersedes in-flight work.
         let Some(current) = self.jobs.get_mut(&id) else {
@@ -157,13 +188,15 @@ impl Queue {
         if !Arc::ptr_eq(job, current) {
             return;
         }
-        let retry = caption.is_none();
-        if let Some(caption) = caption {
-            replace(index, status, &id, Some(caption));
-        }
+        let failure = caption
+            .as_ref()
+            .err()
+            .map(|code| (SystemTime::now(), code.clone()));
+        // A failed recheck must not leave an obsolete description searchable.
+        replace(index, status, &id, caption.ok());
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
-        let next = if retry {
+        let next = if failure.is_some() {
             Some(Instant::now() + Duration::from_secs(900))
         } else if matches!(job.source, Source::Local(..)) {
             Some(Instant::now() + Duration::from_secs(300))
@@ -181,6 +214,7 @@ impl Queue {
             source: job.source.clone(),
             revision: job.revision.clone(),
             next,
+            failure,
         });
     }
 }
@@ -244,7 +278,7 @@ mod tests {
                 status.get_mut("One").unwrap(),
                 id,
                 &job,
-                Some("Blue sailboat in a harbor".into()),
+                Ok("Blue sailboat in a harbor".into()),
             );
             let hits = index.search("blue sailboat", None, 1).unwrap();
             assert_eq!(hits[0].snippet, "Blue sailboat in a harbor");
@@ -252,7 +286,21 @@ mod tests {
             assert_eq!(hits[0].image_index, Some(0));
             assert_eq!(hits[0].revision, content_revision(text));
             assert_eq!(status["One"].image_descriptions, 1);
-            images.take().unwrap()
+            let (id, job) = images.take().unwrap();
+            images.finish(
+                index,
+                status.get_mut("One").unwrap(),
+                id.clone(),
+                &job,
+                Err("http_429".into()),
+            );
+            let progress = images.progress("One", &status["One"]);
+            assert_eq!(progress.failed, 1);
+            assert_eq!(progress.pending, 0);
+            assert_eq!(progress.last_error.as_deref(), Some("http_429"));
+            assert!(progress.next_retry.is_some());
+            assert!(!status["One"].stale());
+            (id, job)
         };
         fs::remove_file(root.join("art.png")).unwrap();
         watcher.refresh(&vaults);
@@ -278,7 +326,7 @@ mod tests {
             status.get_mut("One").unwrap(),
             id,
             &pending,
-            Some("stale".into()),
+            Ok("stale".into()),
         );
         assert!(index.search("stale", None, 1).unwrap().is_empty());
         assert_eq!(status["One"].image_descriptions, 0);

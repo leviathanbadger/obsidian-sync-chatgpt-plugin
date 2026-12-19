@@ -8,5 +8,5 @@ mod watcher;
 
 pub use index::{FileId, Index};
 pub use ranking::Hit;
-pub use status::IndexStatus;
+pub use status::{ImageProgress, IndexStatus};
 pub use watcher::WatchedIndex;

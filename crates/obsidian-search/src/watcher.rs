@@ -108,6 +108,18 @@ impl WatchedIndex {
             .search(query, vault, limit)
     }
 
+    pub fn sync_progress(
+        &self,
+        vault: &str,
+    ) -> Result<(IndexStatus, crate::ImageProgress), &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        let status = state
+            .status
+            .get(vault)
+            .ok_or("Unknown vault. Use list_vaults to see configured names.")?;
+        Ok((status.clone(), state.images.progress(vault, status)))
+    }
+
     pub fn status(&self, vault: &str) -> Result<IndexStatus, &'static str> {
         self.state
             .read()

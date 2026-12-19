@@ -1,5 +1,14 @@
 use std::time::{Duration, Instant, SystemTime};
 
+#[derive(Default)]
+pub struct ImageProgress {
+    pub pending: usize,
+    pub failed: usize,
+    pub skipped: usize,
+    pub last_error: Option<String>,
+    pub next_retry: Option<SystemTime>,
+}
+
 /// Per-vault progress of the local reader. No remote Sync state is inferred.
 #[derive(Clone, Debug)]
 pub struct IndexStatus {
