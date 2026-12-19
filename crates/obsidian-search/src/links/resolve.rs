@@ -1,4 +1,4 @@
-use super::{Graph, Path};
+use super::Path;
 use obsidian_vaults::LinkPath;
 use percent_encoding::percent_decode_str;
 use std::collections::{BTreeSet, HashMap};
@@ -73,9 +73,11 @@ impl Names {
         } else {
             (local.as_str(), path)
         };
-        if let Some(found) = self
-            .exact(first)
-            .or_else(|| (first != second).then(|| self.exact(second)).flatten())
+        if let Some(found) = self.exact(first) {
+            return Some(found);
+        }
+        if first != second
+            && let Some(found) = self.exact(second)
         {
             return Some(found);
         }
@@ -131,7 +133,7 @@ pub(super) struct Destination {
     pub target: String,
 }
 
-impl Graph {
+impl Names {
     pub(super) fn destination(
         &self,
         source: Option<&str>,
@@ -178,7 +180,7 @@ impl Graph {
         if anchor.chars().any(char::is_control) || anchor.len() > 4096 {
             return None;
         }
-        let choice = self.names.find(source, &path, wiki)?;
+        let choice = self.find(source, &path, wiki)?;
         Some(Destination {
             choice,
             fragment: (!anchor.is_empty()).then(|| anchor.to_string()),

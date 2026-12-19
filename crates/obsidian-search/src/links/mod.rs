@@ -8,7 +8,7 @@ use crate::FileId;
 use obsidian_markdown::Structure;
 use resolve::{Choice, Destination, Names};
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -16,7 +16,7 @@ type Path = Arc<str>;
 
 struct Edge {
     link: usize,
-    destination: Destination,
+    destination: Arc<Destination>,
 }
 
 struct Note {
@@ -62,13 +62,25 @@ impl Graph {
             graph.names.add(&Path::from(path.as_str()), None);
         }
         // Stable order for backlinks, including repeated mentions.
-        for path in graph.notes.keys().cloned().collect::<Vec<_>>() {
-            let mut edges = Vec::new();
-            let structure = &graph.notes[&path].structure;
+        for (path, note) in &mut graph.notes {
+            let structure = &note.structure;
+            // The parser interns link targets within one structure. Key by Arc
+            // identity so long reference definitions are resolved once, even
+            // when thousands of links have distinct labels and source spans.
+            let mut resolved = HashMap::new();
             let mut omitted = structure.data_urls.clone();
             omitted.extend_from_slice(&structure.reference_definitions);
             for (link, raw) in structure.links.iter().enumerate() {
-                let Some(destination) = graph.destination(Some(&path), &raw.target, raw.wiki)
+                let key = (Arc::as_ptr(&raw.target), raw.wiki);
+                let Some(destination) = resolved
+                    .entry(key)
+                    .or_insert_with(|| {
+                        graph
+                            .names
+                            .destination(Some(path), &raw.target, raw.wiki)
+                            .map(Arc::new)
+                    })
+                    .as_ref()
                 else {
                     omitted.push(raw.source.clone());
                     continue;
@@ -83,15 +95,32 @@ impl Graph {
                         .incoming
                         .entry(to.clone())
                         .or_default()
-                        .push((path.clone(), edges.len()));
+                        .push((path.clone(), note.edges.len()));
                 }
-                edges.push(Edge { link, destination });
+                note.edges.push(Edge {
+                    link,
+                    destination: destination.clone(),
+                });
             }
             omitted.sort_unstable_by_key(|r| r.start);
-            let note = graph.notes.get_mut(&path).unwrap();
-            note.edges = edges;
             note.omitted = omitted;
         }
         graph
     }
+}
+
+#[test]
+fn references_share_resolution_but_keep_distinct_backlinks() {
+    let id = Arc::new(FileId {
+        vault: "v".into(),
+        path: "A.md".into(),
+    });
+    let note = Arc::new(Structure::parse(
+        "[one][ref] and [two][ref]\n\n[ref]: A.md#Title",
+    ));
+    let graph = Graph::build(std::iter::once((id, note)), BTreeSet::new());
+    let edges = &graph.notes["A.md"].edges;
+    assert!(Arc::ptr_eq(&edges[0].destination, &edges[1].destination));
+    assert_ne!(edges[0].link, edges[1].link);
+    assert_eq!(graph.incoming["A.md"].len(), 2);
 }
