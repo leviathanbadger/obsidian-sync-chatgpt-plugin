@@ -1,0 +1,81 @@
+use std::time::SystemTime;
+
+use obsidian_search::{FileId, WatchedIndex};
+use obsidian_vaults::Vault;
+use rmcp::schemars;
+use serde::{Deserialize, Serialize};
+
+fn timestamp(value: SystemTime) -> Result<String, String> {
+    jiff::Timestamp::try_from(value)
+        .map(|time| time.to_string())
+        .map_err(|_| "Timestamp out of range".to_owned())
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct GetIndexStatus {
+    pub vault: String,
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub(crate) struct IndexStatus {
+    vault: String,
+    /// UTC end of the latest local scan, including a partial one.
+    last_scan_at: String,
+    last_complete_scan_at: Option<String>,
+    /// Last successful full content check, including initial indexing.
+    last_audit_at: Option<String>,
+    /// Last complete local index version. Zero until the first complete scan.
+    generation: u64,
+    /// Visible UTF-8 files currently searchable, including non-Markdown text.
+    eligible_files: usize,
+    /// Failed directory walks, metadata lookups and reads in the latest scan.
+    failures: usize,
+    /// True on an incomplete scan or after a minute without a scan result.
+    stale: bool,
+}
+
+impl GetIndexStatus {
+    pub fn run(self, search: &WatchedIndex) -> Result<IndexStatus, String> {
+        let status = search.status(&self.vault)?;
+        Ok(IndexStatus {
+            vault: self.vault,
+            last_scan_at: timestamp(status.last_scan_at)?,
+            last_complete_scan_at: status.last_complete_scan_at.map(timestamp).transpose()?,
+            last_audit_at: status.last_audit_at.map(timestamp).transpose()?,
+            generation: status.generation,
+            eligible_files: status.eligible_files,
+            failures: status.failures,
+            stale: status.stale(),
+        })
+    }
+}
+
+#[derive(Serialize, schemars::JsonSchema)]
+pub(crate) struct NoteInfo {
+    vault: String,
+    path: String,
+    size_bytes: usize,
+    /// UTC modification time reported by the filesystem.
+    modified_at: String,
+    /// SHA-256 of the exact UTF-8 bytes read from disk.
+    revision: String,
+    /// Revision currently searchable, or null if the index has no entry.
+    indexed_revision: Option<String>,
+}
+
+impl NoteInfo {
+    pub fn read(vault: &Vault, file: FileId, search: &WatchedIndex) -> Result<Self, String> {
+        // Validate the live path and file before disclosing any indexed metadata.
+        let info = vault.note_info(&file.path).map_err(|e| e.to_string())?;
+        let indexed_revision = search.indexed_revision(&file)?;
+        Ok(Self {
+            vault: file.vault,
+            path: file.path,
+            size_bytes: info.size_bytes,
+            modified_at: timestamp(info.modified_at)?,
+            revision: info.revision,
+            indexed_revision,
+        })
+    }
+}

@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+jiff.workspace = true
 mcp-probe.workspace = true
 obsidian-search.workspace = true
 obsidian-vaults.workspace = true

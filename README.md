@@ -25,6 +25,8 @@ For an end-to-end ChatGPT connection test, use the separate
 | Tool | Example arguments | Result |
 | --- | --- | --- |
 | `list_vaults` | `{}` | Configured vault names in sorted order. |
+| `get_index_status` | `{"vault":"Example"}` | Latest local scan, full content audit, generation, searchable file count, failures and stale flag. |
+| `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
@@ -41,6 +43,34 @@ Reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 files return errors without truncation. The tools exclude dot-prefixed entries,
 symlinks, absolute paths and parent traversal. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Checking local freshness
+
+Use `get_note_info` for a specific file. It reads the same bounded UTF-8
+content as `read_file`. The response includes `vault`, `path`, `size_bytes`,
+`modified_at` and two SHA-256 identifiers for the exact bytes, including
+line endings. Compare `revision` (disk) with `indexed_revision` (search).
+A difference means the versions disagree. A null indexed revision means
+the note is currently absent from search. A missing or inaccessible file
+returns an error even if an old copy is still indexed.
+
+Use `get_index_status` for one configured vault. All timestamps are UTC.
+
+| Field | Meaning |
+| --- | --- |
+| `last_scan_at` | End of the latest local scan, even if incomplete. |
+| `last_complete_scan_at` | Most recent scan without failures, or null before the first success. |
+| `last_audit_at` | Most recent successful full content check, including startup, or null if none succeeded. |
+| `generation` | Last complete version for this vault since startup. Starts at zero, advances on first success, indexed changes or recovery, and stays fixed on idle polls and incomplete scans. |
+| `eligible_files` | Number of currently searchable text files. Excludes hidden, oversized, binary and unconfirmed files. |
+| `failures` | Count of failed walks, metadata checks and reads in the latest scan. An inaccessible subtree can count as one failure. |
+| `stale` | True when the latest scan was incomplete or no scan finished for at least 60 seconds. |
+
+An incomplete scan suppresses unconfirmed results until a retry. Avoid
+inferring deletions from a partial count. A healthy scan can still miss
+an edit that preserves both size and modification time until the next
+content audit. These tools report local observations only. They cannot
+confirm that another device has synced.
 
 ### Search
 

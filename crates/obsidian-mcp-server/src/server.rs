@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use mcp_probe::{Probe, Receipt};
-use obsidian_search::WatchedIndex;
+use obsidian_search::{FileId, WatchedIndex};
 use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
@@ -14,6 +14,7 @@ use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
     search::{SearchNotes, SearchResults},
+    status::{GetIndexStatus, IndexStatus, NoteInfo},
     vaults::VaultList,
 };
 
@@ -80,6 +81,35 @@ impl Server {
         Json(VaultList {
             vaults: self.vaults.keys().cloned().collect(),
         })
+    }
+
+    #[tool(
+        description = "Check local search freshness for one vault. Returns scan and content audit times, generation, searchable file count, failures and stale state. Does not report Obsidian Sync status.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_index_status(
+        &self,
+        Parameters(request): Parameters<GetIndexStatus>,
+    ) -> Result<Json<IndexStatus>, String> {
+        let search = self.search.clone();
+        tokio::task::spawn_blocking(move || request.run(&search).map(Json))
+            .await
+            .map_err(|_| "Index status unavailable".to_string())?
+    }
+
+    #[tool(
+        description = "Get byte size, UTC modification time and content revision for a visible UTF-8 note without returning its text. Compare revision with indexed_revision to check whether search has caught up.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_note_info(
+        &self,
+        Parameters(ReadFile { vault, path }): Parameters<ReadFile>,
+    ) -> Result<Json<NoteInfo>, String> {
+        let search = self.search.clone();
+        self.in_vault(vault.clone(), move |source| {
+            NoteInfo::read(source, FileId { vault, path }, &search)
+        })
+        .await
     }
 
     #[tool(

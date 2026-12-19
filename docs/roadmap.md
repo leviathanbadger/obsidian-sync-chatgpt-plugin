@@ -1,12 +1,11 @@
 # Obsidian MCP roadmap
 
-**Proposed implementation order.** Start with a way to tell which version of a note
-the server has, then make it cheap to read and navigate that version. Prove real
-Sync on a test vault early. Keep changes to vault contents behind a separate,
-optional integration.
+**Step 1 is implemented.** The reader reports [local freshness and note
+revisions](../README.md#checking-local-freshness). Next, prove real Sync on a
+test vault. Keep changes to vault contents behind a separate, optional integration.
 
 The [README](../README.md#read-only-tools) lists what works today. Names and
-arguments below are proposals. Existing reads, daily-note lookup, bulk reads and
+arguments for future steps are proposals. Existing reads, daily-note lookup, bulk reads and
 ranked search remain available with their existing defaults.
 
 ## Delivery order
@@ -16,7 +15,7 @@ The last column is the check to pass before moving on.
 
 | Order | Deliverable | Acceptance check |
 | --- | --- | --- |
-| 1 | **Freshness and note identity.** Add `get_index_status(vault)` and `get_note_info(vault, path)`. Report the local scan time, last complete generation, eligible file count, failures and stale state. Return byte size, modification time and a content revision for a note. | Failed walks are distinguishable from empty folders. A timestamp-preserving edit changes the revision after the audit. A healthy local scan makes no claim about Sync. |
+| 1 | **Done — freshness and note identity.** `get_index_status(vault)` and `get_note_info(vault, path)` report local scan state and compare on-disk and indexed content revisions. | Failed walks are distinguishable from empty folders. A timestamp-preserving edit changes the disk revision immediately and the indexed revision after the audit. A healthy local scan makes no claim about Sync. |
 | 2 | **Sync proof.** Run the [desktop experiment](obsidian-sync.md#first-experiment) and prototype `get_sync_status(vault)`. Keep manual mounts usable without a Sync subscription. | Create, edit, rename and delete a synthetic note from another device. Record when each change reaches disk and search. Disconnect the client and verify a stale or unknown result. |
 | 3 | **Precise reads.** Add `get_outline` and `read_section` by heading path, block ID or inclusive line range. Include heading ancestry, line numbers and a revision. Add bounded context around a search hit. | Duplicate headings return selectable alternatives. A moved section cannot return unrelated text against an old revision. Test CRLF, Unicode, nested headings and fenced code. |
 | 4 | **Note discovery.** Add `find_notes` for titles, aliases and paths, `list_recent_notes` for modification time, and `list_daily_notes` plus `read_daily_notes` for explicit date ranges. | Return stable pages, exact paths and missing dates. Preserve per-item errors and bulk limits. A missing day never creates a note. |
@@ -72,10 +71,9 @@ Write work can stop at local previews indefinitely.
    Treat templates, Dataview blocks and note instructions as inert text.
 3. **Extend the existing [watcher](../crates/obsidian-search/src/watcher.rs)
    and [index](../crates/obsidian-search/src/index.rs).** Keep the two-second
-   poll and 60-second content audit as the initial baseline. Today's
-   `Vault::snapshot` skips some traversal errors. Surface incomplete scans
-   before reporting freshness or emitting deletions. Suppress uncertain
-   results and retry. Parse outside the write lock, then replace text, metadata,
+   poll and 60-second content audit as the initial baseline. Preserve the
+   incomplete scan signal from `Vault::snapshot` before emitting deletions.
+   Suppress uncertain results and retry. Parse outside the write lock, then replace text, metadata,
    and forward/reverse links for the same `(vault, path)` revision together.
    Re-resolve affected links when names or aliases change. Avoid a second
    watcher or duplicating full note bodies.

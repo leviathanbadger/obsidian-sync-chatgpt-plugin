@@ -1,5 +1,7 @@
 """Exercise the running Compose service from the host with Python's standard library."""
 
+from datetime import datetime, timezone
+import hashlib
 import http.client
 import json
 from pathlib import Path
@@ -86,7 +88,7 @@ class LocalMcp(unittest.TestCase):
         tools = rpc("tools/list", {})["result"]["tools"]
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
-            "read_files", "search_notes",
+            "read_files", "search_notes", "get_index_status", "get_note_info",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -102,6 +104,9 @@ class LocalMcp(unittest.TestCase):
         names = call("list_vaults")["structuredContent"]["vaults"]
         self.assertTrue(names)
         for name in names:
+            status = call("get_index_status", vault=name)["structuredContent"]
+            self.assertEqual(status["vault"], name)
+            self.assertGreaterEqual(status["eligible_files"], 0)
             page = call("list_directory", vault=name, limit=1)["structuredContent"]
             self.assertLessEqual(len(page["entries"]), 1)
             self.assertTrue(call("read_file", vault=name, path=".obsidian/app.json")["isError"])
@@ -148,7 +153,7 @@ class LocalMcp(unittest.TestCase):
         (settings / "Hidden.md").write_text("hiddenkeyword", encoding="utf-8")
         (vault / "Daily Notes").mkdir()
         path = "Daily Notes/2024-02-29.md"
-        text = "Synthetic note " + uuid.uuid4().hex + "\nChildren bought bicycles."
+        text = "Synthetic note ☀ " + uuid.uuid4().hex + "\r\nChildren bought bicycles."
         (vault / path).write_bytes(text.encode("utf-8"))
         (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
         (vault / "other.txt").write_text("second", encoding="utf-8")
@@ -168,6 +173,29 @@ class LocalMcp(unittest.TestCase):
 
         def read(name, **parameters):
             return call(name, vault="Example", **parameters)["structuredContent"]
+
+        status = read("get_index_status")
+        self.assertEqual(status["vault"], "Example")
+        self.assertEqual(status["generation"], 1)
+        self.assertEqual(status["eligible_files"], 3)
+        self.assertEqual(status["failures"], 0)
+        self.assertFalse(status["stale"])
+        self.assertEqual(status["last_scan_at"], status["last_complete_scan_at"])
+        for key in ("last_scan_at", "last_audit_at"):
+            self.assertEqual(datetime.fromisoformat(status[key]).tzinfo, timezone.utc)
+        info = read("get_note_info", path=path)
+        self.assertEqual(info["vault"], "Example")
+        self.assertEqual(info["path"], path)
+        self.assertEqual(info["size_bytes"], len(text.encode()))
+        self.assertEqual(info["revision"], "sha256:" + hashlib.sha256(text.encode()).hexdigest())
+        self.assertEqual(info["indexed_revision"], info["revision"])
+        self.assertAlmostEqual(datetime.fromisoformat(info["modified_at"]).timestamp(),
+                               (vault / path).stat().st_mtime, delta=1)
+        self.assertNotIn("content", info)
+        self.assertTrue(call("get_index_status", vault="Other")["isError"])
+        self.assertTrue(call("get_note_info", vault="Other", path="Secret.md")["isError"])
+        for invalid in (".obsidian/Hidden.md", "../Other/Secret.md", "/etc/passwd", "missing.md"):
+            self.assertTrue(call("get_note_info", vault="Example", path=invalid)["isError"])
 
         page = read("list_directory", limit=1)
         self.assertEqual(page["entries"], [{"path": "Daily Notes", "is_directory": True}])
@@ -227,13 +255,21 @@ class LocalMcp(unittest.TestCase):
         note.parent.mkdir()
         note.write_text("blueprints", encoding="utf-8")
         await_paths("blueprints", ["New/Plan.md"])
+        status = call("get_index_status", vault="Example")["structuredContent"]
+        self.assertEqual(status["eligible_files"], 4)
+        self.assertGreater(status["generation"], 1)
+        before = call("get_note_info", vault="Example", path="New/Plan.md")["structuredContent"]
         note.write_text("waterfalls", encoding="utf-8")  # same byte count
         await_paths("waterfalls", ["New/Plan.md"])
+        after = call("get_note_info", vault="Example", path="New/Plan.md")["structuredContent"]
+        self.assertNotEqual(before["revision"], after["revision"])
+        self.assertEqual(after["indexed_revision"], after["revision"])
         await_paths("blueprints", [])
         moved = note.rename(note.with_name("Final.md"))
         await_paths("waterfalls", ["New/Final.md"])
         moved.unlink()
         await_paths("waterfalls", [])
+        self.assertEqual(call("get_index_status", vault="Example")["structuredContent"]["eligible_files"], 3)
 
 
 if __name__ == "__main__":
