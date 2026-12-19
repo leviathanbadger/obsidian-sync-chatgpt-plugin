@@ -135,6 +135,10 @@ URLs may include access tokens. No surrounding note text is included.
 Requests set `store: false`. Each uncached image can incur a charge.
 There is no total spending cap.
 
+The independent [image search benchmark](benchmarks/image-search/README.md)
+compares models, prompts and token limits on public examples. Its spending
+limit applies only to the experiment.
+
 One worker processes images independently of Sync readiness. The
 [Chat Completions client](crates/obsidian-images/src/openai/client.rs)
 uses `async-openai` with a 45-second timeout and a 128 KiB response limit.

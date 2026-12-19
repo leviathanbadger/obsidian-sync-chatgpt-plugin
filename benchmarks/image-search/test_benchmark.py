@@ -1,0 +1,118 @@
+"""Run offline with python -m unittest -v from this folder."""
+from copy import deepcopy
+import csv
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import Mock
+
+from report import evaluate, frontier, paired_interval, report
+from run import Ledger, Runner, caption_request, charge, keys, load, matrix, parse, review_request
+
+
+def response(text, finish="stop"):
+    choice = SimpleNamespace(finish_reason=finish, message=SimpleNamespace(refusal=None, content=text))
+    usage = Mock()
+    usage.model_dump.return_value = {"completion_tokens": 12, "prompt_tokens": 400}
+    return SimpleNamespace(choices=[choice], model="fixture-snapshot", usage=usage)
+
+
+class BenchmarkTests(unittest.TestCase):
+    def setUp(self):
+        self.cfg = load("matrix.json")
+        self.cases = load("cases.json")
+        self.cell = next(matrix(self.cfg, self.cases))
+
+    def test_full_cross_product(self):
+        cells = list(matrix(self.cfg, self.cases))
+        count = len(self.cfg["models"]) * len(self.cfg["prompts"]) * len(self.cfg["maxCompletionTokens"])
+        self.assertEqual(len(cells), count * len(self.cases))
+        self.assertEqual(len({keys(self.cfg, *c)[0] for c in cells}), len(cells))
+        self.assertEqual(len({(m, p, t) for _, m, p, t in cells[:count]}), count)
+        self.assertGreaterEqual(len({c["style"] for c in self.cases}), 5)
+        self.assertGreaterEqual(sum(c["style"] == "houdini" for c in self.cases), 10)
+        self.assertTrue(all(c["url"].startswith("https://") and c["context"] for c in self.cases))
+
+    def test_caption_and_judge_are_blind(self):
+        case, model, prompt, limit = self.cell
+        body = caption_request(self.cfg, model, prompt, limit, "data:image/png;base64,AA==")
+        self.assertFalse(body["store"])
+        self.assertEqual(body["messages"][0]["content"][0]["text"], self.cfg["prompts"][prompt])
+        self.assertNotIn(case["context"], json.dumps(body))
+        self.assertNotIn(case["url"], json.dumps(body))
+        grade = review_request(self.cfg, "hidden reference", "sample candidate", "image")
+        self.assertIn("hidden reference", json.dumps(grade))
+        self.assertIn("sample candidate", json.dumps(grade))
+        self.assertNotIn(model, json.dumps(grade))
+        self.assertNotIn(self.cfg["prompts"][prompt], json.dumps(grade))
+
+    def test_checkpoint_invalidation(self):
+        cfg = deepcopy(self.cfg)
+        ck, gk = keys(cfg, *self.cell)
+        cfg["rubric"] += "!"
+        self.assertEqual(ck, keys(cfg, *self.cell)[0])
+        self.assertNotEqual(gk, keys(cfg, *self.cell)[1])
+        cfg["prompts"][self.cell[2]] += "!"
+        self.assertNotEqual(ck, keys(cfg, *self.cell)[0])
+        self.assertNotEqual(gk, keys(cfg, *self.cell)[1])
+        self.assertNotEqual(ck, keys(self.cfg, *self.cell[:3], 123)[0])
+
+    def test_cost_accounts_for_writes_and_reads_without_double_billing(self):
+        usage = {"prompt_tokens": 1000, "completion_tokens": 250,
+                 "completion_tokens_details": {"reasoning_tokens": 150},
+                 "prompt_tokens_details": {"cached_tokens": 600, "cache_write_tokens": 300}}
+        rate = {"input": 8, "cached": 0.4, "output": 40, "write": 10}
+        self.assertAlmostEqual(charge(rate, usage), (100 * 8 + 600 * .4 + 300 * 10 + 250 * 40) / 1e6)
+
+    def test_over_budget_and_uncertain_call_survive_restart(self):
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "calls.sqlite"
+            ledger = Ledger(path, 1)
+            self.assertIsNone(ledger.start("key", "grade", "fixture", 2))
+            ledger.start("key", "grade", "fixture", .75)
+            ledger.db.close()
+            ledger = Ledger(path, 1)
+            self.assertAlmostEqual(ledger.spent, .75)
+            self.assertIsNone(ledger.start("other", "caption", "fixture", .3))
+            ledger.db.close()
+
+    def test_resume_and_report(self):
+        with TemporaryDirectory() as folder:
+            directory = Path(folder)
+            path = directory / "calls.sqlite"
+            client = Mock()
+            api = client.chat.completions.create
+            api.side_effect = [response("=untrusted</script>"), response(json.dumps(
+                {"alignment": 4, "grounding": 2, "retrieval": 2, "reason": "fixture"}))]
+            for _ in range(2):
+                ledger = Ledger(path, 5)
+                Runner(self.cfg, ledger, {self.cell[0]["id"]: "image"}, client).pair(self.cell)
+                ledger.db.close()
+            self.assertEqual(api.call_count, 2)
+            report(directory, self.cfg, [self.cell], keys)
+            with (directory / "pairs.csv").open(encoding="utf-8") as csv_file:
+                row, = list(csv.DictReader(csv_file))
+            self.assertAlmostEqual(float(row["utility"]), 50 + self.cfg["weights"]["alignment"] * 50)
+            self.assertEqual(row["caption"], "'=untrusted</script>")
+            for path in ["measurements.csv", "explore.html"]:
+                self.assertNotIn("=untrusted</script>", (directory / path).read_text(encoding="utf-8"))
+            self.assertGreater(float(row["grade_usd"]), 0)
+
+    def test_length_is_a_paid_zero_and_missing_grades_stay_unknown(self):
+        self.assertEqual(parse(response("partial", "length"), "caption"), ("length", None))
+        self.assertEqual(parse(response("garbage"), "grade"), ("invalid", None))
+        item = {"snapshot": "fixture", "seconds": 1, "usd": .01, "status": "length",
+                "usage": "{}", "response": "null"}
+        self.assertEqual(evaluate(self.cfg, self.cell, item, None)["utility"], 0)
+        self.assertIsNone(evaluate(self.cfg, self.cell, None, None)["utility"])
+        item["status"] = "ok"
+        self.assertIsNone(evaluate(self.cfg, self.cell, item, None)["utility"])
+
+    def test_cost_frontier_and_paired_difference(self):
+        configs = [({"utility": u, "cold_200": c}, []) for u, c in [(60, 2), (65, 1), (70, 3)]]
+        self.assertEqual(list(frontier(configs)), configs[1:])
+        a = [{"case": "a", "utility": 10}, {"case": "b", "utility": 20}]
+        b = [{"case": "b", "utility": 21}, {"case": "a", "utility": 11}]
+        self.assertEqual(paired_interval(a, b), (-1, -1, -1))

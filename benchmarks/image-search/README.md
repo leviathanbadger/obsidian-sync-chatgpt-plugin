@@ -1,0 +1,82 @@
+# Image search benchmark
+
+Compare caption cost and usefulness on a fixed set of images. This is a standalone Python experiment. It imports no reader code and needs no vault access, Docker, Redis or Kubernetes. See the [baseline report](baseline.md) and [individual measurements](measurements.csv).
+
+## Reproduce a run
+
+Use Python 3.11 or newer. These Bash commands start at the repository root. The virtual environment, images, raw text, costs and checkpoints stay in ignored directories.
+
+```bash
+cd benchmarks/image-search
+python -m venv .venv
+if [ -f .venv/bin/activate ]; then source .venv/bin/activate; else source .venv/Scripts/activate; fi
+python -m pip install -r requirements.txt
+python -m unittest -v
+python run.py plan
+python run.py fetch
+```
+
+`plan` writes the complete schedule to `.work/plan.csv` without network access. `fetch` downloads public images, verifies dimensions and SHA-256 and stops on changed content. The runner sends the verified bytes as data URLs. Original filenames, website URLs, practice numbers and alt text never appear in the caption request.
+
+Only `run` makes **paid OpenAI calls**. Set `OPENAI_API_KEY` through your secret manager or append `--secrets ../../secrets.yaml` to a run command to read a single Kubernetes Secret with `stringData.apiKey`. Never put a key on the command line. Both stages send images, and grading also sends the note excerpt and caption. Both request `store: false`.
+
+```bash
+# The first 84 cells exercise every configuration on the same image.
+python run.py run --budget 5 --limit 84
+# Resume in the same ledger with a cumulative ceiling of USD 50.
+python run.py run --budget 50 --workers 12
+python run.py report
+```
+
+The schedule shuffles image order with a fixed seed, then shuffles the configurations within each image. With the original fixture order, the first five images span all five styles. Each group of six includes two Houdini practices. A partial run can still be skewed. The frontier includes only configurations evaluated on every case.
+
+### What to inspect
+
+Open `.work/main/explore.html` locally. Filter by style, case, model, prompt or token cap. Click a point or row to compare captions with the reference note and the judge's reasons. No images are embedded. Opening an image link contacts its host.
+
+| Output in `.work/main/` | Contents |
+| --- | --- |
+| `report.md` | Cost frontier, per-model leaders, grouped results and all configurations |
+| `matrix.csv`, `styles.csv` | Per-configuration estimates overall and by style |
+| `pairs.csv` | One row per case and configuration with separate token counts, costs, snapshots, latency, statuses, captions, grades and reasoning summaries from the judge |
+| `measurements.csv` | Numeric results and identifiers suitable for version control, with model text excluded |
+| `calls.csv` | Every attempt including HTTP errors, reservations and prior runs in that ledger |
+| `calls.sqlite` | Local source of truth for resuming and regenerating reports |
+
+`report` works offline, including during an active run. It matches the current configuration to saved requests. Use the same `--experiment NAME` on `run` and `report` for a separate trial with its own budget. Repeating a run in the same experiment reuses completed calls. Changes to image bytes, prompt, detail, model or completion limit invalidate the corresponding captions and grades. Changing only the context, rubric, grading schema or judge reuses captions. Weight changes require only a new report. A fresh experiment repeats all paid calls. Model aliases and stochastic sampling can produce different results over time.
+
+## Evaluation design
+
+[The matrix](matrix.json) freezes a copy of the reader's default prompt and three alternatives emphasizing brevity, retrieval phrases and visual evidence. It applies all four to seven models with caps of 256, 1,024 and 4,096 completion tokens, for 84 configurations. Sampling and reasoning settings use each model's defaults. The cap includes internal reasoning. One caption is sampled per cell.
+
+A separate `gpt-5.4-mini` Chat Completions request sees the original image, an excerpt and one candidate. It has no model name, prompt, token cap, prior grades or other candidates. The image lets the judge separate visible evidence from memories, abandoned ideas and production techniques. The [structured response](https://developers.openai.com/api/docs/guides/structured-outputs) includes a short reason and three 0–4 ratings. The script converts their weighted average into a 0–100 grade.
+
+| Dimension | Weight | Question |
+| --- | ---: | --- |
+| Alignment | 50% | Does the caption cover the note's visually supported concepts? |
+| Grounding | 25% | Does the image support the claims and transcriptions? |
+| Retrieval | 25% | Would the terms distinguish this picture from similar ones? |
+
+An incomplete, refused, empty or oversized caption scores zero utility because it cannot be indexed by the reader. The grader only sees usable captions. Missing calls and failed grades remain unknown. **Grade** measures quality on reviewed outputs. **Utility** also captures the cost of returning nothing useful. A high grade with low utility is a warning about truncation.
+
+The comparison measures one judge's assessment of search usefulness. Actual search ranking, repeatability and independent human preferences remain untested. The judge may favor particular styles. The correlated Houdini renders and deliberately image-related synthetic notes limit generalization. Inspect the two subsets separately. The two-point shortlist is a practical tolerance. Paired bootstrap intervals describe variation across these cases and do not establish equivalence.
+
+## Spending and recovery
+
+The runner reserves the full completion limit plus a conservative prompt allowance before sending each request, including concurrent calls. It replaces the reservation using reported token counts, including cached reads and [cache writes](https://developers.openai.com/api/docs/guides/prompt-caching). Rates are USD per million tokens from the [OpenAI model catalog](https://developers.openai.com/api/docs/models/all) at standard short-context rates. Reasoning is already included in completion counts. The estimated cost of 200 fresh images reprices repeated prefixes as fresh writes or ordinary input, scales observed caption usage to 200 and excludes grading. It does not include retries, taxes or credit adjustments.
+
+The budget is a local estimate. Verify [current rates](https://developers.openai.com/api/docs/pricing) before another trial. If adding models, check image token rules and the reservation allowance in `run.py`. The current allowance assumes one image up to 2,048 pixels on each side and the supplied models. The SDK's retries are disabled. Rate limits receive bounded backoff. An uncertain transport failure, server error or interrupted call retains its reservation. HTTP 4xx errors are counted as zero. Inspect `calls.csv` before resuming after an interruption. A repeat may bill a request whose response was lost. The runner exits with status 2 on budget pause or request issues. Rerun with the same ledger to fill gaps. Never run multiple writers against a ledger.
+
+## Cases and attribution
+
+[The fixtures](cases.json) contain public URLs, sizes, image digests and text. Image rights remain with their respective owners. The first ten use render 0 and selected excerpts from the author's practice notes, including some discarded ideas. Each links to its entry in the [Houdini practice index](https://brandonslade.me/houdini-practice/index). The remaining twenty contexts are fictional and deliberately include details outside the frame.
+
+| Source | Count | Examples |
+| --- | ---: | --- |
+| [Houdini practices](https://brandonslade.me/houdini-practice/index) | 10 | Full HD renders and process notes |
+| [Hugging Face Diffusers documentation images](https://huggingface.co/datasets/huggingface/documentation-images/tree/main/diffusers) | 4 | AI illustrations, fictional scenes and art critiques |
+| [Godot demo projects](https://github.com/godotengine/godot-demo-projects/tree/64e8cd6dd1495acf1dfa1461d632b9b18abeab0e) | 3 | Game screenshots, playtesting and bug reports |
+| [Unsplash](https://unsplash.com/) | 10 | Travelogues, personal diaries, recipes and persuasive essays |
+| [Pro Git](https://git-scm.com/book/en/v2/Git-Branching-Branches-in-a-Nutshell) and [Seaborn](https://seaborn.pydata.org/examples/index.html) | 3 | Branching diagram, scatterplot matrix and grouped bar chart |
+
+To extend the set, give each case a unique ID and digest and record its HTTPS image URL, dimensions, style, genre and note context. Use only content appropriate to send to the API. Check source changes before replacing a digest. Commit the fixture metadata and keep all image bytes and secrets out of Git.
