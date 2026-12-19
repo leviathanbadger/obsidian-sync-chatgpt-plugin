@@ -51,11 +51,18 @@ HTTP dependency.
 | --- | --- |
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
+| [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
 | [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |
 
 Add a tool under `crates/obsidian-mcp-server/src/tools/` and register it
 in `server.rs`. Keep transport settings in the application's `http.rs` and
 vault-specific rules in `obsidian-vaults`.
+
+The search library uses [moult](https://crates.io/crates/moult) for English
+word forms and synonyms. Its compiled tables are extracted and normalized
+from [Open English WordNet 2026](https://en-word.net/) by the Open English
+WordNet project, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
+The application uses moult's tables unchanged.
 
 Run the Rust checks from the repository root. They work without Docker or
 private configuration. Use `cargo test -p obsidian-vaults` to test one member.

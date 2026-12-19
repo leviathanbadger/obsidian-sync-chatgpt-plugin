@@ -579,6 +579,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "moult"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "51f24ad3811285eb661addbbbf4dc98531d33903a0ae47316fa8216fee374bc2"
+
+[[package]]
 name = "obsidian-mcp"
 version = "0.1.0"
 dependencies = [
@@ -600,6 +606,15 @@ dependencies = [
  "serde",
  "tokio",
  "uuid",
+]
+
+[[package]]
+name = "obsidian-search"
+version = "0.1.0"
+dependencies = [
+ "moult",
+ "strsim",
+ "unicode-normalization",
 ]
 
 [[package]]

@@ -1,0 +1,60 @@
+use obsidian_search::{FileId, Index};
+
+fn file(vault: &str, path: &str) -> FileId {
+    FileId {
+        vault: vault.into(),
+        path: path.into(),
+    }
+}
+
+#[test]
+fn finds_inflections_synonyms_and_typographical_errors() {
+    let mut index = Index::default();
+    index.insert(
+        file("One", "Trip.md"),
+        "The children ran to buy a bicycle. Café receipts.".into(),
+    );
+    for query in [
+        "child", "running", "purchase", "bicycel", "cafe", "receipt", "trip",
+    ] {
+        let hits = index.search(query, None, 5).unwrap();
+        assert_eq!(hits.len(), 1, "{query}");
+    }
+    let hits = index
+        .search("Where did the child purchase the bicycle?", None, 10)
+        .unwrap();
+    assert_eq!(hits[0].matched_terms, ["children", "buy", "bicycle"]);
+}
+
+#[test]
+fn ranks_matches_and_scopes_excerpts_to_the_requested_vault() {
+    let mut index = Index::default();
+    index.insert(file("One", "partial.md"), "car".into());
+    index.insert(
+        file("One", "complete.md"),
+        format!("{}\nAutomobile insurance", "☀".repeat(300)),
+    );
+    index.insert(file("Two", "private.md"), "car insurance".into());
+    let hits = index.search("car insurance", Some("One"), 1).unwrap();
+    assert_eq!(hits[0].file, file("One", "complete.md"));
+    assert!(hits[0].snippet.contains("Automobile insurance"));
+    assert_eq!(hits[0].line, Some(2));
+    assert!(hits[0].snippet.chars().count() <= 240);
+    assert_eq!(index.search("insurance", None, 10).unwrap().len(), 2);
+}
+
+#[test]
+fn replacement_and_deletion_remove_old_postings() {
+    let mut index = Index::default();
+    let a = file("One", "A.md");
+    let b = file("Two", "A.md");
+    index.insert(a.clone(), "geese".into());
+    index.insert(b.clone(), "geese".into());
+    index.insert(a, "mice".into());
+    assert_eq!(index.search("mouse", None, 5).unwrap().len(), 1);
+    assert_eq!(index.search("goose", None, 5).unwrap().len(), 1);
+    index.remove(&b);
+    assert!(index.search("goose", None, 5).unwrap().is_empty());
+    assert!(index.search("   ", None, 5).is_err());
+    assert!(index.search("query", None, 0).is_err());
+}
