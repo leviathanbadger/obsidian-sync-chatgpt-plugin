@@ -45,6 +45,8 @@ pub struct FileStamp {
 pub struct Snapshot {
     pub files: Vec<(String, FileStamp)>,
     pub images: std::collections::BTreeMap<String, FileStamp>,
+    /// Names only. Link resolution never opens attachment contents.
+    pub attachments: std::collections::BTreeSet<String>,
     pub failures: usize,
 }
 
@@ -167,9 +169,17 @@ impl Vault {
                     return;
                 };
                 let image = image_type(&entry.path).is_some();
-                if !regular_file(&meta)
-                    || meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES }
+                if !regular_file(&meta) {
+                    return;
+                }
+                if !entry
+                    .path
+                    .rsplit_once('.')
+                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
                 {
+                    snapshot.attachments.insert(entry.path.clone());
+                }
+                if meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
                     return;
                 }
                 let Ok(modified) = meta.modified() else {

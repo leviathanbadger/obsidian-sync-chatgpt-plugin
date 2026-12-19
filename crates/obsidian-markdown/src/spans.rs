@@ -55,6 +55,8 @@ pub struct Image {
 /// No copy of the note body. Only use with the exact source it was parsed from.
 #[derive(Debug, Default)]
 pub struct Structure {
+    /// First byte after the UTF-8 signature and any closed YAML frontmatter.
+    pub body_start: usize,
     pub frontmatter: crate::Frontmatter,
     /// Sorted, distinct names without the leading hash.
     pub tags: std::collections::BTreeSet<String>,

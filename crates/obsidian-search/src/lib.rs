@@ -5,6 +5,7 @@ mod filters;
 mod index;
 mod inventory;
 mod language;
+pub mod links;
 mod ranking;
 mod status;
 mod watcher;

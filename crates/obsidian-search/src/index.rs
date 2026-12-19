@@ -76,6 +76,7 @@ impl Metadata {
 /// proportional to the changed document, including removal of stale variants.
 #[derive(Default)]
 pub struct Index {
+    pub(crate) graphs: HashMap<String, crate::links::Graph>,
     pub(crate) docs: HashMap<Arc<FileId>, Document>,
     pub(crate) postings: HashMap<String, HashMap<Arc<FileId>, Posting>>,
     pub(crate) forms: HashMap<String, HashSet<String>>,

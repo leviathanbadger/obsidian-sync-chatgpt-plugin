@@ -47,6 +47,20 @@ pub struct WatchedIndex {
 }
 
 impl WatchedIndex {
+    /// All paths, revisions and excerpts in one response share one read lock.
+    pub fn with_links<T>(
+        &self,
+        vault: &str,
+        read: impl FnOnce(crate::links::View<'_>) -> Result<T, &'static str>,
+    ) -> Result<T, &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        let graph = state.index.graphs.get(vault).ok_or("Unknown vault")?;
+        if state.status[vault].stale() {
+            return Err("Link index unavailable during an incomplete scan");
+        }
+        read(crate::links::View::new(&state.index, graph))
+    }
+
     pub fn start(vaults: Arc<MountedVaults>) -> io::Result<Self> {
         Self::configured(vaults, POLL_INTERVAL, None)
     }
@@ -308,7 +322,51 @@ impl Watcher {
             hex
         };
         let mut changed = !changes.is_empty() || !touched.is_empty();
+        // Only this watcher changes the document set. The image worker can
+        // update captions concurrently without affecting link resolution.
+        let rebuild = {
+            let state = self.state.read().unwrap();
+            !changes.is_empty()
+                || state
+                    .status
+                    .get(name)
+                    .is_none_or(|s| s.eligible_files != eligible)
+                || state
+                    .index
+                    .graphs
+                    .get(name)
+                    .is_none_or(|g| g.attachments != snapshot.attachments)
+        };
+        let graph = if rebuild {
+            let mut notes: HashMap<_, _> = self
+                .state
+                .read()
+                .unwrap()
+                .index
+                .docs
+                .iter()
+                .filter(|(id, _)| {
+                    id.vault == name && current.get(&id.path).is_some_and(|e| e.digest.is_some())
+                })
+                .filter_map(|(id, doc)| Some((id.clone(), doc.metadata.structure.clone()?)))
+                .collect();
+            for (id, _, metadata) in &changes {
+                if let Some(structure) = &metadata.structure {
+                    notes.insert(Arc::new(id.clone()), structure.clone());
+                }
+            }
+            Some(crate::links::Graph::build(
+                notes.into_iter(),
+                snapshot.attachments,
+            ))
+        } else {
+            None
+        };
         let mut state = self.state.write().unwrap();
+        if let Some(graph) = graph {
+            changed |= state.index.graphs.contains_key(name);
+            state.index.graphs.insert(name.to_owned(), graph);
+        }
         for (id, modified) in touched {
             if let Some(doc) = state.index.docs.get_mut(&id) {
                 doc.metadata.modified = Some(modified);

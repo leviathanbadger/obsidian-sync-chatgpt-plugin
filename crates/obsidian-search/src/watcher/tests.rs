@@ -2,6 +2,8 @@ use super::*;
 use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
+mod links;
+
 #[test]
 fn filtered_search_observes_time_boundaries_and_edited_metadata() {
     use crate::Filters;

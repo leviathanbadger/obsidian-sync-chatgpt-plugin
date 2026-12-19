@@ -11,6 +11,10 @@ obsidian-vaults.workspace = true
 moult.workspace = true
 sha2.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+schemars.workspace = true
+percent-encoding.workspace = true
+url.workspace = true
 strsim.workspace = true
 unicode-normalization.workspace = true
 

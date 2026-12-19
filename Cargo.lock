@@ -1227,11 +1227,15 @@ dependencies = [
  "obsidian-images",
  "obsidian-markdown",
  "obsidian-vaults",
+ "percent-encoding",
+ "schemars",
+ "serde",
  "serde_json",
  "sha2",
  "strsim",
  "tempfile",
  "unicode-normalization",
+ "url",
 ]
 
 [[package]]

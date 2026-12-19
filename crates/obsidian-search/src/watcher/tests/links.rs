@@ -1,0 +1,191 @@
+use super::*;
+
+#[test]
+fn links_follow_files_fragments_and_aliases_in_one_vault() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    fs::create_dir_all(root.join("Folder")).unwrap();
+    let path = "Folder/Start.md";
+    fs::write(
+        root.join(path),
+        concat!(
+            "# Home\n[[Place#Main#Next|Station]]\n![[Place#^key]]\n",
+            "[Plan](../The%20Plan.md#Next)\n[[#Home]]\n![[Sheet.pdf#page=2]]\n",
+            "[[Unknown]] [[OtherVaultOnly]] ![icon](icon.png)\n",
+            "[[.obsidian/config]] [hidden](%2Ehidden.md)\n",
+            "[Site](https://example.org/test?x=1) ![image](data:image/png;base64,AAAA)\n"
+        ),
+    )
+    .unwrap();
+    fs::write(
+        root.join("The Plan.md"),
+        "---\naliases: [Place]\n---\n# Main\n## Next\nwords ^key\n# Another\n## Next\n[[End]]",
+    )
+    .unwrap();
+    fs::write(root.join("Sheet.pdf"), [0; 1024]).unwrap();
+    fs::write(root.join("icon.png"), [0; 16]).unwrap();
+    fs::write(root.join("End.md"), "beyond one hop").unwrap();
+    fs::write(
+        root.join("Incoming.md"),
+        "Intro\n[[Folder/Start]] line\n[[Folder/Start]]",
+    )
+    .unwrap();
+    fs::write(tmp.path().join("B/OtherVaultOnly.md"), "[[Folder/Start]]").unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |view| {
+            let links = view.links(path, None, false, 0, 50)?.links;
+            assert_eq!(links.len(), 10);
+            let first = &links[0];
+            assert_eq!(first.resolution.path.as_deref(), Some("The Plan.md"));
+            assert_eq!(first.line, 2);
+            assert_eq!(first.resolution.range.as_ref().unwrap().start_line, 5);
+            assert!(links[1].embed);
+            assert_eq!(links[1].resolution.range.as_ref().unwrap().end_line, 6);
+            assert_eq!(links[2].resolution.status, "ambiguous_fragment");
+            assert_eq!(links[2].resolution.candidate_ranges.len(), 2);
+            assert_eq!(links[3].resolution.path.as_deref(), Some(path));
+            assert_eq!(links[4].resolution.kind, Some("attachment"));
+            assert_eq!(links[5].resolution.status, "unresolved");
+            assert_eq!(links[6].resolution.status, "unresolved");
+            assert_eq!(links[7].image_index, Some(0));
+            assert_eq!(links[8].resolution.target, "https://example.org/test");
+            assert_eq!(links[9].resolution.target, "data:[omitted]");
+            for raw in [
+                "../.obsidian/config",
+                "../../OtherVaultOnly",
+                "%2E%2E/%2E%2E/file",
+                "file:///file.md",
+            ] {
+                assert!(view.resolve(Some(path), raw, None).is_err());
+            }
+            let anchor = view.resolve(Some(path), "[[place#Missing|label]]", None)?;
+            assert_eq!(anchor.status, "missing_fragment");
+            assert_eq!(
+                view.resolve(Some(path), "[Plan](../The%20Plan.md#%5Ekey)", None)?
+                    .status,
+                "resolved"
+            );
+            assert!(view.links(path, Some("old"), false, 0, 1).is_err());
+            assert!(view.context(path, None, 21).is_err());
+            let incoming = view.links(path, None, true, 0, 2)?;
+            assert!(incoming.more);
+            assert_eq!(incoming.links[0].source_path, path);
+            assert_eq!(incoming.links[1].source_path, "Incoming.md");
+            assert_eq!(view.links(path, None, true, 2, 2)?.links[0].line, 3);
+            assert_eq!(view.links("The Plan.md", None, true, 0, 20)?.links.len(), 3);
+            assert_eq!(view.links("Sheet.pdf", None, true, 0, 20)?.links.len(), 1);
+            let context = view.context(path, None, 20)?;
+            assert_eq!(context.unresolved_count, 2);
+            assert_eq!(context.neighbors.len(), 4);
+            assert!(!context.excerpt.contains("AAAA"));
+            assert!(
+                !context
+                    .neighbors
+                    .iter()
+                    .any(|n| n.path == "End.md" || n.path == path)
+            );
+            let plan = context
+                .neighbors
+                .iter()
+                .find(|n| n.path == "The Plan.md")
+                .unwrap();
+            assert_eq!(plan.line, Some(5));
+            assert!(plan.excerpt.as_ref().unwrap().starts_with("## Next"));
+            let incoming = &view.context(path, None, 1)?;
+            assert!(incoming.more_neighbors);
+            assert_eq!(incoming.neighbors.len(), 1);
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn rename_alias_change_and_attachment_refresh_replace_both_directions() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    fs::write(
+        root.join("Home.md"),
+        "[[Old]] [[New]] [[Office]] [[picture.png]]",
+    )
+    .unwrap();
+    fs::write(root.join("Old.md"), "---\naliases: [Office]\n---\n[[Home]]").unwrap();
+    watcher.refresh(&vaults);
+    let check = |expected: [&str; 4], target: &str, incoming: usize| {
+        search
+            .with_links("A", |view| {
+                let rows = view.links("Home.md", None, false, 0, 10)?.links;
+                let paths: Vec<_> = rows
+                    .iter()
+                    .map(|r| r.resolution.path.as_deref().unwrap_or("-"))
+                    .collect();
+                assert_eq!(paths, expected);
+                assert_eq!(view.links(target, None, true, 0, 10)?.links.len(), incoming);
+                Ok(())
+            })
+            .unwrap();
+    };
+    check(["Old.md", "-", "Old.md", "-"], "Old.md", 2);
+    fs::rename(root.join("Old.md"), root.join("New.md")).unwrap();
+    watcher.refresh(&vaults);
+    check(["-", "New.md", "New.md", "-"], "New.md", 2);
+    search
+        .with_links("A", |view| {
+            let ctx = view.context("Home.md", None, 3)?;
+            assert_eq!(ctx.neighbors.len(), 1);
+            assert_eq!(ctx.neighbors[0].direction, "both");
+            Ok(())
+        })
+        .unwrap();
+    fs::write(root.join("New.md"), "Updated").unwrap();
+    watcher.refresh(&vaults);
+    check(["-", "New.md", "-", "-"], "New.md", 1);
+    let before = search.status("A").unwrap().generation;
+    fs::write(root.join("picture.png"), [0, 1]).unwrap();
+    watcher.refresh(&vaults);
+    assert!(search.status("A").unwrap().generation > before);
+    check(["-", "New.md", "-", "picture.png"], "picture.png", 1);
+    fs::remove_file(root.join("picture.png")).unwrap();
+    fs::remove_file(root.join("New.md")).unwrap();
+    watcher.refresh(&vaults);
+    check(["-", "-", "-", "-"], "Home.md", 0);
+}
+
+#[test]
+fn competing_short_names_and_aliases_never_create_guessed_backlinks() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    for folder in ["First", "Second"] {
+        fs::create_dir(root.join(folder)).unwrap();
+        fs::write(
+            root.join(folder).join("Map.md"),
+            "---\nalias: Chart\n---\n[[Map]]",
+        )
+        .unwrap();
+    }
+    fs::write(root.join("Index.md"), "[[Map]] [[Chart]]").unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |v| {
+            for row in v.links("Index.md", None, false, 0, 5)?.links {
+                assert_eq!(row.resolution.status, "ambiguous");
+                assert_eq!(
+                    row.resolution.candidate_paths,
+                    ["First/Map.md", "Second/Map.md"]
+                );
+            }
+            let back = v.links("First/Map.md", None, true, 0, 5)?;
+            assert_eq!(back.links.len(), 1);
+            assert_eq!(back.links[0].source_path, "First/Map.md");
+            Ok(())
+        })
+        .unwrap();
+    fs::remove_file(root.join("Second/Map.md")).unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |v| {
+            assert_eq!(v.links("First/Map.md", None, true, 0, 5)?.links.len(), 3);
+            Ok(())
+        })
+        .unwrap();
+}

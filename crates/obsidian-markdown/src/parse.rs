@@ -60,6 +60,7 @@ impl Structure {
         result.frontmatter = frontmatter;
         let markdown = &markdown[body..];
         let offset = text.len() - markdown.len();
+        result.body_start = offset;
         result.collect_property_tags();
         let mut link_depth = 0usize;
         let mut hidden_target = None;
