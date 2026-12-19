@@ -9,7 +9,7 @@ import unittest
 from unittest.mock import Mock
 
 from report import evaluate, frontier, paired_interval, report
-from run import Ledger, Runner, caption_request, charge, keys, load, matrix, parse, review_request
+from run import Ledger, Runner, caption_request, charge, credentials, keys, load, matrix, parse, review_request
 
 
 def response(text, finish="stop"):
@@ -58,6 +58,17 @@ class BenchmarkTests(unittest.TestCase):
         self.assertNotEqual(ck, keys(cfg, *self.cell)[0])
         self.assertNotEqual(gk, keys(cfg, *self.cell)[1])
         self.assertNotEqual(ck, keys(self.cfg, *self.cell[:3], 123)[0])
+
+    def test_secret_diagnostics_are_private(self):
+        with TemporaryDirectory() as folder:
+            secret = Path(folder) / "fixture.yaml"
+            secret.write_text("stringData: {apiKey: REPLACE_ME}")
+            self.assertFalse(credentials(secret))
+            secret.write_text("stringData: {apiKey: 'fixture}\n")
+            with self.assertRaises(SystemExit) as err:
+                credentials(secret)
+            self.assertNotIn("fixture", str(err.exception))
+            self.assertTrue(err.exception.__suppress_context__)
 
     def test_cost_accounts_for_writes_and_reads_without_double_billing(self):
         usage = {"prompt_tokens": 1000, "completion_tokens": 250,

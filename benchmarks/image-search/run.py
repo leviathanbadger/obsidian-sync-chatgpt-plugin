@@ -211,13 +211,20 @@ def keys(cfg, case, model, prompt, limit):
 
 def credentials(path):
     if path:
-        with open(path, encoding="utf-8-sig") as stream:
-            values = [d["stringData"]["apiKey"] for d in yaml.safe_load_all(stream)
-                      if d and "apiKey" in d.get("stringData", {})]
-        if len(values) != 1:
+        try:
+            with open(path, encoding="utf-8-sig") as stream:
+                values = [d["stringData"]["apiKey"] for d in yaml.safe_load_all(stream)
+                          if isinstance(d, dict) and isinstance(d.get("stringData"), dict)
+                          and "apiKey" in d["stringData"]]
+        except (OSError, UnicodeError, yaml.YAMLError):
+            # PyYAML diagnostics may include an entire line from the Secret.
+            raise SystemExit("Cannot read the supplied Secret file") from None
+        if len(values) != 1 or not isinstance(values[0], str):
             raise SystemExit("Expected exactly one stringData.apiKey")
-        return values[0].strip()
-    return os.environ.get("OPENAI_API_KEY")
+        key = values[0].strip()
+    else:
+        key = os.environ.get("OPENAI_API_KEY", "").strip()
+    return key if key != "REPLACE_ME" else ""
 
 
 class Runner:
