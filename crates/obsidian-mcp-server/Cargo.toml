@@ -5,12 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+mcp-probe.workspace = true
 obsidian-search.workspace = true
 obsidian-vaults.workspace = true
 rmcp = { workspace = true, features = ["macros"] }
 serde.workspace = true
 tokio.workspace = true
-uuid.workspace = true
 
 [lints]
 workspace = true

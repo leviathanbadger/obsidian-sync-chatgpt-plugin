@@ -9,6 +9,9 @@ Docker Compose publishes Streamable HTTP at `http://127.0.0.1:8765/mcp`.
 **Any local client that can reach this endpoint can read vault text without
 credentials.** Keep it on loopback. Do not publish it through a tunnel.
 
+For an end-to-end ChatGPT connection test, use the separate
+[echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
+
 ## Read-only tools
 
 | Tool | Example arguments | Result |
@@ -79,6 +82,8 @@ HTTP dependency.
 | Member | Responsibility |
 | --- | --- |
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
+| [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
+| [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
 | [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |
@@ -138,7 +143,7 @@ a second temporary container on a random loopback port with synthetic
 notes for file reads, pagination, daily notes, batch limits and error cases.
 It also checks startup search and host-side creation, editing, renaming and
 deletion without touching your notes.
-This verifies local operation only. ChatGPT and tunnel access remain untested.
+This verifies local operation only. The web test is separate.
 
 After editing either YAML file, recreate the service to apply the changes.
 
@@ -149,3 +154,50 @@ docker compose up -d --force-recreate
 Inspect the receipt log with `docker compose logs mcp`. Stop and remove the
 local service with `docker compose down`. The host vaults and YAML files remain
 in place.
+
+## Secure MCP Tunnel probe
+
+Use the [OpenAI Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)
+and the [official Windows client](https://github.com/openai/tunnel-client/releases/latest).
+The client starts a separate Rust process over stdio. Its only tool is
+`echo_probe`. It has no dependency on the vault server, Docker or Kubernetes.
+Leave the Obsidian HTTP endpoint out of this profile.
+
+1. In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels),
+   associate the tunnel with the owning organization and intended ChatGPT
+   workspace. The runtime key needs Tunnels Read and Use in that organization.
+2. From the repository root, build and test the probe. Set `$client` to the
+   verified executable. Create the profile once, using the actual tunnel ID.
+
+```powershell
+cargo build --locked -p tunnel-probe
+python tests/tunnel_probe.py
+$client = 'C:\path\to\tunnel-client.exe'
+& $client help quickstart
+$probe = (Resolve-Path .\target\debug\tunnel-probe.exe).Path.Replace('\', '/')
+& $client init --profile-dir .\target\tunnel-probe --profile obsidian-echo --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' --mcp-command $probe --health-listen-addr '127.0.0.1:0'
+python tools/run_tunnel_probe.py $client
+```
+
+3. Enter a runtime API key at the hidden prompt. The launcher supplies it
+   through the client process environment, runs `doctor`, then starts `run`
+   if the checks pass. Keep the window open. The generated profile references
+   an environment variable. Never put the key in the profile, a command or chat.
+4. In [ChatGPT Plugins](https://chatgpt.com/plugins), add a custom MCP server
+   named **Local Echo Probe**. Choose **Tunnel**, select the associated tunnel,
+   and select **No authentication** for the probe. Review the warning and
+   install the plugin. Confirm that the only tool is `echo_probe`.
+5. Open a new chat on chatgpt.com, select the plugin, and ask it to call
+   `echo_probe` with a fresh non-sensitive nonce. Request both the nonce and
+   the receipt ID. Compare the ID against a **new** entry on this machine.
+
+```powershell
+Get-Content .\target\debug\tunnel-probe.receipts.log -Tail 5
+```
+
+Local tests also generate receipts. A successful health check or an echoed
+nonce alone cannot establish that the web call reached this machine.
+Press **Ctrl+C** in the launcher window to stop the client and its stdio
+child. This leaves the local Compose service alone. The profile, health URL
+and receipt log are in the ignored `target` directory and removed by
+`cargo clean`.

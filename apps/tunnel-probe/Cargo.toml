@@ -1,0 +1,13 @@
+[package]
+name = "tunnel-probe"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mcp-probe.workspace = true
+rmcp = { workspace = true, features = ["macros", "transport-io"] }
+tokio.workspace = true
+
+[lints]
+workspace = true

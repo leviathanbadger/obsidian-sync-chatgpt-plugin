@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use mcp_probe::{Probe, Receipt};
 use obsidian_search::WatchedIndex;
 use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
@@ -11,7 +12,6 @@ use rmcp::{
 
 use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
-    echo_probe::{Probe, Receipt},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
     search::{SearchNotes, SearchResults},
     vaults::VaultList,

@@ -5,9 +5,11 @@ use serde::Serialize;
 use uuid::Uuid;
 
 #[derive(Serialize, schemars::JsonSchema)]
-pub(crate) struct Receipt {
+pub struct Receipt {
     nonce: String,
     receipt_id: String,
+    #[serde(skip)]
+    timestamp: u64,
 }
 
 impl Receipt {
@@ -17,7 +19,19 @@ impl Receipt {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        eprintln!("timestamp={timestamp} receipt_id={receipt_id}");
-        Self { nonce, receipt_id }
+        let receipt = Self {
+            nonce,
+            receipt_id,
+            timestamp,
+        };
+        eprintln!("{}", receipt.log_entry());
+        receipt
+    }
+
+    pub fn log_entry(&self) -> String {
+        format!(
+            "timestamp={} receipt_id={}",
+            self.timestamp, self.receipt_id
+        )
     }
 }

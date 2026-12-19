@@ -1,0 +1,13 @@
+[package]
+name = "mcp-probe"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+rmcp.workspace = true
+serde.workspace = true
+uuid.workspace = true
+
+[lints]
+workspace = true

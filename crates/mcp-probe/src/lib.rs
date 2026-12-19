@@ -1,18 +1,18 @@
 mod receipt;
 
-pub(crate) use receipt::Receipt;
+pub use receipt::Receipt;
 use rmcp::schemars;
 use serde::Deserialize;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Probe {
+pub struct Probe {
     #[schemars(length(min = 1, max = 64))]
     nonce: String,
 }
 
 impl Probe {
-    pub(crate) fn run(self) -> Result<Receipt, String> {
+    pub fn run(self) -> Result<Receipt, String> {
         if self.nonce.trim().is_empty() || self.nonce.chars().count() > 64 {
             return Err("Expected a non-blank nonce of 1-64 characters".into());
         }
