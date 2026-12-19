@@ -14,7 +14,12 @@ use obsidian_vaults::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Instant;
-use std::{collections::BTreeMap, fs, path::PathBuf, time::Duration};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    path::PathBuf,
+    time::Duration,
+};
 
 const DEFAULT_PROMPT: &str = "Act as a careful visual archivist. Start with what distinguishes \
                               this image from similar ones. Describe the setting, subjects, \
@@ -121,6 +126,7 @@ struct VaultAnalysis {
 }
 
 pub struct Analyzer {
+    private_hosts: BTreeSet<String>,
     settings: BTreeMap<String, VaultAnalysis>,
     cache: ResultCache,
     key_file: PathBuf,
@@ -157,6 +163,7 @@ impl Analyzer {
         settings: BTreeMap<String, Settings>,
         key_file: PathBuf,
         invalidate_on_change: bool,
+        remote: Option<&crate::RemoteImages>,
     ) -> Result<Self, &'static str> {
         let mut prepared = BTreeMap::new();
         for (name, Settings::OpenAi(chat)) in settings {
@@ -170,12 +177,19 @@ impl Analyzer {
             ResultCache::configured().map_err(|_| "Image analysis requires a Redis socket")?;
         read_key(&key_file).ok_or("Missing or invalid OpenAI key file")?;
         Ok(Self {
+            private_hosts: remote
+                .map(|r| r.private_hosts().clone())
+                .unwrap_or_default(),
             settings: prepared,
             cache,
             key_file,
             client: ChatClient::new()?,
             paused: None,
         })
+    }
+
+    pub fn private_hosts(&self) -> &BTreeSet<String> {
+        &self.private_hosts
     }
 
     pub fn enabled(&self, vault: &str) -> bool {
@@ -200,6 +214,9 @@ impl Analyzer {
         activity: &mut Activity,
     ) -> Result<String, String> {
         let VaultAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
+        if !source.can_analyze(&self.private_hosts) {
+            return Err("private_image".into());
+        }
         let picture = source.picture(vault);
         let input = match source {
             Source::Remote(url) => url.as_bytes(),

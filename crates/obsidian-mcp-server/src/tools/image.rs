@@ -1,5 +1,5 @@
 use super::note::Note;
-use obsidian_images::Picture;
+use obsidian_images::{Picture, RemoteImages};
 use obsidian_search::WatchedIndex;
 use obsidian_vaults::{FileId, Vault};
 use rmcp::{
@@ -37,15 +37,24 @@ pub(crate) struct ReadImage {
 }
 
 impl ReadImage {
-    pub fn run(self, vault: &Vault, search: &WatchedIndex) -> Result<CallToolResult, String> {
+    pub fn run(
+        self,
+        vault: &Vault,
+        search: &WatchedIndex,
+        remote: Option<&RemoteImages>,
+    ) -> Result<CallToolResult, String> {
         let picture = if let Some(i) = self.image_index {
             let file = FileId {
-                vault: self.vault,
+                vault: self.vault.clone(),
                 path: self.path.clone(),
             };
             let note = Note::read(vault, search, file, self.revision)?;
             let image = note.structure.images.get(i).ok_or("Unknown image index")?;
-            Picture::read_embed(vault, &self.path, image)?
+            Picture::read_embed(vault, &self.path, image, |url| {
+                remote
+                    .ok_or("Remote image reads are disabled.")?
+                    .fetch(&self.vault, url)
+            })?
         } else {
             if self.revision.is_some() {
                 return Err("Use a note revision only with image_index.".into());

@@ -72,6 +72,7 @@ pub(super) async fn serve(
     vaults: MountedVaults,
     headless: BTreeSet<String>,
     analyzer: Option<obsidian_images::Analyzer>,
+    remote: Option<obsidian_images::RemoteImages>,
     metrics: bool,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
@@ -83,7 +84,8 @@ pub(super) async fn serve(
             Server::with_analysis(vaults, analyzer)
         }) => result??,
     }
-    .with_sync_status(status, headless);
+    .with_sync_status(status, headless)
+    .with_remote_images(remote);
     let (server, monitor) = if metrics {
         let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 9091)).await?;
         let server = server.with_metrics().map_err(io::Error::other)?;

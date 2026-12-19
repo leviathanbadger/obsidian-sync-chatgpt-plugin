@@ -16,7 +16,14 @@ impl Picture {
         Self::checked(image_type(path)?, vault.read_image_bytes(path).ok()?)
     }
 
-    fn checked(declared: &str, bytes: Vec<u8>) -> Option<Self> {
+    pub(crate) fn checked(declared: &str, bytes: Vec<u8>) -> Option<Self> {
+        let picture = Self::from_bytes(bytes)?;
+        declared
+            .eq_ignore_ascii_case(picture.mime)
+            .then_some(picture)
+    }
+
+    pub(crate) fn from_bytes(bytes: Vec<u8>) -> Option<Self> {
         if bytes.len() as u64 > MAX_IMAGE_BYTES {
             return None;
         }
@@ -27,9 +34,7 @@ impl Picture {
             [82, 73, 70, 70, _, _, _, _, 87, 69, 66, 80, ..] => "image/webp",
             _ => return None,
         };
-        declared
-            .eq_ignore_ascii_case(mime)
-            .then_some(Self { mime, bytes })
+        Some(Self { mime, bytes })
     }
 
     fn inline(data: &str) -> Option<Self> {
@@ -54,9 +59,10 @@ impl Picture {
         vault: &Vault,
         note: &str,
         image: &Image,
-    ) -> Result<Option<Self>, &'static str> {
+        fetch: impl FnOnce(&str) -> Result<Picture, String>,
+    ) -> Result<Option<Self>, String> {
         match Reference::parse(image) {
-            Some(Reference::Remote(_)) => Err("Remote URLs cannot be fetched by read_image."),
+            Some(Reference::Remote(url)) => fetch(&url).map(Some),
             Some(Reference::Data(data)) => Ok(data
                 .split_once(':')
                 .and_then(|(_, body)| Self::inline(body))),
@@ -110,7 +116,7 @@ impl<'a> Reference<'a> {
             if scheme.eq_ignore_ascii_case("data") {
                 return Some(Self::Data(&image.target));
             }
-            // Pass the URL through as image_url. Never issue an HTTP request to it here.
+            // Parsing and indexing must never initiate a network request.
             if !rest.starts_with("//") || target.len() > 8192 {
                 return None;
             }
@@ -234,7 +240,7 @@ mod tests {
             let structure = Structure::parse(&format!("![]({target})"));
             let image = &structure.images[0];
             let source = catalog.resolve("Folder/Test.md", image);
-            let live = Picture::read_embed(v, "Folder/Test.md", image);
+            let live = Picture::read_embed(v, "Folder/Test.md", image, |_| Err("remote".into()));
             assert_eq!(live.is_err(), matches!(&source, Some(Source::Remote(_))));
             assert_eq!(
                 live.ok().flatten().map(|p| p.bytes),

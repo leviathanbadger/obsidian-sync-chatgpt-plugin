@@ -6,6 +6,8 @@ services:
     ports:
       - "127.0.0.1:8765:8765"
     read_only: true
+    tmpfs:
+      - /run/obsidian-images:size=128m,uid=65532,gid=65532,mode=0700,noexec,nosuid,nodev
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true

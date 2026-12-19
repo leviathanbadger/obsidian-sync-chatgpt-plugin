@@ -19,20 +19,7 @@ pub(super) struct ChatClient {
 
 impl ChatClient {
     pub(super) fn new() -> Result<Self, &'static str> {
-        // The slim reader image does not require a system CA bundle.
-        let tls = rustls::ClientConfig::builder_with_provider(
-            rustls::crypto::aws_lc_rs::default_provider().into(),
-        )
-        .with_safe_default_protocol_versions()
-        .map_err(|_| "Cannot initialize OpenAI TLS")?
-        .with_root_certificates(rustls::RootCertStore::from_iter(
-            webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
-        ))
-        .with_no_client_auth();
-        let http = reqwest::Client::builder()
-            .tls_backend_preconfigured(tls)
-            .redirect(reqwest::redirect::Policy::none())
-            .retry(reqwest::retry::never())
+        let http = crate::transport::client()?
             .timeout(Duration::from_secs(45))
             .build()
             .map_err(|_| "Cannot initialize OpenAI transport")?;

@@ -89,7 +89,12 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("/etc/obsidian-mcp", targets)
         self.assertTrue(any(path.startswith("/vaults/") for path in targets))
         for mount in mounts:
-            self.assertTrue(mount["readOnly"])
+            if mount["name"] == "remote-images":
+                self.assertEqual(mount["mountPath"], "/run/obsidian-images")
+                volume, = (v for v in deployment()["volumes"] if v["name"] == "remote-images")
+                self.assertEqual(volume["emptyDir"]["sizeLimit"], "128Mi")
+            else:
+                self.assertTrue(mount["readOnly"])
         tcp = kube("exec", "deployment/obsidian-mcp", "-c", "reader", "--", "cat", "/proc/net/tcp")
         expected = ["0100007F:223D"]
         if any(p["name"] == "metrics" for p in container.get("ports", [])):
@@ -158,7 +163,7 @@ class LocalMcp(unittest.TestCase):
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
-            self.assertFalse(tool["annotations"]["openWorldHint"])
+            self.assertEqual(tool["annotations"]["openWorldHint"], tool["name"] == "read_image")
 
         def call(name, **arguments):
             return rpc("tools/call", {"name": name, "arguments": arguments})["result"]

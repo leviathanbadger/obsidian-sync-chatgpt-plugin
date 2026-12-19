@@ -3,9 +3,12 @@ pub const MAX_CAPTION_BYTES: usize = 16 * 1024;
 
 mod openai;
 mod preview;
+mod remote;
 mod source;
+mod transport;
 pub use openai::{Analyzer, Settings};
 pub use preview::Preview;
+pub use remote::{RemoteImages, RemoteOrigin};
 pub use source::{Catalog, Picture, Source};
 
 /// Cumulative work for one vault, separate from the current set of embeds.

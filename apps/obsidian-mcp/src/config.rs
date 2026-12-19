@@ -1,4 +1,4 @@
-use obsidian_images::{Analyzer, Settings};
+use obsidian_images::{Analyzer, RemoteImages, RemoteOrigin, Settings};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
@@ -24,6 +24,8 @@ struct Config {
     headless: BTreeSet<String>,
     #[serde(default, rename = "imageAnalysis")]
     images: BTreeMap<String, Settings>,
+    #[serde(default, rename = "remoteImages")]
+    remote: BTreeMap<String, Vec<RemoteOrigin>>,
     #[serde(
         default = "default_invalidation",
         rename = "invalidateImageCacheOnSettingsChange"
@@ -42,6 +44,7 @@ pub(super) struct Parsed {
     pub vaults: Vaults,
     pub headless: BTreeSet<String>,
     pub analyzer: Option<Analyzer>,
+    pub remote: Option<RemoteImages>,
 }
 pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
     // Keep private YAML values out of startup errors.
@@ -60,6 +63,21 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
     {
         return Err("Unknown image analysis vault in config.yaml".into());
     }
+    let remote = if config.remote.is_empty() {
+        None
+    } else {
+        if !config
+            .remote
+            .keys()
+            .all(|name| config.vaults.contains(name))
+        {
+            return Err("Unknown remoteImages vault in config.yaml".into());
+        }
+        Some(RemoteImages::new(
+            config.remote,
+            std::path::Path::new("/run/obsidian-images"),
+        )?)
+    };
     let analyzer = if config.images.is_empty() {
         None
     } else {
@@ -73,6 +91,7 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
             config.images,
             key,
             config.invalidate_on_change,
+            remote.as_ref(),
         )?)
     };
     Ok(Parsed {
@@ -80,6 +99,7 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
         analyzer,
+        remote,
     })
 }
 

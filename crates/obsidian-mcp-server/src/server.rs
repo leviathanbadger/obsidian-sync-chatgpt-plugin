@@ -4,7 +4,7 @@ mod metrics;
 use std::{collections::BTreeSet, sync::Arc};
 
 use mcp_probe::{Probe, Receipt};
-use obsidian_images::Analyzer;
+use obsidian_images::{Analyzer, RemoteImages};
 use obsidian_search::WatchedIndex;
 use obsidian_sync::StatusReader;
 use obsidian_vaults::{FileId, MountedVaults, Vault, VaultError};
@@ -40,6 +40,7 @@ pub struct Server {
     sync_status: StatusReader,
     headless: Arc<BTreeSet<String>>,
     metrics: Option<Arc<metrics::Metrics>>,
+    remote: Option<Arc<RemoteImages>>,
 }
 
 impl Server {
@@ -63,7 +64,13 @@ impl Server {
             sync_status: StatusReader::default(),
             headless: Arc::default(),
             metrics: None,
+            remote: None,
         })
+    }
+
+    pub fn with_remote_images(mut self, remote: Option<RemoteImages>) -> Self {
+        self.remote = remote.map(Arc::new);
+        self
     }
 
     pub fn with_sync_status(mut self, reader: StatusReader, headless: BTreeSet<String>) -> Self {
@@ -391,20 +398,22 @@ impl Server {
     }
 
     #[tool(
-        description = "Read a local PNG, JPEG, WebP or GIF up to 8 MiB. Default auto returns a \
+        description = "Read a PNG, JPEG, WebP or GIF up to 8 MiB. Default auto returns a \
                        labeled preview above 5 MiB. Use preview for smaller responses or original \
                        for exact bytes where the transport allows. \
                        Supply a vault and image path, or a note path with image_index and optional \
-                       note revision for a local or inline embed. Never fetches remote URLs.",
-        annotations(read_only_hint = true, open_world_hint = false)
+                       note revision. HTTP(S) requires a note embed and a vault-approved origin. \
+                       A cache miss contacts that host. Direct URLs are not accepted.",
+        annotations(read_only_hint = true, open_world_hint = true)
     )]
     async fn read_image(
         &self,
         Parameters(request): Parameters<ReadImage>,
     ) -> Result<CallToolResult, String> {
         let search = self.search.clone();
+        let remote = self.remote.clone();
         self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &search)
+            request.run(vault, &search, remote.as_deref())
         })
         .await
         .map(|Json(image)| image)

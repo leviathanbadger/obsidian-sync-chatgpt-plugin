@@ -25,6 +25,7 @@ fn retry_delay(reason: &str) -> Duration {
 
 #[derive(Default)]
 pub(super) struct Queue {
+    private_hosts: BTreeSet<String>,
     enabled: HashMap<String, (Files, usize)>,
     jobs: BTreeMap<Id, Arc<Job>>,
     order: BTreeSet<(Instant, Id)>,
@@ -35,6 +36,12 @@ pub(super) fn start(
     vaults: Arc<MountedVaults>,
     mut analyzer: Analyzer,
 ) -> io::Result<()> {
+    state
+        .write()
+        .unwrap()
+        .images
+        .private_hosts
+        .clone_from(analyzer.private_hosts());
     for name in vaults.keys() {
         let Some(limit) = analyzer.image_limit(name) else {
             continue;
@@ -164,7 +171,9 @@ impl Queue {
                 // even for missing links. All positions remain readable by index.
                 for (i, image) in note.images.iter().take(*limit).enumerate() {
                     let id = (file.clone(), i);
-                    let source = catalog.resolve(&file.path, image);
+                    let source = catalog
+                        .resolve(&file.path, image)
+                        .filter(|s| s.can_analyze(&self.private_hosts));
                     if let Some(job) = self.jobs.get(&id)
                         && Some(&job.source) == source.as_ref()
                     {

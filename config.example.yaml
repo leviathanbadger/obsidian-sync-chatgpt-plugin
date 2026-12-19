@@ -1,6 +1,14 @@
 vaults:
   - Example
 
+# Optional read_image origins by vault. Mount a private transient volume
+# writable by the reader at /run/obsidian-images.
+# remoteImages:
+#   Example:
+#     - origin: https://images.example.org
+#     - origin: http://photos.home.arpa:8080
+#       privateAddress: 192.168.1.50
+
 # Opt in to a separate, unauthenticated metrics listener on port 9091.
 metrics:
   enabled: false

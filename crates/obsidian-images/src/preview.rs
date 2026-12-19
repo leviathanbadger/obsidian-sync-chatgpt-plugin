@@ -31,24 +31,8 @@ impl Picture {
 }
 
 fn render(picture: &Picture) -> Result<Preview, &'static str> {
-    let format = ImageFormat::from_mime_type(picture.mime).ok_or(INVALID)?;
-    let mut reader = ImageReader::with_format(Cursor::new(&picture.bytes), format);
-    let mut limits = Limits::default();
-    limits.max_image_width = Some(16_384);
-    limits.max_image_height = Some(16_384);
-    limits.max_alloc = Some(MAX_DECODED_BYTES);
-    reader.limits(limits);
-    let mut decoder = reader.into_decoder().map_err(|_| INVALID)?;
-    let (w, h) = decoder.dimensions();
-    if w == 0
-        || h == 0
-        || u64::from(w) * u64::from(h) > MAX_PIXELS
-        || decoder.total_bytes() > MAX_DECODED_BYTES
-    {
-        return Err(INVALID);
-    }
-    let orientation = decoder.orientation().map_err(|_| INVALID)?;
-    let mut image = DynamicImage::from_decoder(decoder).map_err(|_| INVALID)?;
+    let (mut image, orientation) = decode(picture)?;
+    let (w, h) = (image.width(), image.height());
     if w.max(h) > EDGE {
         image = image.thumbnail(EDGE, EDGE);
     }
@@ -69,6 +53,35 @@ fn render(picture: &Picture) -> Result<Preview, &'static str> {
             bytes: bytes.into_inner(),
         },
     })
+}
+
+// Validate compressed bytes before storing or returning a remote response.
+pub(crate) fn validate_download(picture: &Picture) -> Result<(), crate::remote::Failure> {
+    use crate::remote::Failure;
+    let _permit = DECODER.try_lock().map_err(|_| Failure::Busy)?;
+    decode(picture).map(|_| ()).map_err(|_| Failure::Invalid)
+}
+
+fn decode(picture: &Picture) -> Result<(DynamicImage, image::metadata::Orientation), &'static str> {
+    let format = ImageFormat::from_mime_type(picture.mime).ok_or(INVALID)?;
+    let mut reader = ImageReader::with_format(Cursor::new(&picture.bytes), format);
+    let mut limits = Limits::default();
+    limits.max_image_width = Some(16_384);
+    limits.max_image_height = Some(16_384);
+    limits.max_alloc = Some(MAX_DECODED_BYTES);
+    reader.limits(limits);
+    let mut decoder = reader.into_decoder().map_err(|_| INVALID)?;
+    let (w, h) = decoder.dimensions();
+    if w == 0
+        || h == 0
+        || u64::from(w) * u64::from(h) > MAX_PIXELS
+        || decoder.total_bytes() > MAX_DECODED_BYTES
+    {
+        return Err(INVALID);
+    }
+    let orientation = decoder.orientation().map_err(|_| INVALID)?;
+    let image = DynamicImage::from_decoder(decoder).map_err(|_| INVALID)?;
+    Ok((image, orientation))
 }
 
 #[cfg(test)]
