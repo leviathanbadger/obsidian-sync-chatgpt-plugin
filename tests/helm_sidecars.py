@@ -1,6 +1,9 @@
 """Deploy two isolated synthetic Headless clients in mcp without any real secrets."""
 from contextlib import ExitStack
+import base64
 import json
+import struct
+import zlib
 from pathlib import Path
 import subprocess
 import sys
@@ -129,6 +132,12 @@ def validate_chart(cli, vaults):
         ).returncode
 
     desktop = [{"name": "Example", "hostPath": "/tmp/example"}]
+    origin = {"origin": "https://images.example.org"}
+    remote = [dict(desktop[0], remoteImages=[origin])]
+    assert render(remote, redis={"enabled": False}, kube_version="1.28.0") == 0
+    for invalid in [[], [origin, origin], [{"origin": "file:///tmp/a"}],
+                    [{"origin": "http://user@example.org"}], [dict(origin, privateAddress="127.0.0.1")]]:
+        assert render([dict(desktop[0], remoteImages=invalid)]) != 0
     for headless, entries in ((False, desktop), (True, vaults)):
         for redis in (False, True):
             options = {"redis": {"enabled": redis}}
@@ -185,6 +194,56 @@ def validate_chart(cli, vaults):
         assert render([dict(first, headless={**first["headless"], "dailyNotes": layout})]) != 0
 
 
+def fixture_png():
+    # A solid red test pattern, without a descriptive filename or alt text.
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
+            + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff\0\0" * 128) * 128))
+            + chunk(b"IEND", b""))
+
+
+def start_origin(name, image, cleanup):
+    # A separate synthetic pod, no service or host port and no vault mounts.
+    program = (Path(__file__).parent / "image-origin.cjs").read_text(encoding="utf-8")
+    pod = {"apiVersion": "v1", "kind": "Pod", "metadata": {"name": name}, "spec": {
+        "automountServiceAccountToken": False, "restartPolicy": "Never", "terminationGracePeriodSeconds": 1,
+        "containers": [{"name": "origin", "image": image, "imagePullPolicy": "Never",
+                        "command": ["node", "-e", program, base64.b64encode(fixture_png()).decode()],
+                        "readinessProbe": {"tcpSocket": {"port": 8080}, "periodSeconds": 1},
+                        "securityContext": {"runAsUser": 1000, "allowPrivilegeEscalation": False,
+                                            "readOnlyRootFilesystem": True, "capabilities": {"drop": ["ALL"]}}}]
+    }}
+    subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(pod), text=True, check=True)
+    cleanup.callback(subprocess.run, [*KUBE, "delete", "pod", name, "--timeout=60s"], check=True)
+    smoke.kube("wait", "--for=condition=Ready", "pod/" + name, "--timeout=45s")
+    return smoke.kube("get", "pod", name, "-o", "jsonpath={.status.podIP}").strip()
+
+
+def verify_remote_images(call, origin):
+    path = "Notes/Images.md"
+    def fetch(index, vault="First", **kwargs):
+        return call("read_image", vault=vault, path=path, image_index=index, **kwargs)
+
+    assert fetch(0, vault="Second")["isError"]
+    assert fetch(0, revision="stale")["isError"]
+    assert call("read_image", vault="First", path="http://images.test:8080/ok")["isError"]
+    assert not smoke.kube("logs", origin).strip()
+    for _ in range(2):
+        result = fetch(0)
+        assert not result.get("isError"), result["content"][0].get("text")
+        block, = result["content"]
+        assert block["mimeType"] == "image/png" and base64.b64decode(block["data"]) == fixture_png()
+        assert len(fetch(0, mode="preview")["content"]) == 2
+        for index, reason in enumerate(["404", "302", "valid PNG", "valid PNG", "8 MiB", "8 MiB"], 1):
+            error = fetch(index)
+            assert error.get("isError") and reason in error["content"][0]["text"], (index, error.get("isError"))
+            assert "fixture" not in str(error) and "sensitive" not in str(error)
+    assert smoke.kube("logs", origin).splitlines() == ["ok", "missing", "redirect", "fake", "wrong", "big", "stream"]
+    print("One request per URL across repeated reads, including failures and redirects.", flush=True)
+
+
 def main():
     cli = deploy.helm()
     release = "obsidian-fixture-" + uuid.uuid4().hex[:10]
@@ -199,6 +258,9 @@ def main():
     deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
     worker = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
     with ExitStack() as cleanup:
+        origin = release + "-images"
+        address = start_origin(origin, worker, cleanup)
+        vaults[0]["remoteImages"] = [{"origin": "http://images.test:8080", "privateAddress": address}]
         for vault in vaults:
             resource = vault["headless"]["claimName"]
             for kind, data in [
@@ -228,8 +290,16 @@ def main():
         deployment = "deployment/" + release
         pod = json.loads(smoke.kube("get", deployment, "-o", "json"))["spec"]["template"]["spec"]
         mounts = pod["containers"][0]["volumeMounts"]
-        assert all(m["readOnly"] for m in mounts)
-        assert {m["name"] for m in mounts} == {"config", "vault-0", "vault-1", "status", "redis-socket"}
+        assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
+        assert {m["name"] for m in mounts if m.get("readOnly")} == {
+            "config", "vault-0", "vault-1", "status", "redis-socket"
+        }
+        assert [m for m in mounts if not m.get("readOnly")] == [
+            {"name": "remote-images", "mountPath": "/run/obsidian-images"}
+        ]
+        cache, = (v for v in pod["volumes"] if v["name"] == "remote-images")
+        assert cache["emptyDir"]["sizeLimit"] == "128Mi"
+        assert all(m["name"] != "remote-images" for c in pod["initContainers"] for m in c["volumeMounts"])
         redis = next(c for c in pod["containers"] if c["name"] == "redis")
         assert {m["name"] for m in redis["volumeMounts"]} == {"redis-socket", "redis-data"}
         assert all(not m["name"].startswith("redis") for c in pod["initContainers"] for m in c["volumeMounts"])
@@ -252,7 +322,7 @@ def main():
             assert read("get_sync_status")["ready"]
             assert call("read_image", vault=name, path="Notes/Test.png")["content"][0]["type"] == "image"
             nested = name == "Second"
-            assert read("get_index_status")["eligible_files"] == (3 if nested else 2)
+            assert read("get_index_status")["eligible_files"] == (4 if nested else 3)
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name
             outline = read("get_outline", path="Notes/Example.md")
             assert outline["line_count"] == 1 and not outline["headings"]
@@ -275,13 +345,14 @@ def main():
                     assert "content" not in days[1]
             found, = read("find_notes", query="Example")["notes"]
             assert found["path"] == "Notes/Example.md" and found["revision"] == outline["revision"]
-            assert len(read("list_recent_notes")["notes"]) == (3 if nested else 2)
+            assert len(read("list_recent_notes")["notes"]) == (4 if nested else 3)
             assert read("list_tags")["tags"] == []
             assert read("list_properties")["properties"] == []
             match, = read("search_notes", folder="Notes", phrase="Synthetic")["results"]
             assert match["path"] == "Notes/Example.md" and match["vault"] == name
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
+        verify_remote_images(call, origin)
         verify_health(test, call, port, target, metrics_port)
 
         def redis_cli(pod_name, *args):
@@ -300,6 +371,8 @@ def main():
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
         replacement = verify_startup(release)
         assert replacement != target
+        assert not smoke.kube("exec", replacement, "-c", "reader", "--", "ls", "-A", "/run/obsidian-images").strip()
+        print("The replacement reader started with an empty remote image cache.")
         assert redis_cli(replacement, "GET", "fixture") == "synthetic-description"
         print("Redis preserved the synthetic response across pod replacement.")
 

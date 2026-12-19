@@ -237,7 +237,10 @@ It checks distinct session tokens and encryption passwords, exports, hidden
 files, symlinks, per-vault daily layouts, status and invalid chart configurations.
 It also simulates an index mismatch and an unconfirmed pull, checks that
 reads fail safely, and waits for recovery without container restarts.
-It times pod termination and removes its own resources.
+A separate disposable image server verifies pinned remote embeds,
+redirect rejection, size and decoder limits, and cached failures. The test
+checks that pod replacement drops remote image files while preserving
+Redis data. It times pod termination and removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.
 The Helm deployment has also been verified with live pull-only replicas,

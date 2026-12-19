@@ -59,6 +59,9 @@ switch (args[0]) {
     fs.mkdirSync("Notes", { recursive: true });
     fs.writeFileSync("Notes/Test.png", Buffer.from("89504e470d0a1a0a00", "hex"));
     fs.writeFileSync("Notes/Example.md", "Synthetic " + name);
+    const images = ["ok", "missing", "redirect", "fake", "wrong", "big", "stream"];
+    fs.writeFileSync("Notes/Images.md", images
+      .map(path => "![](http://images.test:8080/" + path + "?fixture=true)").join("\n"));
     fs.writeFileSync("credentials.json", "hidden");
     fs.mkdirSync(".obsidian", { recursive: true });
     fs.writeFileSync(".obsidian/Hidden.md", "hidden");

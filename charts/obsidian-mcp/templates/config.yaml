@@ -10,6 +10,7 @@ data:
     {{- $names := dict }}
     {{- $headless := list }}
     {{- $analysis := dict }}
+    {{- $remote := dict }}
     {{- range .Values.vaults }}
     {{- if regexMatch "\\p{Cc}" .name }}{{ fail "Vault names must not contain control characters" }}{{ end }}
     {{- with .headless }}
@@ -23,6 +24,7 @@ data:
     {{- fail "Image analysis model or prompt exceeds the reader's UTF-8 byte limit" }}
     {{- end }}
     {{- end }}
+    {{- if .remoteImages }}{{ $_ := set $remote .name .remoteImages }}{{ end }}
     {{- if .imageAnalysis }}{{ $_ := set $analysis .name .imageAnalysis }}{{ end }}
     {{- if .headless }}{{ $headless = append $headless .name }}{{ end }}
     {{- if or (not (trim .name)) (hasKey $names .name) }}{{ fail "Vault names must be nonblank and unique" }}{{ end }}
@@ -30,6 +32,9 @@ data:
       - {{ .name | quote }}
     {{- end }}
     headless: {{ $headless | toJson }}
+    {{- if $remote }}
+    remoteImages: {{ $remote | toJson }}
+    {{- end }}
     {{- if $analysis }}
     invalidateImageCacheOnSettingsChange: {{ .Values.invalidateImageCacheOnSettingsChange }}
     openaiApiKeyFile: /run/obsidian-openai/apiKey

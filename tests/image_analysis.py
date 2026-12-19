@@ -10,19 +10,8 @@ import subprocess
 import tempfile
 import time
 import uuid
-import zlib
 
-from helm_sidecars import KUBE, deploy, smoke
-
-
-def fixture_png():
-    # A solid red test pattern, without a descriptive filename or alt text.
-    def chunk(kind, data):
-        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
-
-    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 128, 128, 8, 2, 0, 0, 0))
-            + chunk(b"IDAT", zlib.compress((b"\0" + b"\xff\0\0" * 128) * 128))
-            + chunk(b"IEND", b""))
+from helm_sidecars import KUBE, deploy, fixture_png, smoke
 
 
 def check(release, png, live=False):

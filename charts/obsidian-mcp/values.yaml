@@ -6,6 +6,11 @@ metrics:
 vaults:
   - name: Example
     # Optional per vault. Omit imageAnalysis to disable all paid requests.
+    # Optional read_image allowlist. Use dedicated, trusted image servers only.
+    # remoteImages:
+    #   - origin: https://images.example.org
+    #   - origin: http://photos.home.arpa:8080
+    #     privateAddress: 192.168.1.50
     # imageAnalysis:
     #   provider: openai
     #   model: gpt-6-luna

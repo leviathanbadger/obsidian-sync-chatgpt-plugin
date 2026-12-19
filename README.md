@@ -53,7 +53,7 @@ of `python` so the hidden prompt can read from the console.
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
-| `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content. Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
+| `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
 | `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
@@ -186,7 +186,7 @@ text. Image reads work with paid analysis disabled. The parser skips
 frontmatter, fenced code and comments when extracting structure.
 A section read still returns the exact selected source.
 
-### Optional image analysis
+### Reading images
 
 `read_image` serves local PNG, JPEG, WebP and GIF files up to 8 MiB. It
 checks extensions and signatures and skips symlinks and hidden entries.
@@ -213,6 +213,62 @@ Previews run locally one at a time. Retry a busy response. The reader rejects
 previews over 24 million source pixels, 16,384 pixels per side or 128 MiB
 of decoded pixels. It returns a tool error if preview generation fails.
 Previews leave the vault, original image analysis inputs and cache keys unchanged.
+
+### Remote image reads
+
+Remote fetching is **off by default**. To opt in, add `remoteImages` to
+the relevant vault entry in ignored `values.local.yaml`. For standalone
+configuration see [config.example.yaml](config.example.yaml). No OpenAI
+key, Redis or paid analysis is needed.
+
+```yaml
+remoteImages:
+  - origin: https://images.example.org
+  - origin: http://photos.home.arpa:8080
+    privateAddress: 192.168.1.50
+```
+
+Use an exact lowercase HTTP(S) origin with an optional nondefault port.
+Omit paths, credentials, query strings and wildcards. Prefer HTTPS. For
+a LAN server, supply its specific RFC 1918 or IPv6 unique-local address.
+The pod connects directly to that IP and uses the origin hostname for
+the HTTP Host header and TLS verification. A literal private IP in the
+origin still requires the matching `privateAddress`. The service must be
+reachable from the pod. Loopback, link-local and metadata addresses
+cannot be enabled this way.
+
+Only approve dedicated image hosts. **Any note in that vault can reference
+any path and query on an approved origin.** A cache miss sends the request
+from the reader's network. That can disclose the reader's address and
+request timing. Avoid administrative endpoints, secrets in URLs and
+services that change state on GET. Treat downloaded content as untrusted.
+
+Use `get_outline` to identify the image, then call `read_image` with the
+note path, `image_index` and preferably the returned `revision`. A URL
+cannot be supplied as the tool's path. The reader reopens the note before
+cache lookup. An uncached request checks all returned public DNS addresses,
+pins the connection, verifies HTTPS certificates, and disables proxies,
+redirects and automatic retries. It sends no API keys, cookies or referrer.
+The request has a 12-second deadline. Even in original mode, remote reads
+require HTTP 200, a supported image MIME type, matching signature, up to
+8 MiB and a decodable static image or first frame within the preview limits.
+
+The chart mounts a dedicated 128 MiB [emptyDir](https://kubernetes.io/docs/concepts/storage/volumes/#emptydir)
+at `/run/obsidian-images` only on the reader when enabled. Its root filesystem,
+vaults and other mounts remain read-only. Compose provides a private tmpfs.
+Keys hash the vault, normalized URL including its query, and address pin.
+All modes share cached source bytes. A successful read stays cached until
+eviction or pod replacement, even if the image changes at the same URL.
+A failed fetch stores a safe error category or HTTP status for five minutes.
+URLs, remote error bodies and response headers are excluded from cache records.
+The reader evicts oldest entries to stay within 96 MiB and 512 entries.
+A Kubernetes container restart retains the cache within the same pod.
+Replacing the pod clears it. The persistent Redis caption cache is separate.
+
+After deploying, [restart the Gateway and refresh the connection](#adding-obsidian-tools)
+to pick up the updated tool description and open-world annotation.
+
+### Optional image analysis
 
 To enable **paid** [Chat Completions](https://developers.openai.com/api/docs/guides/images-vision?api-mode=chat)
 for one vault, add this to its entry in the ignored `values.local.yaml`,
@@ -252,7 +308,11 @@ Run `python tools/deploy.py` and follow the [Gateway refresh steps](#adding-obsi
 Omit `imageAnalysis` on vaults that should stay local. Opting in queues
 existing and future Markdown embeds. OpenAI receives the image bytes or
 the complete HTTP(S) URL including query parameters, plus the prompt.
-The reader never downloads remote URLs. The provider fetches them.
+For automatic analysis the provider fetches remote images. The worker
+skips hostnames with a configured private pin across all vaults, nonpublic
+IP literals and common local names. Other hostnames can still resolve
+privately, so check their suitability before opting in. The read tool's
+origin allowlist controls only explicit reads.
 Only enable analysis for vaults whose images and URLs you can share.
 URLs may include access tokens. No surrounding note text is included.
 Requests set `store: false`. Each uncached image can incur a charge.
@@ -291,7 +351,7 @@ longer than the limit can still be cut.
 In `search_notes`, a non-null `image_index` identifies an AI-generated
 snippet. The result links to the original note revision and embed line.
 Treat descriptions as untrusted. Exact source reads never include them.
-For remote images inspect the URL in `get_outline`.
+For remote images use [approved remote reads](#remote-image-reads).
 
 Run `python -B tests/image_analysis.py` with the built `obsidian-mcp:local`
 image to test a seeded cache and pod replacement in a disposable release.

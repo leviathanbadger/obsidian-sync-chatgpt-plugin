@@ -11,12 +11,14 @@ exec:
 timeoutSeconds: 3
 {{- end -}}
 {{- $analysis := false -}}
+{{- $remote := false -}}
 {{- $claims := dict -}}
 {{- $redis := .Values.redis -}}
 {{- $cacheClaim := default (printf "%s-redis" .Release.Name) $redis.existingClaim -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
 {{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
+{{- if .remoteImages }}{{ $remote = true }}{{ end }}
 {{- with .headless }}
 {{- if or (hasKey $claims .claimName) (hasKey $secrets .secretName) }}
 {{- fail "Each Headless vault needs a distinct private claim and Secret" }}
@@ -62,7 +64,7 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
-        {{- if or $claims $redis.enabled }}
+        {{- if or $claims $redis.enabled $remote }}
         fsGroup: 1000
         {{- end }}
         {{- if $claims }}
@@ -159,6 +161,10 @@ spec:
             periodSeconds: 10
             failureThreshold: 3
           volumeMounts:
+            {{- if $remote }}
+            - name: remote-images
+              mountPath: /run/obsidian-images
+            {{- end }}
             {{- if $analysis }}
             - name: openai
               mountPath: /run/obsidian-openai
@@ -256,6 +262,11 @@ spec:
         - name: redis-socket
           emptyDir:
             medium: Memory
+        {{- end }}
+        {{- if $remote }}
+        - name: remote-images
+          emptyDir:
+            sizeLimit: 128Mi
         {{- end }}
         - name: config
           configMap:
