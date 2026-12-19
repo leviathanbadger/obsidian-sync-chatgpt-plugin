@@ -37,6 +37,10 @@ of `python` so the hidden prompt can read from the console.
 | `get_sync_status` | `{"vault":"Example"}` | Last reported Obsidian Sync state and independent local index progress. Never triggers a sync. |
 | `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
+| `find_notes` | `{"vault":"Example","query":"launch plan"}` | Markdown notes matching a title, filename, alias or path fragment. |
+| `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
+| `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
+| `read_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Daily note contents, missing days and individual errors in date order. |
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
@@ -55,6 +59,42 @@ Text reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 files return errors without truncation. The tools exclude dot-prefixed entries,
 symlinks, absolute paths and parent traversal. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Note discovery
+
+Use `find_notes` when you remember a name or part of a path. It checks
+indexed Markdown files in one vault. It ignores case and accents, ranks
+exact matches ahead of prefixes and substrings, and breaks ties by exact
+path. Duplicate names and aliases remain separate choices. Use `search_notes`
+for natural-language questions about the contents.
+
+Both `find_notes` and `list_recent_notes` return `notes` with exact paths,
+titles, aliases, UTC modification times and indexed revisions. Pass the
+path and revision to `get_outline` or `read_section` to detect a later edit.
+The title comes from YAML `title`, the first level-one heading, or the
+filename stem, in that order. YAML `aliases` (or `alias`) accepts a string
+or a list. The reader allows 16 KiB of frontmatter, 32 aliases totaling
+4 KiB and 512 bytes per name. Invalid or oversized metadata yields a
+`warning` and the note's ordinary text stays searchable.
+
+For recent notes, `since` is inclusive and `before` exclusive. Supply
+timestamps with a UTC offset or `Z`. Equal times sort by path. Desktop
+mounts use local filesystem times. Headless exports preserve the replica's
+modification times, including for files exported before the upgrade.
+These times cannot identify who edited the note.
+
+Daily ranges include both dates and use the same [daily note settings](#daily-notes)
+as `read_daily_note`. Each item in `days` includes `date`, `path` and a
+`status` of `found`, `missing` or `error`. Only `read_daily_notes` returns
+`content`. Request at most 16 calendar days per read, counting gaps.
+The 256 KiB per-note and 1 MiB combined content limits apply. A failed day
+doesn't consume the remaining budget. Neither tool creates missing notes.
+
+Name and recent-note pages default to 20 results with a maximum of 50.
+Daily listings default to 31 days with a maximum of 31. To continue, pass
+`next_cursor` as `cursor` with the original vault and filters until it is
+null. Restart without a cursor after an index generation change or reader
+restart. A cursor cannot be reused for another vault or query.
 
 ### Precise reads
 
@@ -700,8 +740,9 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
 2. Stop the Toolkit launcher with **Ctrl+C** and
    [start it again](#restart-an-existing-setup) once the reader is ready.
 3. Refresh the existing connection in ChatGPT and start a new chat. Check
-   that `get_outline` and `read_section` are available and that a
-   `search_notes` result includes `revision`.
+   that `find_notes`, `list_recent_notes`, `list_daily_notes` and
+   `read_daily_notes` are available. Try listing one recent note and
+   finding it again by its exact path.
 
 The tunnel ID, profile and Kubernetes allowlist stay the same.
 
