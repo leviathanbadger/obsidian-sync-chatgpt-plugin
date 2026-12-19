@@ -155,6 +155,50 @@ Inspect the receipt log with `docker compose logs mcp`. Stop and remove the
 local service with `docker compose down`. The host vaults and YAML files remain
 in place.
 
+## Docker Desktop MCP Toolkit (optional)
+
+Compose owns the running container. Docker MCP Toolkit can reuse it through
+the Streamable HTTP endpoint on Windows. The `remote` server type in
+[`tools/obsidian-mcp.yaml`](tools/obsidian-mcp.yaml) means the Gateway
+connects by URL. The service stays on loopback.
+
+With Docker MCP CLI v0.44.3, copy the definition into Docker's local catalog
+directory and add it to an existing [profile](https://docs.docker.com/ai/mcp-catalog-and-toolkit/cli/).
+Use the profile ID from `docker mcp profile list`. This example uses `chatgpt`.
+
+```powershell
+docker mcp profile list
+$catalog = Join-Path $HOME '.docker\mcp\catalogs'
+New-Item -ItemType Directory -Force -Path $catalog | Out-Null
+Copy-Item .\tools\obsidian-mcp.yaml $catalog
+docker mcp profile server add chatgpt --server file://obsidian-mcp.yaml
+docker mcp profile server ls --filter profile=chatgpt
+```
+
+Reopen **MCP Toolkit → Profiles → ChatGPT → Servers**. Registration can
+succeed with an OAuth discovery warning about HTTPS. The local server has
+no OAuth endpoint. At runtime the Gateway also rejects HTTP and loopback
+by default, even if the server appears in the list.
+
+For a local test, create a separate profile with only this server. The
+following command scopes Docker's [development exception](https://github.com/docker/mcp-gateway/blob/v0.44.3/docs/security.md)
+to a child process. It applies to **all** remote URLs in that process.
+Keep it out of system and user environment settings.
+
+```powershell
+docker mcp profile create --name Obsidian-Local --id obsidian-local --server file://obsidian-mcp.yaml
+cmd.exe /d /c "set DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1&&docker mcp gateway run --profile obsidian-local --watch=false --log-calls=false"
+```
+
+The Gateway uses stdio and waits for an MCP client. Stop it with **Ctrl+C**.
+Docker may also expose management tools such as `mcp-add` and `code-mode`.
+Review the full tool list before connecting any client. The separate OpenAI
+tunnel probe below does not use this Gateway.
+
+To unregister the server from the example profile, run
+`docker mcp profile server remove chatgpt --name obsidian-mcp`.
+This leaves Compose running.
+
 ## Secure MCP Tunnel probe
 
 Use the [OpenAI Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels)

@@ -1,0 +1,7 @@
+name: obsidian-mcp
+title: Obsidian MCP
+description: Read and search the local Obsidian vaults served by Docker Compose.
+type: remote
+remote:
+  url: http://127.0.0.1:8765/mcp
+  transport_type: streamable-http
