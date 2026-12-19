@@ -281,7 +281,8 @@ the server stops. When used through ChatGPT, tool arguments and results
 travel through the tunnel and can include note text.
 
 The watcher polls every configured vault recursively, waiting two seconds
-between scans. It compares modification times and sizes, updates changed
+between scans. It compares modification times, sizes and (on Unix) file
+identities so it can detect atomic replacements. It updates changed
 files, and removes entries that disappear or become unreadable. It rechecks
 contents about once a minute for saves that preserve both timestamps and
 sizes. This works with Windows edits on Docker Desktop bind mounts. Results

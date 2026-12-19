@@ -34,6 +34,10 @@ pub struct Entry {
 pub struct FileStamp {
     pub modified: SystemTime,
     size: u64,
+    // Headless publishes a new inode by atomic rename and restores the
+    // replica timestamp. A replacement can keep both size and mtime.
+    #[cfg(unix)]
+    identity: (u64, u64),
 }
 
 /// Visible, size-eligible candidates plus any incomplete directory walks or stats.
@@ -142,6 +146,11 @@ impl Vault {
                 let stamp = FileStamp {
                     modified: modified.into_std(),
                     size: meta.len(),
+                    #[cfg(unix)]
+                    identity: {
+                        use cap_std::fs::MetadataExt;
+                        (meta.dev(), meta.ino())
+                    },
                 };
                 if image {
                     snapshot.images.insert(entry.path, stamp);

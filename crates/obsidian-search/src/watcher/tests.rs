@@ -283,6 +283,34 @@ fn final_handle_wakes_the_watcher_and_releases_vaults() {
 }
 
 #[test]
+#[cfg(unix)]
+fn atomic_export_with_identical_stamp_is_visible_on_next_poll() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let path = tmp.path().join("A/Test.md");
+    fs::write(&path, "#old").unwrap();
+    watcher.refresh(&vaults);
+    let before = search.status("A").unwrap();
+    let incoming = path.with_file_name(".writing");
+    fs::write(&incoming, "#new").unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&incoming)
+        .unwrap()
+        .set_modified(path.metadata().unwrap().modified().unwrap())
+        .unwrap();
+    fs::rename(incoming, path).unwrap();
+    watcher.refresh(&vaults);
+    let after = search.status("A").unwrap();
+    assert_ne!(after.revision, before.revision);
+    assert_eq!(after.generation, before.generation + 1);
+    assert_eq!(after.last_audit_at, before.last_audit_at);
+    let (tags, _) = search
+        .inventory("A", crate::Inventory::Tags, 0, 10)
+        .unwrap();
+    assert_eq!(tags[0].name, "new");
+}
+
+#[test]
 fn audit_catches_same_stamp_edit_without_advancing_idle_generations() {
     let (tmp, vaults, mut watcher, search) = fixture();
     let path = tmp.path().join("A/Test.md");

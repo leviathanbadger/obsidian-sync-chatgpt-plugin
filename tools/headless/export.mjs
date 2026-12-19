@@ -13,12 +13,18 @@ export function atomic(path, data, modified) {
   try {
     writeFileSync(tmp, data, { flag: "wx", mode: 0o644 });
     written = true;
-    if (modified) utimesSync(tmp, modified, modified);
+    if (modified !== undefined) utimesSync(tmp, modified, modified);
     renameSync(tmp, path);
   } catch (error) {
     if (written || error.code !== "EEXIST") rmSync(tmp, { force: true });
     throw error;
   }
+}
+
+// Numeric seconds preserve fractional milliseconds. Node treats negative
+// numeric timestamps as "now", so use a Date for pre-epoch times.
+function modifiedTime(stat) {
+  return stat.mtimeMs < 0 ? stat.mtime : stat.mtimeMs / 1000;
 }
 
 // Only the worker writes the export. Walk the private replica after ob exits.
@@ -78,11 +84,11 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
         beforeChange();
         if (old?.isDirectory()) rmSync(to, { recursive: true });
         else if (old && !old.isFile()) unlinkSync(to);
-        atomic(to, data, image ? undefined : stat.mtime);
-      } else if (!image && Math.abs(old.mtimeMs - stat.mtimeMs) >= 1) {
+        atomic(to, data, image ? undefined : modifiedTime(stat));
+      } else if (!image && Math.abs(old.mtimeMs - stat.mtimeMs) >= (stat.mtimeMs < 0 ? 1 : 0.002)) {
         // Migrate existing exports and propagate timestamp-only changes.
         // The digest covers paths and bytes, so no Sync transition is needed.
-        utimesSync(to, old.atime, stat.mtime);
+        utimesSync(to, old.atime, modifiedTime(stat));
       }
     }
     keep.add(name);

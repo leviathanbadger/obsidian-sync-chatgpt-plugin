@@ -24,6 +24,13 @@ test("recent notes use replica timestamps even when only mtime changes", async t
   utimesSync(path, 1600001234, 1600001234);
   assert.equal(await exportNotes(source, dest), revision);
   assert.equal(statSync(copy).mtimeMs, 1600001234000);
+  // Two edits can occur within the same millisecond. Date objects round
+  // both times to the same value and lose the order used for recent notes.
+  for (const seconds of [1600001234.00025, 1600001234.00075, 0]) {
+    utimesSync(path, seconds, seconds);
+    assert.equal(await exportNotes(source, dest), revision);
+    assert.ok(Math.abs(statSync(copy).mtimeMs - statSync(path).mtimeMs) < 0.01);
+  }
 });
 
 test("export bounded raster images without changing the note digest", async t => {
