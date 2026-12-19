@@ -3,14 +3,14 @@
 **Recommendation** — keep desktop Sync as the owner of each Windows vault.
 Add a small, optional Windows status helper first. For an unattended installation
 that does not mount the user's desktop vaults, pilot the official **Obsidian
-Headless** client on a separate device. Neither design requires implementing
+Headless** client with its own replica. Neither design requires implementing
 the private Sync protocol or running a graphical desktop inside the Rust image.
 
 The service today reads local files. Its watcher sees changes that have already
 reached disk. A successful search, a running Obsidian process and a recent file
 timestamp each say something different from “this vault has synced.”
 
-## Choose one client per device
+## Which files does each client own?
 
 | Situation | Client | What the server can safely report |
 | --- | --- | --- |
@@ -18,10 +18,28 @@ timestamp each say something different from “this vault has synced.”
 | Always-on replica | Headless Sync owns an isolated local copy. Compose uses named volumes shared read-only with the reader. | Last successful sync attempt, current client state when available, and local indexing progress. |
 | Local vault or no account | No Sync dependency. | Local freshness only. Report Sync as unconfigured. |
 
-Obsidian explicitly [warns against running desktop Sync and Headless Sync on
-the same device](https://obsidian.md/help/sync/headless). Treat Docker Desktop
-on this PC as the same device. A second folder or a different container is
-insufficient isolation for this plan. Back up the vault before any Sync test.
+The [Headless Sync guide](https://obsidian.md/help/sync/headless) recommends
+one Sync method per device. It does not define how containers count. A
+[reply on the Obsidian forum](https://forum.obsidian.md/t/headless-sync-sync-core-plugin-can-both-be-used-on-the-same-vault/113758/3)
+identifies the same local directory on the same computer as the conflict
+case. A separate device follows the published guidance most closely.
+
+### Docker Desktop on the same PC
+
+- Never point Headless at the Windows vault that desktop Sync manages.
+  A bind mount gives those same files another path. The current read-only
+  MCP mount is fine because the reader does not run Sync.
+- For a same-PC experiment, let desktop Sync keep its Windows folder. Give
+  Headless a fresh [Docker named volume](https://docs.docker.com/engine/storage/volumes/),
+  private client state and a distinct device name. Connect both clients to
+  the same remote **test** vault, with Headless in pull-only mode. Let the
+  MCP reader see only the isolated replica read-only. Never synchronize the
+  two local copies with a separate copying job.
+- This avoids two clients managing the same files. It remains an experiment
+  because the guide does not explicitly endorse this Docker setup. Run the
+  [unattended pilot](#unattended-pilot) checks before considering real data.
+
+Back up the vault before any Sync test.
 Both Sync options require an [active subscription and a linked remote
 vault](https://obsidian.md/help/sync/setup). Confirm that separately for each
 vault. A local folder name does not prove a remote association.
