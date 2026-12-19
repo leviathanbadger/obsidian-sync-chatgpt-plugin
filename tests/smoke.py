@@ -1,4 +1,4 @@
-"""Exercise the running Compose service from the host with Python's standard library."""
+"""Exercise the Docker Desktop Helm deployment and its reader image."""
 
 from datetime import datetime, timezone
 import hashlib
@@ -12,25 +12,41 @@ import unittest
 import uuid
 
 
+def kube(*args):
+    return subprocess.check_output(
+        ["kubectl", "--context", "docker-desktop", "-n", "mcp", *args], text=True,
+    )
+
+
+def deployment():
+    return json.loads(kube("get", "deployment/obsidian-mcp", "-o", "json"))["spec"]["template"]["spec"]
+
+
+def reader():
+    return next(c for c in deployment()["containers"] if c["name"] == "reader")
+
+
 def docker(*args):
     return subprocess.check_output(
-        ["docker", *args], cwd=Path(__file__).resolve().parents[1], text=True,
+        ["docker", "--context", "desktop-linux", *args], cwd=Path(__file__).resolve().parents[1], text=True,
         stderr=subprocess.STDOUT if args[0] == "logs" else None,
     ).strip()
 
 
 class LocalMcp(unittest.TestCase):
     def test_read_only_mounts(self):
-        container = docker("compose", "ps", "-q", "mcp")
-        self.assertTrue(container, "Start the service with docker compose up -d --build")
-        self.assertEqual(docker("port", container, "8765/tcp"), "127.0.0.1:8765")
-        mounts = json.loads(docker("inspect", "--format", "{{json .Mounts}}", container))
-        targets = [m["Destination"] for m in mounts]
-        self.assertIn("/etc/obsidian-mcp/config.yaml", targets)
+        self.assertFalse(deployment()["automountServiceAccountToken"])
+        container = reader()
+        self.assertTrue(container["securityContext"]["readOnlyRootFilesystem"])
+        mounts = container["volumeMounts"]
+        targets = [m["mountPath"] for m in mounts]
+        self.assertIn("/etc/obsidian-mcp", targets)
         self.assertTrue(any(path.startswith("/vaults/") for path in targets))
         for mount in mounts:
-            self.assertEqual(mount["Type"], "bind")
-            self.assertFalse(mount["RW"], mount["Destination"])
+            self.assertTrue(mount["readOnly"])
+        tcp = kube("exec", "deployment/obsidian-mcp", "-c", "reader", "--", "cat", "/proc/net/tcp")
+        self.assertEqual([row.split()[1] for row in tcp.splitlines()[1:]
+                          if row.split()[3] == "0A"], ["0100007F:223D"])
 
     def test_rejects_browser_origins(self):
         connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=5)
@@ -131,7 +147,7 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(result["isError"])
             self.assertNotIn("structuredContent", result)
 
-        logs = docker("compose", "logs", "--no-log-prefix", "--no-color", "mcp")
+        logs = kube("logs", "deployment/obsidian-mcp", "-c", "reader")
         self.assertNotIn(nonce, logs)
         for receipt in receipts:
             self.assertRegex(logs, rf"(?m)^timestamp=\d+ receipt_id={receipt}$")
@@ -158,7 +174,7 @@ class LocalMcp(unittest.TestCase):
         (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
         (vault / "other.txt").write_text("second", encoding="utf-8")
 
-        image = docker("compose", "images", "-q", "mcp")
+        image = reader()["image"]
         container = docker(
             "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",

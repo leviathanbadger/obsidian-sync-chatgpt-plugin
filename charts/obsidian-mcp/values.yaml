@@ -1,0 +1,7 @@
+# Supply vaults in a file outside the chart. The list replaces this example.
+vaults:
+  - name: Example
+    hostPath: /run/desktop/mnt/host/c/Users/example/Obsidian/Example
+
+# The local deployment script sets the tag to the built image's ID.
+image: obsidian-mcp:local

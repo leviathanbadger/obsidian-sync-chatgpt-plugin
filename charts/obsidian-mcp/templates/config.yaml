@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}
+data:
+  config.yaml: |
+    vaults:
+    {{- $names := dict }}
+    {{- range .Values.vaults }}
+    {{- if or (not (trim .name)) (hasKey $names .name) }}{{ fail "Vault names must be nonblank and unique" }}{{ end }}
+    {{- $_ := set $names .name true }}
+      - {{ .name | quote }}
+    {{- end }}

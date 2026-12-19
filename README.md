@@ -11,7 +11,7 @@ It does not run Sync or modify notes.
 
 ## Local access
 
-Docker Compose publishes Streamable HTTP at `http://127.0.0.1:8765/mcp`.
+A Windows port-forward publishes the Helm reader's Streamable HTTP at `http://127.0.0.1:8765/mcp`.
 **Any local client that can reach this endpoint can read vault text without
 credentials.** Keep it on loopback. For remote use, the
 [Toolkit tunnel](#secure-mcp-tunnel-with-docker-mcp-toolkit) connects the
@@ -163,55 +163,67 @@ cargo test --workspace --locked
 
 ## Set up a new checkout
 
-Use Docker Desktop with Linux containers and Compose. The smoke test also
-needs Python 3. From PowerShell in the repository root, create the local files
-once, skipping any that already exist.
+Use Docker Desktop with Linux containers, the single-node `docker-desktop`
+Kubernetes context, `kubectl` and Python 3.10+. Install Helm 4 or let the
+[deployment helper](tools/deploy.py) download and checksum the official
+[Helm 4.1.4 Windows amd64 archive](https://github.com/helm/helm/releases/tag/v4.1.4)
+in `target/helm`. This version [supports Kubernetes 1.32](https://helm.sh/docs/topics/version_skew/).
 
 ```powershell
-if (!(Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
-if (!(Test-Path compose.override.yaml)) { Copy-Item compose.override.example.yaml compose.override.yaml }
+if (!(Test-Path values.local.yaml)) { Copy-Item charts/obsidian-mcp/values.yaml values.local.yaml }
 ```
 
-1. In `compose.override.yaml`, add one read-only bind per vault. Set `source`
-   to the existing host directory and `target` to `/vaults/<name>`. The example
-   uses `${USERPROFILE}/Obsidian/Example`. Keep `create_host_path: false` so a
-   typo cannot create a directory on the host.
-2. In `config.yaml`, list the matching names under `vaults`, one per entry.
-   Use the final component of each container target, such as `Example`.
-   Each configured directory must contain an accessible `.obsidian` directory.
-
-Git ignores both local files. Docker excludes them from the image build.
-Compose loads the override automatically and mounts `config.yaml` read-only
-at `/etc/obsidian-mcp/config.yaml`.
+Edit the gitignored `values.local.yaml` at the repository root. Specify each
+vault's name and exact existing directory as seen by the Docker Desktop node.
+For example, `C:\Users\example\Obsidian\Example` is
+`/run/desktop/mnt/host/c/Users/example/Obsidian/Example`. Check that each
+directory contains `.obsidian`. Missing paths fail the mount. The
+[chart](charts/obsidian-mcp) generates a read-only `config.yaml` ConfigMap
+from the same list. Names and host paths are visible to cluster readers.
+Keep credentials out of values and the chart directory.
 
 ## Run and verify
 
 ```powershell
-docker compose up -d --build
-python tests/smoke.py
+# Only when migrating from the previous Compose service
+docker compose stop mcp
+# Build, lint, install or upgrade, and start the private port-forward
+python tools/deploy.py
+python -B tests/smoke.py
 ```
 
-The image build runs the workspace tests. The smoke test checks the live
-mount flags, vault listings, tool annotations and probe receipts. It runs
-a second temporary container on a random loopback port with synthetic
-notes for file reads, pagination, daily notes, batch limits and error cases.
-It also checks startup search and host-side creation, editing, renaming and
-deletion without touching your notes.
-This verifies local operation only. The web test is separate.
+The helper targets Docker Desktop and the `obsidian-mcp` release in namespace
+`mcp`. It tags the tested local image by content, uses the node's local Docker
+image store and waits for readiness. No registry push, Service, Ingress, host
+port or service account token is needed. The reader listens on pod loopback
+after initial indexing. The Windows forward reconnects after pod replacement.
+Use `--no-forward` to deploy without changing the host listener. Updating a
+single-replica deployment briefly interrupts requests.
 
-After editing either YAML file, recreate the service to apply the changes.
+Rerun `python tools/deploy.py` after code or values changes. After a reboot,
+restart just the forward. Run these commands independently as needed.
 
 ```powershell
-docker compose up -d --force-recreate
+python tools/forward.py start
+kubectl --context docker-desktop -n mcp logs deployment/obsidian-mcp -c reader
+python tools/forward.py stop
+.\target\helm\windows-amd64\helm.exe --kube-context docker-desktop -n mcp uninstall obsidian-mcp
 ```
 
-Inspect the receipt log with `docker compose logs mcp`. Stop and remove the
-local service with `docker compose down`. The host vaults and YAML files remain
-in place.
+Use `helm` in place of the executable path for a system installation.
+Stop the forward before uninstalling or cleaning `target`. Uninstall preserves
+host vaults. The smoke tests check the live reader, mount flags, tool annotations
+and receipt IDs, then exercise the deployed image on a temporary synthetic vault
+including edits, renames and deletion. Web testing is separate.
+
+The previous Compose files and their private `config.yaml` and
+`compose.override.yaml` are only needed for fallback. To switch back, stop
+the forward and run `docker compose up -d --build mcp`. The isolated Headless
+proof continues to use its own Compose project.
 
 ## Docker Desktop MCP Toolkit (optional)
 
-Compose owns the running container. Docker MCP Toolkit can reuse it through
+Helm manages the reader. Docker MCP Toolkit can reuse it through
 the Streamable HTTP endpoint on Windows. The `remote` server type in
 [`tools/obsidian-mcp.yaml`](tools/obsidian-mcp.yaml) means the Gateway
 connects by URL. The service stays on loopback.
@@ -251,7 +263,7 @@ tunnel probe below does not use this Gateway.
 
 To unregister the server from the example profile, run
 `docker mcp profile server remove chatgpt --name obsidian-mcp`.
-This leaves Compose running.
+This leaves the Helm deployment running.
 
 ### Optional Kubernetes permissions
 
@@ -357,7 +369,7 @@ Get-Content .\target\debug\tunnel-probe.receipts.log -Tail 5
 Local tests also generate receipts. A successful health check or an echoed
 nonce alone cannot establish that the web call reached this machine.
 Press **Ctrl+C** in the launcher window to stop the client and its stdio
-child. This leaves the local Compose service alone. The profile, health URL
+child. This leaves the local reader alone. The profile, health URL
 and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
 
@@ -375,7 +387,7 @@ Start Docker Desktop and the local cluster. Stop any other client polling
 the same tunnel. From the repository root, use the verified client path.
 
 ```powershell
-docker compose up -d
+python tools/forward.py start
 $client = '.\target\tunnel-probe\client-0.0.23\tunnel-client.exe'
 python tools/run_tunnel_probe.py $client --toolkit
 ```
@@ -428,7 +440,7 @@ over profile tool selections. The wildcard exposes **every** tool on the
 Obsidian server. The smoke tests check read-only annotations, but the Gateway
 does not enforce them. Review the wildcard before adding any write tools.
 
-After adding read-only tools, run `docker compose up -d --build` and
+After adding read-only tools, run `python tools/deploy.py` and
 `python tests/toolkit_gateway.py`. Restart the Toolkit launcher and refresh
 the connection in ChatGPT so both discover the new tools. The tunnel ID,
 profile and Kubernetes allowlist stay the same.

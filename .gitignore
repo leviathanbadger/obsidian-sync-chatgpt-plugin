@@ -26,4 +26,5 @@ rustc-ice-*.txt
 # Local vault names, host paths and runtime configuration
 /config.yaml
 /compose.override.yaml
+/values.local.yaml
 /.env

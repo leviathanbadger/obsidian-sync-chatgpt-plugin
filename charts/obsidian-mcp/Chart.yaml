@@ -1,0 +1,5 @@
+apiVersion: v2
+name: obsidian-mcp
+description: Private read-only vault reader for Docker Desktop
+type: application
+version: 0.1.0

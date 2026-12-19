@@ -98,12 +98,12 @@ Write work can stop at local previews indefinitely.
   inaccessible subtrees, malformed markup and response limits. Record startup
   time, memory and refresh latency on a repeatable fixture before and after
   adding derived indexes.
-- Run the [Rust workspace checks](../README.md#rust-workspace), Compose smoke
+- Run the [Rust workspace checks](../README.md#rust-workspace), Helm deployment smoke
   tests and [Gateway discovery test](../tests/toolkit_gateway.py). Verify the
   reader's read-only annotations and exact Kubernetes allowlist. Review every
   addition to `obsidian-mcp` because the live [Gateway](../tools/toolkit_gateway.py)
   publishes `obsidian-mcp:*`. An annotation cannot prevent a write.
-- Rebuild Compose, restart the Gateway and refresh the ChatGPT connection
+- Redeploy with Helm, restart the Gateway and refresh the ChatGPT connection
   after changing the tool inventory. Verify one representative request from
   a new web chat against synthetic notes. Keep real paths, content, credentials
   and Sync account identifiers out of logs, fixtures and commits.

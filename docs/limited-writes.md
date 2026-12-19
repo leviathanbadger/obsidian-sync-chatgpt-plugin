@@ -12,7 +12,7 @@ Every new handler on that server becomes remotely discoverable. The local
 HTTP listener is unauthenticated. Neither a read-only hint nor a ChatGPT
 confirmation dialog is an authorization boundary.
 
-- Leave the Rust reader, Compose root filesystem and all reader vault mounts
+- Leave the Rust reader, container root filesystem and all reader vault mounts
   read-only. Do not put write handlers, template execution or Sync controls in
   its router. The [reader test](../tests/toolkit_gateway.py) checks annotations
   and discovery. Add negative tests for writer tool names on the reader and

@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 @unittest.skipUnless(os.name == "nt", "Docker Desktop on Windows")
 class ToolkitTest(unittest.TestCase):
     def obsidian_tool_names(self):
-        # Compare against the running Compose service, independently of --tools.
+        # Compare against the forwarded reader, independently of --tools.
         connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=10)
         self.addCleanup(connection.close)
         connection.request("POST", "/mcp", json.dumps({
