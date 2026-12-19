@@ -1,0 +1,199 @@
+use super::*;
+use serde_json::Value;
+use std::{
+    io::{BufRead, BufReader, Read, Write},
+    net::TcpListener,
+    thread,
+};
+
+#[test]
+fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
+    let settings = json!({"model":"vision"});
+    let chat: ChatCompletions = serde_json::from_value(settings.clone()).unwrap();
+    let key = |chat: &ChatCompletions, policy| chat.cache_key("A", b"one", policy);
+    assert!(key(&chat, true) != key(&chat, false));
+    for policy in [false, true] {
+        let original = key(&chat, policy);
+        assert!(original != chat.cache_key("B", b"one", policy));
+        assert!(original != chat.cache_key("A", b"two", policy));
+        for (field, value) in [
+            ("model", json!("other")),
+            ("prompt", json!("Read labels")),
+            ("temperature", json!(0.5)),
+            ("detail", json!("high")),
+            ("maxCompletionTokens", json!(256)),
+        ] {
+            let mut changed = settings.clone();
+            changed[field] = value;
+            let updated = serde_json::from_value(changed).unwrap();
+            assert_eq!(original != key(&updated, policy), policy, "{field}");
+        }
+        let explicit = serde_json::from_value(json!({"model":"vision","prompt":DEFAULT_PROMPT,
+            "detail":"auto","maxCompletionTokens":512}))
+        .unwrap();
+        assert!(original == key(&explicit, policy));
+    }
+}
+
+fn settings() -> ChatCompletions {
+    let Settings::OpenAi(chat) = serde_json::from_value(json!({
+        "provider":"openai", "model":"vision", "detail":"low",
+        "prompt":"Extract labels", "maxCompletionTokens":90, "temperature":0.2
+    }))
+    .unwrap();
+    assert!(chat.valid());
+    chat
+}
+
+fn expected_request(url: &str) -> Value {
+    json!({
+        "model":"vision", "store":false, "temperature":0.2, "max_completion_tokens":90,
+        "messages":[{"role":"user","content":[
+            {"type":"text","text":"Extract labels"},
+            {"type":"image_url","image_url":{"url":url,"detail":"low"}}
+        ]}]
+    })
+}
+
+#[test]
+fn sdk_requests_preserve_existing_cache_keys() {
+    let version = format!("openai:chat:v1:{}", expected_request(""));
+    assert!(
+        settings().cache_key("A", b"one", true) == CacheKey::image("A", "vision", &version, b"one")
+    );
+    let defaults: ChatCompletions = serde_json::from_value(json!({"model":"vision"})).unwrap();
+    let mut expected = expected_request("");
+    expected.as_object_mut().unwrap().remove("temperature");
+    expected["max_completion_tokens"] = json!(512);
+    expected["messages"][0]["content"][0]["text"] = json!(DEFAULT_PROMPT);
+    expected["messages"][0]["content"][1]["image_url"]["detail"] = json!("auto");
+    assert_eq!(json!(defaults.request(String::new())), expected);
+}
+
+fn success() -> Value {
+    json!({
+        "id":"fixture","object":"chat.completion","created":0,"model":"vision",
+        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":" A train "}}]
+    })
+}
+
+fn serve(listener: &TcpListener, key: &str, url: &str, status: u16, response: &str) {
+    let (mut socket, _) = listener.accept().unwrap();
+    let mut reader = BufReader::new(&socket);
+    let mut headers = String::new();
+    while !headers.ends_with("\r\n\r\n") {
+        assert!(reader.read_line(&mut headers).unwrap() > 0)
+    }
+    let headers = headers.to_lowercase();
+    assert!(headers.starts_with("post /v1/chat/completions "));
+    assert!(headers.contains(&format!("authorization: bearer {key}\r\n")));
+    let len = headers
+        .lines()
+        .find_map(|s| s.strip_prefix("content-length: "))
+        .unwrap()
+        .parse::<usize>()
+        .unwrap();
+    let mut data = vec![0; len];
+    reader.read_exact(&mut data).unwrap();
+    assert_eq!(
+        serde_json::from_slice::<Value>(&data).unwrap(),
+        expected_request(url)
+    );
+    let location = if status == 307 {
+        "Location: /unexpected\r\n"
+    } else {
+        ""
+    };
+    write!(socket,
+        "HTTP/1.1 {status} Fixture\r\n{location}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+        response.len()
+    ).unwrap();
+}
+
+const REMOTE: &str = "https://example.org/image.png";
+
+#[tokio::test]
+async fn chat_payload_and_rotated_credentials_over_loopback() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = ChatClient::loopback(listener.local_addr().unwrap().port());
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key");
+    let cases = [("first", REMOTE), ("second", "data:image/png;base64,AAAA")];
+    let server = thread::spawn(move || {
+        for (key, url) in cases {
+            serve(&listener, key, url, 200, &success().to_string());
+        }
+    });
+    tokio::task::spawn_blocking(move || {
+        for (key, url) in cases {
+            fs::write(&path, key).unwrap();
+            let text = client
+                .complete(read_key(&path).unwrap(), settings().request(url.into()))
+                .unwrap();
+            assert_eq!(text, "A train");
+        }
+    })
+    .await
+    .unwrap();
+    server.join().unwrap();
+}
+
+async fn failure(status: u16, response: String) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let client = ChatClient::loopback(listener.local_addr().unwrap().port());
+    // Close the listener after one request. Retries or redirects would turn
+    // the expected provider status into a transport failure.
+    let server = thread::spawn(move || serve(&listener, "fixture", REMOTE, status, &response));
+    let error = tokio::task::spawn_blocking(move || {
+        client
+            .complete("fixture".into(), settings().request(REMOTE.into()))
+            .unwrap_err()
+    })
+    .await
+    .unwrap();
+    server.join().unwrap();
+    error
+}
+
+#[tokio::test]
+async fn errors_expose_only_known_codes_without_redirects_or_retries() {
+    for code in [
+        "credit_balance_exhausted",
+        "insufficient_quota",
+        "rate_limit_exceeded",
+        "private",
+    ] {
+        let body = json!({"error":{"code":code,"message":"private"}}).to_string();
+        assert_eq!(
+            failure(429, body).await,
+            if code == "private" { "http_429" } else { code }
+        );
+    }
+    for status in [307, 401, 429, 500] {
+        assert_eq!(
+            failure(status, "private".into()).await,
+            format!("http_{status}")
+        );
+    }
+}
+
+#[tokio::test]
+async fn rejects_truncation_refusals_and_invalid_or_oversized_responses() {
+    let mut partial = success();
+    partial["choices"][0]["finish_reason"] = json!("length");
+    let mut refusal = success();
+    refusal["choices"][0]["message"]["refusal"] = json!("private");
+    for body in [partial, refusal] {
+        assert_eq!(
+            failure(200, body.to_string()).await,
+            "incomplete_or_refused"
+        );
+    }
+    let mut oversized = success();
+    oversized["padding"] = json!("x".repeat(128 * 1024));
+    let mut blank = success();
+    blank["choices"][0]["message"]["content"] = json!(" ");
+    for body in [oversized, blank, json!({"private":true})] {
+        assert_eq!(failure(200, body.to_string()).await, "invalid_response");
+    }
+}

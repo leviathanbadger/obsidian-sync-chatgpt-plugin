@@ -135,7 +135,10 @@ URLs may include access tokens. No surrounding note text is included.
 Requests set `store: false`. Each uncached image can incur a charge.
 There is no total spending cap.
 
-One worker processes images independently of Sync readiness.
+One worker processes images independently of Sync readiness. The
+[Chat Completions client](crates/obsidian-images/src/openai/client.rs)
+uses `async-openai` with a 45-second timeout and a 128 KiB response limit.
+The worker controls retries, so the SDK makes at most one attempt per cache miss.
 `get_sync_status.image_analysis` reports enabled, references, completed,
 pending, skipped, failed, last_error and next_retry_at. Counts are per
 embed. Missing or ambiguous links and disabled vaults count as skipped.
