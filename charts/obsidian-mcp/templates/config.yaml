@@ -9,6 +9,12 @@ data:
     {{- $headless := list }}
     {{- $analysis := dict }}
     {{- range .Values.vaults }}
+    {{- if regexMatch "\\p{Cc}" .name }}{{ fail "Vault names must not contain control characters" }}{{ end }}
+    {{- with .headless }}
+    {{- with .dailyNotes }}
+    {{- if regexMatch "\\p{Cc}" (default "" .folder) }}{{ fail "Daily folders must not contain control characters" }}{{ end }}
+    {{- end }}
+    {{- end }}
     {{- with .imageAnalysis }}
     {{- /* JSON Schema counts characters, while the reader limits UTF-8 bytes. */}}
     {{- if or (gt (len (default "" .model)) 256) (gt (len (default "" .prompt)) 16384) }}

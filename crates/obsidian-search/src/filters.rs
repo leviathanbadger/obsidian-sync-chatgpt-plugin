@@ -98,10 +98,8 @@ impl Filters {
             if folder.ends_with('/') {
                 folder.pop();
             }
-            if folder.len() > 4096
-                || folder.split('/').any(|p| {
-                    p.trim().is_empty() || p.starts_with('.') || p.contains(['\\', ':', '\0'])
-                })
+            if !obsidian_vaults::visible_path(folder)
+                || folder.split('/').any(|p| p.trim().is_empty())
             {
                 return Err("Use a visible vault-relative folder path");
             }

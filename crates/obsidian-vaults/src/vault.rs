@@ -48,8 +48,28 @@ pub struct Snapshot {
     pub failures: usize,
 }
 
-fn visible(name: &str) -> bool {
-    !name.is_empty() && !name.starts_with('.') && !name.contains(['\\', ':', '\0', '/'])
+pub(crate) fn visible(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('.')
+        && !name.contains(['\\', ':', '/'])
+        && !name.chars().any(char::is_control)
+}
+
+/// Shared by filesystem reads, daily layouts, image references and search.
+/// The root is an explicit exception for directory listing only.
+pub fn visible_path(path: &str) -> bool {
+    path.len() <= 4096 && path.split('/').all(visible)
+}
+
+fn regular_file(meta: &cap_std::fs::Metadata) -> bool {
+    #[cfg(unix)]
+    {
+        use cap_std::fs::MetadataExt;
+        if meta.nlink() != 1 {
+            return false;
+        }
+    }
+    meta.is_file()
 }
 
 impl Vault {
@@ -63,15 +83,12 @@ impl Vault {
 
     // Walk one component per handle so no intermediate symlink can redirect a read.
     fn directory(&self, path: &str) -> Result<Dir, VaultError> {
-        if path.len() > 4096 {
+        if !path.is_empty() && !visible_path(path) {
             return Err(VaultError::InvalidPath);
         }
         let mut dir = self.root.try_clone()?;
         if !path.is_empty() {
             for part in path.split('/') {
-                if !visible(part) {
-                    return Err(VaultError::InvalidPath);
-                }
                 dir = dir.open_dir_nofollow(part)?;
             }
         }
@@ -89,7 +106,7 @@ impl Vault {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if !visible(&name) {
+            if !visible(&name) || path.len() + usize::from(!path.is_empty()) + name.len() > 4096 {
                 continue;
             }
             let kind = entry.file_type()?;
@@ -112,7 +129,21 @@ impl Vault {
 
     pub fn list_directory(&self, path: &str) -> Result<Vec<Entry>, VaultError> {
         let mut entries = Vec::new();
-        self.children(path, |entry, _| entries.push(entry))?;
+        let mut error = None;
+        self.children(path, |entry, handle| {
+            if entry.is_directory {
+                entries.push(entry);
+                return;
+            }
+            match handle.metadata() {
+                Ok(meta) if regular_file(&meta) => entries.push(entry),
+                Ok(_) => (),
+                Err(e) => error = Some(e),
+            }
+        })?;
+        if let Some(e) = error {
+            return Err(e.into());
+        }
         entries.sort_unstable_by(|a, b| a.path.cmp(&b.path));
         Ok(entries)
     }
@@ -136,7 +167,9 @@ impl Vault {
                     return;
                 };
                 let image = image_type(&entry.path).is_some();
-                if !meta.is_file() || meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
+                if !regular_file(&meta)
+                    || meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES }
+                {
                     return;
                 }
                 let Ok(modified) = meta.modified() else {
@@ -167,7 +200,7 @@ impl Vault {
 
     pub fn read_image_bytes(&self, path: &str) -> Result<Vec<u8>, VaultError> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if path.starts_with('/') || !visible(name) || image_type(name).is_none() {
+        if !visible_path(path) || image_type(name).is_none() {
             return Err(VaultError::InvalidPath);
         }
         read_bytes(&self.directory(parent)?, name, MAX_IMAGE_BYTES).map(|(bytes, _)| bytes)
@@ -178,7 +211,7 @@ impl Vault {
         path: &str,
     ) -> Result<(String, cap_std::fs::Metadata), VaultError> {
         let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
-        if path.starts_with('/') || !visible(name) {
+        if !visible_path(path) {
             return Err(VaultError::InvalidPath);
         }
         read_text(&self.directory(parent)?, name)
@@ -206,7 +239,7 @@ impl Vault {
     pub fn daily_path(&self, date: &str) -> Result<String, VaultError> {
         let path = self.daily.as_ref().map_err(|e| *e)?.path(date)?;
         // Reject unsafe settings before returning even an expected missing path.
-        if path.len() > 4096 || !path.split('/').all(visible) {
+        if !visible_path(&path) {
             return Err(VaultError::InvalidPath);
         }
         Ok(path)
@@ -246,7 +279,7 @@ fn read_bytes(
     }
     let file = dir.open_with(name, &options)?;
     let metadata = file.metadata()?;
-    if !metadata.is_file() {
+    if !regular_file(&metadata) {
         return Err(VaultError::NotText);
     }
     if metadata.len() > limit {

@@ -1,12 +1,33 @@
 import assert from "node:assert/strict";
 import {
-  existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
+  existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
   rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { atomic, exportNotes } from "../tools/headless/export.mjs";
+
+test("single-link files at the size limit survive export and comparison", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-bounds-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "source");
+  const dest = join(root, "dest");
+  mkdirSync(source);
+  mkdirSync(dest);
+  const note = join(source, "Sample.md");
+  writeFileSync(note, Buffer.alloc(256 * 1024, "a"));
+  writeFileSync(join(source, "Empty.md"), "");
+  writeFileSync(join(source, "Sample\u0085Control.md"), "skip");
+  writeFileSync(join(dest, "Sample.md"), Buffer.alloc(256 * 1024 + 1, "b"));
+  const digest = await exportNotes(source, dest);
+  assert.deepEqual(readdirSync(dest).sort(), ["Empty.md", "Sample.md"]);
+  assert.deepEqual(readFileSync(join(dest, "Sample.md")), readFileSync(note));
+  assert.equal(await exportNotes(source, dest, undefined, () => assert.fail("idle export")), digest);
+  linkSync(note, join(source, "Second.md"));
+  assert.notEqual(await exportNotes(source, dest), digest);
+  assert.deepEqual(readdirSync(dest), ["Empty.md"]);
+});
 
 test("recent notes use replica timestamps even when only mtime changes", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-time-"));

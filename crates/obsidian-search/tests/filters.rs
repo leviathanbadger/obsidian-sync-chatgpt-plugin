@@ -169,7 +169,15 @@ fn rejects_unsafe_or_empty_filters() {
             .search_filtered(None, None, 1, Filters::default())
             .is_err()
     );
-    for folder in ["/", "A/../B", "A/.hidden", "A//B", "A\\B", "C:/test"] {
+    for folder in [
+        "/",
+        "A/../B",
+        "A/.hidden",
+        "A//B",
+        "A\\B",
+        "C:/test",
+        "Folder\t1",
+    ] {
         assert!(
             index
                 .search_filtered(

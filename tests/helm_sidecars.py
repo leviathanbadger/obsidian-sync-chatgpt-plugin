@@ -155,7 +155,7 @@ def validate_chart(cli, vaults):
     assert 'value: "Cash$$$$ $$(HOME)"' in manifest
     for invalid in [
           [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
-          [dict(first, name=".hidden")], [dict(first, name="a\nb")],
+          [dict(first, name=".hidden")], [dict(first, name="a\nb")], [dict(first, name="a\u0085b")],
         [first, dict(second, name=first["name"])],
         [dict(first, password="test")],
     ]:
@@ -164,6 +164,7 @@ def validate_chart(cli, vaults):
         duplicate = {**second["headless"], key: first["headless"][key]}
         assert render([first, dict(second, headless=duplicate)]) != 0
     for layout in ({"folder": "../outside"}, {"folder": ".obsidian"}, {"folder": "/absolute"},
+                   {"folder": "a\u007fb"},
                    {"format": "YYYY-MM"}, {"format": "DD MMM YYYY"}, {"template": "private"}):
         assert render([dict(first, headless={**first["headless"], "dailyNotes": layout})]) != 0
 

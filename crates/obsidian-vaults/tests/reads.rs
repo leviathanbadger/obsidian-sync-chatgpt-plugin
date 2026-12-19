@@ -12,6 +12,46 @@ fn mount(root: &Path) -> Vault {
 }
 
 #[test]
+fn path_rules_apply_before_io_for_notes_images_and_directories() {
+    let tmp = tempfile::tempdir().unwrap();
+    fs::create_dir_all(tmp.path().join("Notes/.obsidian")).unwrap();
+    let vault = mount(tmp.path());
+    assert!(obsidian_vaults::visible_path("Résumé/Item 1.md"));
+    assert!(obsidian_vaults::visible_path(&"é".repeat(2048)));
+    for path in [
+        "Notes/\nItem.png",
+        "Folder\t1/Item.png",
+        "A\u{85}B.png",
+        &format!("{}.png", "x".repeat(4093)),
+    ] {
+        assert_eq!(vault.read_file(path), Err(VaultError::InvalidPath));
+        assert_eq!(vault.read_image_bytes(path), Err(VaultError::InvalidPath));
+        assert_eq!(
+            vault.list_directory(path).unwrap_err(),
+            VaultError::InvalidPath
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn only_single_link_regular_files_enter_the_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::write(root.join("First.md"), "fixture").unwrap();
+    fs::hard_link(root.join("First.md"), root.join("Second.md")).unwrap();
+    fs::write(root.join("Skip\tMe.md"), "fixture").unwrap();
+    let vault = mount(tmp.path());
+    assert!(vault.list_directory("").unwrap().is_empty());
+    assert!(vault.snapshot().files.is_empty());
+    assert_eq!(vault.read_file("First.md"), Err(VaultError::NotText));
+    fs::remove_file(root.join("Second.md")).unwrap();
+    assert_eq!(vault.read_file("First.md").unwrap(), "fixture");
+    assert_eq!(vault.snapshot().files.len(), 1);
+}
+
+#[test]
 fn lists_only_visible_children_and_reads_utf8_verbatim() {
     let tmp = tempfile::tempdir().unwrap();
     let root = tmp.path().join("Notes");

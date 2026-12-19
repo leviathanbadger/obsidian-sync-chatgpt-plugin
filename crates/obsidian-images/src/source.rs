@@ -105,6 +105,9 @@ impl Source {
             }
         }
         let local = parts.join("/");
+        if !obsidian_vaults::visible_path(&local) {
+            return None;
+        }
         let exact = |s: &str| files.get(s).map(|&stamp| Self::Local(s.into(), stamp));
         if let Some(found) = exact(&local) {
             return Some(found);

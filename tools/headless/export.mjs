@@ -1,5 +1,5 @@
 import {
-  lstatSync, mkdirSync, readFileSync, readdirSync, renameSync,
+  closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, renameSync,
   rmSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,6 +27,31 @@ function modifiedTime(stat) {
   return stat.mtimeMs < 0 ? stat.mtime : stat.mtimeMs / 1000;
 }
 
+// Bound each read on the opened descriptor, including comparisons with
+// an existing export. Refuse to confirm an incomplete or changing copy.
+function readRegular(path, limit) {
+  const fd = openSync(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) return null;
+    const data = Buffer.alloc(stat.size + 1);
+    let used = 0;
+    while (used < data.length) {
+      const n = readSync(fd, data, used, data.length - used, null);
+      if (!n) break;
+      used += n;
+    }
+    const after = fstatSync(fd);
+    if (used !== stat.size || after.size !== stat.size || after.mtimeMs !== stat.mtimeMs ||
+        after.ctimeMs !== stat.ctimeMs || after.nlink !== 1) {
+      throw new Error("Export file changed during read");
+    }
+    return { data: data.subarray(0, used), stat };
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // Only the worker writes the export. Walk the private replica after ob exits.
 // Ignore all dot directories (including .obsidian), symlinks and unrelated files.
 // Match the watcher independently of filesystem ordering or modification times.
@@ -46,11 +71,13 @@ export async function exportNotes(source, target, signal, beforeChange = () => {
 async function reconcile(source, target, prefix, checkpoint, beforeChange, entries) {
   const keep = new Set();
   let processed = 0;
-  for (const entry of readdirSync(source, { withFileTypes: true })) {
+  for (const entry of readdirSync(source, { withFileTypes: true, encoding: "buffer" })) {
     // Let Node dispatch termination between atomic writes, even on large exports.
     if (processed++ % 64 === 0) await checkpoint();
-    const name = entry.name;
-    if (name.startsWith(".") || /[:\\]/.test(name)) continue;
+    if (!isUtf8(entry.name)) continue;
+    const name = entry.name.toString();
+    if (name.startsWith(".") || /[:\\\p{Cc}]/u.test(name) ||
+        Buffer.byteLength(prefix) + entry.name.length > 4096) continue;
     const from = join(source, name);
     const to = join(target, name);
     const old = lstatSync(to, { throwIfNoEntry: false });
@@ -64,10 +91,10 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
     } else {
       const image = /\.(png|jpe?g|webp|gif)$/i.test(name);
       if (!entry.isFile() || !(image || /\.md$/i.test(name))) continue;
-      const stat = lstatSync(from);
       const limit = image ? 8 * 1024 * 1024 : 256 * 1024;
-      if (!stat.isFile() || stat.nlink !== 1 || stat.size > limit) continue;
-      const data = readFileSync(from);
+      const file = readRegular(from, limit);
+      if (!file) continue;
+      const { stat, data } = file;
       // Only text participates in the reader's required initial search digest.
       if (image) {
         const magic = data.subarray(0, 12).toString("hex");
@@ -80,7 +107,8 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
         if (data.includes(0) || !isUtf8(data)) continue;
         entries.push(createHash("sha256").update(prefix + name + "\0").update(data).digest());
       }
-      if (!old?.isFile() || !data.equals(readFileSync(to))) {
+      const prior = old?.isFile() && old.size === data.length && readRegular(to, limit);
+      if (!prior || !data.equals(prior.data)) {
         beforeChange();
         if (old?.isDirectory()) rmSync(to, { recursive: true });
         else if (old && !old.isFile()) unlinkSync(to);

@@ -59,7 +59,9 @@ pages default to 100 entries and allow 1 to 500. Pass `next_offset` as
 Text reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 1 to 16 paths from one vault with a 1 MiB total content limit. Oversized
 files return errors without truncation. The tools exclude dot-prefixed entries,
-symlinks, absolute paths and parent traversal. The server logs only a timestamp
+symlinks, absolute paths and parent traversal. Paths must be at most 4,096
+UTF-8 bytes and free of control characters. The Linux reader and Headless
+exporter also skip files with multiple hard links. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
 
 ### Note discovery
