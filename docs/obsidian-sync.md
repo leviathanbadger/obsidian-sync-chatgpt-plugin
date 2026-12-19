@@ -1,10 +1,10 @@
 # Connecting real Obsidian Sync
 
-**Recommendation** — keep desktop Sync as the owner of each Windows vault.
-Add a small, optional Windows status helper first. For an unattended installation
-that does not mount the user's desktop vaults, pilot the official **Obsidian
-Headless** client with its own replica. Neither design requires implementing
-the private Sync protocol or running a graphical desktop inside the Rust image.
+**Implemented** — the [isolated Headless proof](headless-proof.md) passed on
+Docker Desktop using a disposable remote vault. The reader now supports
+`get_sync_status`. Keep desktop Sync as the owner of each Windows vault.
+The optional Windows helper below remains a proposal. Neither design requires
+implementing the private Sync protocol or running a graphical desktop in Rust.
 
 The service today reads local files. Its watcher sees changes that have already
 reached disk. A successful search, a running Obsidian process and a recent file
@@ -89,7 +89,8 @@ stale observations and suppress raw errors, usernames, paths and remote IDs.
 The helper needs no inbound network listener. Keep the existing YAML format
 working when no helper is configured.
 
-This example shows an offline desktop with a healthy local index.
+This example shows an offline desktop with a healthy local index. See the
+[snapshot contract](headless-proof.md#status-contract) for the separate input format.
 
 ```json
 {
@@ -98,7 +99,7 @@ This example shows an offline desktop with a healthy local index.
   "state": "offline",
   "observed_at": "2026-01-15T18:42:00Z",
   "last_success_at": null,
-  "index": { "last_complete_scan_at": "2026-01-15T18:42:04Z", "generation": 37 }
+  "index": { "last_complete_scan_at": "2026-01-15T18:42:04Z", "generation": 37, "stale": false }
 }
 ```
 

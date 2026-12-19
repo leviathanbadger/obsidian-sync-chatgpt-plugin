@@ -1,0 +1,49 @@
+name: obsidian-mcp-proof
+services:
+  headless: &client
+    image: obsidian-mcp-headless-test:0.0.14
+    build: ./tools/headless
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    logging:
+      driver: none
+    tmpfs:
+      - /tmp
+    volumes:
+      - state:/state
+      - replica:/replica
+      - export:/export
+      - status:/status
+  author:
+    <<: *client
+    profiles: [proof]
+    working_dir: /author
+    volumes:
+      - author-state:/state
+      - author:/author
+  disconnected:
+    <<: *client
+    profiles: [proof]
+    network_mode: none
+  reader:
+    build: .
+    profiles: [proof]
+    environment:
+      MCP_BIND_IP: 0.0.0.0
+    ports: ["127.0.0.1::8765"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    volumes:
+      - ./tools/headless/config.yaml:/etc/obsidian-mcp/config.yaml:ro
+      - export:/vaults/Proof:ro
+      - status:/sync-status:ro
+
+volumes:
+  state:
+  replica:
+  export:
+  status:
+  author:
+  author-state:

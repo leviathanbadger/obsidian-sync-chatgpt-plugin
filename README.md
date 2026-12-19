@@ -5,8 +5,9 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
-[limited writes with Templater](docs/limited-writes.md). Today the server
-indexes local files. It does not run Sync or modify notes.
+[limited writes with Templater](docs/limited-writes.md). The reader indexes
+local files and can report observations from an independent Sync worker.
+It does not run Sync or modify notes.
 
 ## Local access
 
@@ -26,6 +27,7 @@ For an end-to-end ChatGPT connection test, use the separate
 | --- | --- | --- |
 | `list_vaults` | `{}` | Configured vault names in sorted order. |
 | `get_index_status` | `{"vault":"Example"}` | Latest local scan, full content audit, generation, searchable file count, failures and stale flag. |
+| `get_sync_status` | `{"vault":"Example"}` | Last reported Obsidian Sync state and independent local index progress. Never triggers a sync. |
 | `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
@@ -71,6 +73,18 @@ inferring deletions from a partial count. A healthy scan can still miss
 an edit that preserves both size and modification time until the next
 content audit. These tools report local observations only. They cannot
 confirm that another device has synced.
+
+### Observing Sync
+
+`get_sync_status` returns `unconfigured` on normal read-only mounts unless
+an observer publishes a matching snapshot. This says nothing about whether
+the desktop app itself is syncing. A successful pull can precede the local
+index update. Compare `index` with the note revisions above when needed.
+Observations expire after two minutes.
+
+The [isolated Headless Sync proof](docs/headless-proof.md) tested real
+remote changes using two clients, a disposable vault and a separate reader.
+It uses a standalone Compose file and never joins the ChatGPT tunnel.
 
 ### Search
 
@@ -125,6 +139,7 @@ HTTP dependency.
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
+| [crates/obsidian-sync](crates/obsidian-sync/src) | Validate bounded, versioned status snapshots from an optional read-only mount. |
 | [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |
 
 Add a tool under `crates/obsidian-mcp-server/src/tools/` and register it

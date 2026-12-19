@@ -1,8 +1,9 @@
 # Obsidian MCP roadmap
 
-**Step 1 is implemented.** The reader reports [local freshness and note
-revisions](../README.md#checking-local-freshness). Next, prove real Sync on a
-test vault. Keep changes to vault contents behind a separate, optional integration.
+**Steps 1 and 2 are implemented.** The reader reports [local freshness and note
+revisions](../README.md#checking-local-freshness) and [Sync observations](headless-proof.md).
+Next, add precise section reads. Keep changes to real vault contents behind a
+separate, optional integration.
 
 The [README](../README.md#read-only-tools) lists what works today. Names and
 arguments for future steps are proposals. Existing reads, daily-note lookup, bulk reads and
@@ -16,7 +17,7 @@ The last column is the check to pass before moving on.
 | Order | Deliverable | Acceptance check |
 | --- | --- | --- |
 | 1 | **Done — freshness and note identity.** `get_index_status(vault)` and `get_note_info(vault, path)` report local scan state and compare on-disk and indexed content revisions. | Failed walks are distinguishable from empty folders. A timestamp-preserving edit changes the disk revision immediately and the indexed revision after the audit. A healthy local scan makes no claim about Sync. |
-| 2 | **Sync proof.** Run the [desktop experiment](obsidian-sync.md#first-experiment) and prototype `get_sync_status(vault)`. Keep manual mounts usable without a Sync subscription. | Create, edit, rename and delete a synthetic note from another device. Record when each change reaches disk and search. Disconnect the client and verify a stale or unknown result. |
+| 2 | **Done — isolated Sync proof.** `get_sync_status(vault)` reads an optional snapshot. Two [Headless clients](headless-proof.md) used a disposable remote vault. Desktop status collection remains optional future work. | Confirm remote creation, edit, rename and deletion in the replica and search. Verify disconnection, recovery, snapshot expiry and operation without an observer. |
 | 3 | **Precise reads.** Add `get_outline` and `read_section` by heading path, block ID or inclusive line range. Include heading ancestry, line numbers and a revision. Add bounded context around a search hit. | Duplicate headings return selectable alternatives. A moved section cannot return unrelated text against an old revision. Test CRLF, Unicode, nested headings and fenced code. |
 | 4 | **Note discovery.** Add `find_notes` for titles, aliases and paths, `list_recent_notes` for modification time, and `list_daily_notes` plus `read_daily_notes` for explicit date ranges. | Return stable pages, exact paths and missing dates. Preserve per-item errors and bulk limits. A missing day never creates a note. |
 | 5 | **Properties, tags and filtered search.** Extend `get_note_info` with aliases, tags and typed frontmatter. Add `list_tags` and `list_properties` with counts. Extend `search_notes` with optional folder, tag, property, time range, literal phrase and exclusion filters. | Combine filters before ranking and limiting. Distinguish nested tags from prefix collisions. Preserve today's natural-language results when filters are omitted. |
@@ -25,9 +26,9 @@ The last column is the check to pass before moving on.
 | 8 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
 | 9 | **Optional writes.** Follow the [limited write plan](limited-writes.md), starting with a preview and one approved append to an existing inbox. | Demonstrate a stale edit, replay, denied approval and Templater-enabled vault without unintended changes before enabling any remote write. |
 
-If unattended access matters more than desktop history, run the
-[Headless pilot](obsidian-sync.md#unattended-pilot) immediately after step 2.
-Steps 3–7 work with either source. History depends on the selected Sync client.
+The [Headless pilot](obsidian-sync.md#unattended-pilot) still needs a separate
+deployment decision for real vaults. Steps 3–7 work with either source.
+History depends on the selected Sync client.
 Write work can stop at local previews indefinitely.
 
 ## Smaller additions that reuse the same work
