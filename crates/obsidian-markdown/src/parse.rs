@@ -58,6 +58,8 @@ impl Structure {
         let markdown = text.strip_prefix('\u{feff}').unwrap_or(text);
         let offset = text.len() - markdown.len();
         result.frontmatter = crate::Frontmatter::parse(markdown);
+        result.collect_property_tags();
+        let mut link_depth = 0usize;
         let options = Options::ENABLE_WIKILINKS
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_TABLES
@@ -77,6 +79,11 @@ impl Structure {
         }
         for (event, range) in parser.into_offset_iter() {
             let span = range.start + offset..range.end + offset;
+            match &event {
+                Event::Start(Tag::Link { .. } | Tag::Image { .. }) => link_depth += 1,
+                Event::End(TagEnd::Link | TagEnd::Image) => link_depth -= 1,
+                _ => {}
+            }
             match event {
                 Event::Start(Tag::CodeBlock(_)) => {
                     literal = true;
@@ -171,6 +178,9 @@ impl Structure {
                 }
                 Event::Text(value) => {
                     // Inline code, HTML comments, math and fences never enter here.
+                    if link_depth == 0 {
+                        result.collect_inline_tags(text, span.clone(), comment);
+                    }
                     for (part, segment) in value.split("%%").enumerate() {
                         if part > 0 {
                             comment = !comment;

@@ -44,6 +44,8 @@ pub struct Image {
 #[derive(Debug, Default)]
 pub struct Structure {
     pub frontmatter: crate::Frontmatter,
+    /// Sorted, distinct names without the leading hash.
+    pub tags: std::collections::BTreeSet<String>,
     pub headings: Vec<Heading>,
     pub blocks: Vec<Block>,
     pub images: Vec<Image>,

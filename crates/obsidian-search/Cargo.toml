@@ -10,6 +10,7 @@ obsidian-markdown.workspace = true
 obsidian-vaults.workspace = true
 moult.workspace = true
 sha2.workspace = true
+serde_json.workspace = true
 strsim.workspace = true
 unicode-normalization.workspace = true
 

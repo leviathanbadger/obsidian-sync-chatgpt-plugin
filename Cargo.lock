@@ -1181,6 +1181,8 @@ version = "0.1.0"
 dependencies = [
  "pulldown-cmark",
  "serde",
+ "serde_json",
+ "unicode-normalization",
  "yaml_serde",
 ]
 
@@ -1213,6 +1215,7 @@ dependencies = [
  "obsidian-vaults",
  "rmcp",
  "serde",
+ "serde_json",
  "tokio",
 ]
 
@@ -1224,6 +1227,7 @@ dependencies = [
  "obsidian-images",
  "obsidian-markdown",
  "obsidian-vaults",
+ "serde_json",
  "sha2",
  "strsim",
  "tempfile",

@@ -238,7 +238,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Get byte size, UTC modification time and content revision for a visible UTF-8 note without returning its text. Compare revision with indexed_revision to check whether search has caught up.",
+        description = "Get live note metadata including aliases, inline and YAML tags, typed frontmatter properties, size, UTC modification time and revision. Check warning for metadata limits and compare revision with indexed_revision for search freshness. Returns no body text.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_note_info(

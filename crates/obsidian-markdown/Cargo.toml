@@ -7,6 +7,8 @@ publish.workspace = true
 [dependencies]
 pulldown-cmark.workspace = true
 serde.workspace = true
+serde_json.workspace = true
+unicode-normalization.workspace = true
 yaml_serde.workspace = true
 
 [lints]

@@ -1,6 +1,9 @@
 //! Source locations for Markdown notes. No filesystem or network access.
 mod frontmatter;
 mod parse;
+mod properties;
+mod tags;
+pub use tags::normalize_tag;
 mod spans;
 
 pub use frontmatter::Frontmatter;

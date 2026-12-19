@@ -180,12 +180,18 @@ impl Vault {
     }
 
     pub fn note_info(&self, path: &str) -> Result<NoteInfo, VaultError> {
+        self.read_note_with_info(path).map(|(_, info)| info)
+    }
+
+    /// Return bytes and identity from the same no-follow open, even during a rename.
+    pub fn read_note_with_info(&self, path: &str) -> Result<(String, NoteInfo), VaultError> {
         let (text, metadata) = self.read_with_metadata(path)?;
-        Ok(NoteInfo {
+        let info = NoteInfo {
             size_bytes: text.len(),
             modified_at: metadata.modified()?.into_std(),
             revision: content_revision(&text),
-        })
+        };
+        Ok((text, info))
     }
 
     pub fn daily_path(&self, date: &str) -> Result<String, VaultError> {

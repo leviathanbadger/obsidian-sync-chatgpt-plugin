@@ -1,55 +1,54 @@
-use serde::{
-    Deserialize, Deserializer,
-    de::{Error, SeqAccess, Visitor},
-};
-use std::fmt;
+use serde_json::{Map, Value};
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(default)]
+#[derive(Debug, Default)]
 pub struct Frontmatter {
     pub title: Option<String>,
-    #[serde(alias = "alias", deserialize_with = "aliases")]
     pub aliases: Vec<String>,
-    #[serde(skip)]
+    pub properties: Map<String, Value>,
     pub warning: Option<&'static str>,
 }
 
-// Deserialize only the two known fields. Ignored YAML values are skipped as
-// events, without building recursive structures or expanding their aliases.
-fn aliases<'de, D: Deserializer<'de>>(de: D) -> Result<Vec<String>, D::Error> {
-    struct Names;
-    impl<'de> Visitor<'de> for Names {
-        type Value = Vec<String>;
-
-        fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
-            f.write_str("a string or list of strings")
-        }
-
-        fn visit_unit<E: Error>(self) -> Result<Self::Value, E> {
-            Ok(Vec::new())
-        }
-
-        fn visit_str<E: Error>(self, value: &str) -> Result<Self::Value, E> {
-            Ok(vec![value.to_owned()])
-        }
-
-        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
-            let mut values = Vec::new();
-            let mut bytes = 0;
-            while let Some(value) = seq.next_element::<String>()? {
-                bytes += value.len();
-                if values.len() >= 32 || bytes > 4096 {
-                    return Err(A::Error::custom("alias limit exceeded"));
-                }
-                values.push(value);
-            }
-            Ok(values)
-        }
+pub(crate) fn names(value: Option<&Value>) -> Option<Vec<&str>> {
+    match value {
+        None | Some(Value::Null) => Some(vec![]),
+        Some(Value::String(s)) => Some(vec![s]),
+        Some(Value::Array(items)) => items.iter().map(Value::as_str).collect(),
+        _ => None,
     }
-    de.deserialize_any(Names)
 }
 
 impl Frontmatter {
+    fn from_yaml(yaml: &str) -> Option<Self> {
+        let properties = crate::properties::parse(yaml)?;
+        let title = properties
+            .get("title")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let aliases = names(
+            properties
+                .get("aliases")
+                .or_else(|| properties.get("alias")),
+        )?;
+        if aliases.len() > 32
+            || aliases.iter().map(|s| s.len()).sum::<usize>() > 4096
+            || aliases.iter().chain(title.iter()).any(|s| s.len() > 512)
+        {
+            return None;
+        }
+        Some(Self {
+            title: title.map(str::to_owned),
+            aliases: aliases
+                .into_iter()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            properties,
+            warning: None,
+        })
+    }
+
     pub(crate) fn parse(text: &str) -> Self {
         let Some((first, rest)) = text.split_once('\n') else {
             return Self::default();
@@ -58,7 +57,7 @@ impl Frontmatter {
             return Self::default();
         }
         let invalid = || Self {
-            warning: Some("Invalid or oversized YAML frontmatter. Title and aliases ignored."),
+            warning: Some("Invalid or oversized YAML frontmatter. Properties ignored."),
             ..Self::default()
         };
         let mut end = 0;
@@ -68,28 +67,7 @@ impl Frontmatter {
                 if yaml.trim().is_empty() {
                     return Self::default();
                 }
-                let Ok(mut fields) = yaml_serde::from_str::<Self>(yaml) else {
-                    return invalid();
-                };
-                if fields
-                    .title
-                    .iter()
-                    .chain(&fields.aliases)
-                    .any(|s| s.len() > 512)
-                {
-                    return invalid();
-                }
-                fields.title = fields
-                    .title
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty());
-                fields.aliases = fields
-                    .aliases
-                    .into_iter()
-                    .map(|s| s.trim().to_owned())
-                    .filter(|s| !s.is_empty())
-                    .collect();
-                return fields;
+                return Self::from_yaml(yaml).unwrap_or_else(invalid);
             }
             end += line.len();
             if end > 16 * 1024 {
@@ -123,6 +101,20 @@ mod tests {
     }
 
     #[test]
+    fn preserves_json_types_and_quoted_scalars() {
+        let meta = Frontmatter::parse(
+            "---\namount: 3.5\ndate: 2026-01-01\npublished: false\nempty:\nids: [42, '42']\nreview:\n  passed: true\n---",
+        );
+        assert_eq!(
+            serde_json::Value::Object(meta.properties),
+            serde_json::json!({
+                "amount":3.5,"date":"2026-01-01","published":false,"empty":null,
+                "ids":[42,"42"],"review":{"passed":true}
+            })
+        );
+    }
+
+    #[test]
     fn invalid_or_excessive_metadata_is_bounded_and_warns() {
         for yaml in [
             "aliases: [bad".into(),
@@ -130,6 +122,12 @@ mod tests {
             format!("aliases: [{}]", "alias, ".repeat(33)),
             format!("aliases: [&a {}, {}]", "x".repeat(512), "*a, ".repeat(10)),
             format!("unrelated: {}", "x".repeat(16384)),
+            "bad: .inf".into(),
+            "repeated: 1\nrepeated: 2".into(),
+            "bad: &bad [*bad]".into(),
+            format!("many: [{}]", "1,".repeat(512)),
+            format!("large: [&x {}, *x, *x, *x]", "x".repeat(9000)),
+            format!("nested: {}1{}", "[".repeat(10), "]".repeat(10)),
         ] {
             let meta = Frontmatter::parse(&format!("---\n{yaml}\n---\nbody"));
             assert!(meta.warning.is_some());

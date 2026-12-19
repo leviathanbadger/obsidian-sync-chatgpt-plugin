@@ -69,12 +69,27 @@ pub(crate) struct NoteInfo {
     revision: String,
     /// Revision currently searchable, or null if the index has no entry.
     indexed_revision: Option<String>,
+    aliases: Vec<String>,
+    /// Distinct, lower-case frontmatter and inline tags without the leading hash.
+    tags: Vec<String>,
+    /// YAML properties as JSON, preserving numbers, booleans, nulls, lists and maps.
+    properties: std::collections::BTreeMap<String, serde_json::Value>,
+    /// Set when metadata was invalid or exceeded a parser limit.
+    warning: Option<&'static str>,
 }
 
 impl NoteInfo {
     pub fn read(vault: &Vault, file: FileId, search: &WatchedIndex) -> Result<Self, String> {
         // Validate the live path and file before disclosing any indexed metadata.
-        let info = vault.note_info(&file.path).map_err(|e| e.to_string())?;
+        let (text, info) = vault
+            .read_note_with_info(&file.path)
+            .map_err(|e| e.to_string())?;
+        let structure = file
+            .path
+            .rsplit_once('.')
+            .filter(|(_, ext)| ext.eq_ignore_ascii_case("md"))
+            .map(|_| search.structure(&file, &text));
+        let meta = structure.as_ref().map(|s| &s.frontmatter);
         let indexed_revision = search.indexed_revision(&file)?;
         Ok(Self {
             vault: file.vault,
@@ -83,6 +98,17 @@ impl NoteInfo {
             modified_at: timestamp(info.modified_at)?,
             revision: info.revision,
             indexed_revision,
+            aliases: meta.map(|m| m.aliases.clone()).unwrap_or_default(),
+            tags: structure
+                .iter()
+                .flat_map(|s| s.tags.iter().cloned())
+                .collect(),
+            properties: meta
+                .into_iter()
+                .flat_map(|m| m.properties.iter())
+                .map(|(k, v)| (k.clone(), v.clone()))
+                .collect(),
+            warning: meta.and_then(|m| m.warning),
         })
     }
 }

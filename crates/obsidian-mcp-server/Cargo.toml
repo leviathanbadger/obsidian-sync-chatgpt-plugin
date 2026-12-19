@@ -14,6 +14,7 @@ obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
 rmcp = { workspace = true, features = ["macros"] }
 serde.workspace = true
+serde_json.workspace = true
 tokio.workspace = true
 
 [lints]
