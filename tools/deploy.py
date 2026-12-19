@@ -53,12 +53,18 @@ def main():
         sys.exit("Copy charts/obsidian-mcp/values.yaml to values.local.yaml and configure the vaults.")
     cli = helm()
     subprocess.run([cli, "lint", "--strict", CHART, "-f", VALUES], check=True)
+    manifest = subprocess.check_output([cli, "template", "obsidian-mcp", CHART,
+                                        "-n", "mcp", "-f", VALUES])
+    extra = []
+    if b"\n      initContainers:" in manifest:
+        worker = build("obsidian-mcp-headless", ROOT / "tools/headless")
+        extra = ["--set-string", f"headlessImage={worker}"]
     image = build("obsidian-mcp", ROOT)
     subprocess.run([
         cli, "upgrade", "--install", "obsidian-mcp", CHART,
         "--kube-context", "docker-desktop", "--namespace", "mcp", "--create-namespace",
-        "-f", VALUES, "--set-string", f"image={image}",
-        "--wait", "--timeout", "3m", "--rollback-on-failure",
+        "-f", VALUES, "--set-string", f"image={image}", *extra,
+        "--wait", "--timeout", "10m", "--rollback-on-failure",
     ], check=True)
     if not args.no_forward:
         subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)

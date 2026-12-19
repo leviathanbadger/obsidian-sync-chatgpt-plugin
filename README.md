@@ -82,6 +82,12 @@ the desktop app itself is syncing. A successful pull can precede the local
 index update. Compare `index` with the note revisions above when needed.
 Observations expire after two minutes.
 
+The [optional Helm sidecar](docs/helm-headless.md) uses one private claim
+and one [Secret](secrets.example.yaml) per remote vault. Its Markdown export
+and status are mounted read-only into MCP. Configure each encryption password
+in a separate document in the gitignored `secrets.yaml`. The deployment helper
+never reads this file. See the pilot instructions before enabling Sync.
+
 The [isolated Headless Sync proof](docs/headless-proof.md) tested real
 remote changes using two clients, a disposable vault and a separate reader.
 It uses a standalone Compose file and never joins the ChatGPT tunnel.

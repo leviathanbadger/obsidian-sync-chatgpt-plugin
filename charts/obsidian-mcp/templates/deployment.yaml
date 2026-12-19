@@ -1,3 +1,17 @@
+{{- $claims := dict -}}
+{{- $secrets := dict -}}
+{{- range .Values.vaults }}
+{{- with .headless }}
+{{- if or (hasKey $claims .claimName) (hasKey $secrets .secretName) }}
+{{- fail "Each Headless vault needs a distinct private claim and Secret" }}
+{{- end }}
+{{- $_ := set $claims .claimName true }}
+{{- $_ := set $secrets .secretName true }}
+{{- end }}
+{{- end }}
+{{- if and $claims (not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version)) }}
+{{- fail "Headless requires Kubernetes 1.29 or later with native sidecars" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -21,6 +35,48 @@ spec:
         runAsNonRoot: true
         seccompProfile:
           type: RuntimeDefault
+        {{- if $claims }}
+        fsGroup: 1000
+      initContainers:
+        {{- range $i, $vault := .Values.vaults }}
+        {{- if $vault.headless }}
+        - name: headless-{{ $i }}
+          image: {{ $.Values.headlessImage | quote }}
+          imagePullPolicy: Never
+          restartPolicy: Always
+          command: ["node", "/opt/worker.mjs"]
+          env:
+            - name: VAULT
+              value: {{ $vault.name | quote }}
+            - name: HOME
+              value: /private
+          securityContext:
+            runAsUser: 1000
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            exec:
+              command: ["test", "-f", "/export/.ready"]
+            periodSeconds: 3
+            failureThreshold: 120
+          volumeMounts:
+            - name: credentials-{{ $i }}
+              mountPath: /credentials
+              readOnly: true
+            - name: private-{{ $i }}
+              mountPath: /private
+            - name: tmp-{{ $i }}
+              mountPath: /tmp
+            - name: vault-{{ $i }}
+              mountPath: /export
+            - name: status
+              mountPath: /status
+        {{- end }}
+        {{- end }}
+        {{- end }}
       containers:
         - name: reader
           image: {{ .Values.image | quote }}
@@ -42,6 +98,11 @@ spec:
             - name: config
               mountPath: /etc/obsidian-mcp
               readOnly: true
+            {{- if $claims }}
+            - name: status
+              mountPath: /sync-status
+              readOnly: true
+            {{- end }}
             {{- range $i, $vault := .Values.vaults }}
             - name: vault-{{ $i }}
               mountPath: {{ printf "/vaults/%s" $vault.name | quote }}
@@ -51,9 +112,26 @@ spec:
         - name: config
           configMap:
             name: {{ .Release.Name }}
+        {{- if $claims }}
+        - name: status
+          emptyDir: {}
+        {{- end }}
         {{- range $i, $vault := .Values.vaults }}
         - name: vault-{{ $i }}
+          {{- if $vault.headless }}
+          emptyDir: {}
+        - name: tmp-{{ $i }}
+          emptyDir: {}
+        - name: private-{{ $i }}
+          persistentVolumeClaim:
+            claimName: {{ $vault.headless.claimName | quote }}
+        - name: credentials-{{ $i }}
+          secret:
+            secretName: {{ $vault.headless.secretName | quote }}
+            defaultMode: 0440
+          {{- else }}
           hostPath:
             path: {{ $vault.hostPath | quote }}
             type: Directory
+          {{- end }}
         {{- end }}

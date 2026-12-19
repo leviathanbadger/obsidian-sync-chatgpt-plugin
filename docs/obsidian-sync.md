@@ -14,8 +14,8 @@ timestamp each say something different from “this vault has synced.”
 
 | Situation | Client | What the server can safely report |
 | --- | --- | --- |
-| Existing desktop vaults | Desktop app owns Sync. Compose retains the current read-only bind mounts. | Local index freshness, plus a timestamped desktop status when the helper is installed. |
-| Always-on replica | Headless Sync owns an isolated local copy. Compose uses named volumes shared read-only with the reader. | Last successful sync attempt, current client state when available, and local indexing progress. |
+| Existing desktop vaults | The desktop app owns Sync. Helm mounts each existing directory read-only. | Local index freshness, plus a timestamped desktop status when the helper is installed. |
+| Always-on replica | A [Headless sidecar](helm-headless.md) owns a private replica and exports Markdown to a shared volume. | Last successful sync attempt, current client state when available, and local indexing progress. |
 | Local vault or no account | No Sync dependency. | Local freshness only. Report Sync as unconfigured. |
 
 The [Headless Sync guide](https://obsidian.md/help/sync/headless) recommends
@@ -116,6 +116,11 @@ Historical text can contain deliberately removed data, so require per-vault
 opt-in. Keep restore, deleted-file search and arbitrary CLI access out of scope.
 
 ## Unattended pilot
+
+The [Helm pilot](helm-headless.md) implements the worker pattern below with
+one private claim and Secret per vault. It has passed a simulated two-vault
+deployment. The live remote proof used Compose. The remaining checks below
+apply before enabling the chart with a real account.
 
 [Obsidian Headless](https://obsidian.md/help/headless) is an official open-beta
 client requiring Node.js 22 or later. Pin a tested package and base image for

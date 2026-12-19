@@ -4,7 +4,7 @@ RUN npm install -g --no-audit --no-fund obsidian-headless@0.0.14 \
     && mkdir -p /state /replica /author /export/.obsidian /status \
     && chown -R node:node /state /replica /author /export /status
 ENV HOME=/state
-COPY proof.mjs /opt/proof.mjs
+COPY proof.mjs bootstrap.mjs worker.mjs export.mjs /opt/
 USER node
 WORKDIR /replica
 ENTRYPOINT ["ob"]

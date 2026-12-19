@@ -5,3 +5,10 @@ vaults:
 
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local
+headlessImage: obsidian-mcp-headless:local
+
+# To use a replica, replace hostPath on that entry with this mapping.
+# Each worker requires its own pre-created Secret and private claim.
+#   headless:
+#     secretName: obsidian-headless-proof
+#     claimName: obsidian-headless-proof

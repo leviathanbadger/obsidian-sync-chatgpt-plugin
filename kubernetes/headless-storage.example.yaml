@@ -1,0 +1,11 @@
+# Create one dedicated claim per worker. Protect it like a password.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: obsidian-headless-proof
+  namespace: mcp
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
