@@ -10,7 +10,7 @@ use obsidian_sync::StatusReader;
 use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
-    handler::server::wrapper::Parameters,
+    handler::server::{router::tool::ToolRouter, wrapper::Parameters},
     model::{ContentBlock, ServerCapabilities, ServerConfig},
     tool, tool_handler, tool_router,
 };
@@ -34,6 +34,7 @@ use crate::tools::{
 /// The MCP service shared by all transports.
 #[derive(Clone)]
 pub struct Server {
+    router: Arc<ToolRouter<Self>>,
     vaults: Arc<MountedVaults>,
     search: WatchedIndex,
     sync_status: StatusReader,
@@ -56,6 +57,7 @@ impl Server {
             None => WatchedIndex::start(vaults.clone())?,
         };
         Ok(Self {
+            router: Arc::new(Self::tool_router()),
             vaults,
             search,
             sync_status: StatusReader::default(),
@@ -461,7 +463,7 @@ impl Server {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.router)]
 impl ServerHandler for Server {
     async fn call_tool(
         &self,
@@ -469,7 +471,7 @@ impl ServerHandler for Server {
         context: rmcp::service::RequestContext<rmcp::RoleServer>,
     ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
         use rmcp::{handler::server::tool::ToolCallContext, model::CallToolResponse};
-        let router = Self::tool_router();
+        let router = &self.router;
         let measurement = self.metrics.as_ref().map(|metrics| {
             let tool = router
                 .get(&request.name)
