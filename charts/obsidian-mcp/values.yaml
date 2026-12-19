@@ -7,6 +7,7 @@ vaults:
     #   model: gpt-6-luna
     #   detail: auto
     #   maxCompletionTokens: 4096
+    #   maxImagesPerNote: 256
     # Omit prompt to use the benchmark's evidence prompt.
     hostPath: /run/desktop/mnt/host/c/Users/example/Obsidian/Example
 

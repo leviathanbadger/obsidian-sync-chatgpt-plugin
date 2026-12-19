@@ -25,7 +25,7 @@ fn retry_delay(reason: &str) -> Duration {
 
 #[derive(Default)]
 pub(super) struct Queue {
-    enabled: HashMap<String, Files>,
+    enabled: HashMap<String, (Files, usize)>,
     jobs: BTreeMap<Id, Arc<Job>>,
     order: BTreeSet<(Instant, Id)>,
 }
@@ -35,13 +35,16 @@ pub(super) fn start(
     vaults: Arc<MountedVaults>,
     mut analyzer: Analyzer,
 ) -> io::Result<()> {
-    for name in vaults.keys().filter(|name| analyzer.enabled(name)) {
+    for name in vaults.keys() {
+        let Some(limit) = analyzer.image_limit(name) else {
+            continue;
+        };
         state
             .write()
             .unwrap()
             .images
             .enabled
-            .insert(name.clone(), Files::new());
+            .insert(name.clone(), (Files::new(), limit));
     }
     // A weak handle prevents the HTTP client's lifetime from keeping a server
     // alive. Only a single request can be in progress across all vaults.
@@ -137,7 +140,7 @@ impl Queue {
             .filter_map(|(_, doc)| doc.metadata.structure.as_ref())
             .map(|note| note.images.len())
             .sum();
-        let Some(old) = self.enabled.get_mut(name) else {
+        let Some((old, limit)) = self.enabled.get_mut(name) else {
             return;
         };
         status.image_analysis = true;
@@ -152,7 +155,9 @@ impl Queue {
                 let Some(note) = &doc.metadata.structure else {
                     continue;
                 };
-                for (i, image) in note.images.iter().enumerate() {
+                // Count source positions before resolution so the work is bounded
+                // even for missing links. All positions remain readable by index.
+                for (i, image) in note.images.iter().take(*limit).enumerate() {
                     let id = (file.clone(), i);
                     let source = Source::resolve(&file.path, image, old);
                     if let Some(job) = self.jobs.get(&id)
@@ -287,7 +292,8 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("One");
         fs::create_dir_all(root.join(".obsidian")).unwrap();
-        let text = "Houdini\n![art](art.png \"Moonlight\")\n![](https://example.org/img)\n";
+        let text =
+            "Houdini\n![art](art.png \"Moonlight\")\n![](https://example.org/img)\n![](art.png)\n";
         fs::write(root.join("Note.md"), text).unwrap();
         fs::write(root.join("art.png"), b"fake").unwrap();
         let vaults = Vaults::new(vec!["One".into()])
@@ -301,7 +307,7 @@ mod tests {
             .unwrap()
             .images
             .enabled
-            .insert("One".into(), Files::new());
+            .insert("One".into(), (Files::new(), 2));
         watcher.refresh(&vaults);
         let (id, pending) = {
             let mut lock = state.write().unwrap();
@@ -310,7 +316,10 @@ mod tests {
                 index,
                 status,
             } = &mut *lock;
-            assert_eq!(status["One"].image_references, 2);
+            assert_eq!(status["One"].image_references, 3);
+            let initial = images.progress("One", &status["One"]);
+            assert_eq!((initial.pending, initial.skipped), (2, 1));
+            assert_eq!(images.jobs.len(), 2);
             let (id, job) = images.take().unwrap();
             images.finish(
                 index,

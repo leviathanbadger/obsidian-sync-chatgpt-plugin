@@ -63,6 +63,19 @@ fn sdk_requests_preserve_existing_cache_keys() {
 }
 
 #[test]
+fn image_limits_bound_scheduling_without_changing_requests_or_cache_keys() {
+    let baseline = settings();
+    for n in [0, 1, 256, 1024, 1025] {
+        let mut cfg = json!(&baseline);
+        cfg["maxImagesPerNote"] = json!(n);
+        let chat: ChatCompletions = serde_json::from_value(cfg).unwrap();
+        assert_eq!(chat.valid(), (1..=1024).contains(&n));
+        assert_eq!(json!(chat.request("url".into())), expected_request("url"));
+        assert!(chat.cache_key("A", b"image", true) == baseline.cache_key("A", b"image", true));
+    }
+}
+
+#[test]
 fn provider_only_uses_luna_and_leaves_reasoning_and_sampling_to_the_model() {
     let Settings::OpenAi(defaults) = serde_json::from_value(json!({"provider":"openai"})).unwrap();
     assert!(defaults.valid());

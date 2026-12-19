@@ -131,6 +131,9 @@ def validate_chart(cli, vaults):
     analysis = {"provider": "openai"}
     enabled = [dict(first, imageAnalysis=analysis), second]
     assert render(enabled) == 0
+    for limit in (0, 1, 1024, 1025):
+        entry = dict(first, imageAnalysis={**analysis, "maxImagesPerNote": limit})
+        assert (render([entry]) == 0) == (1 <= limit <= 1024)
     assert render(enabled, redis={"enabled": False}) != 0
     assert render(enabled, openai={"secretName": first["headless"]["secretName"]}) != 0
     assert render([dict(first, imageAnalysis={**analysis, "model": "example", "maxCompletionTokens": 4096})]) == 0

@@ -148,10 +148,11 @@ alongside `name` and either `headless` or `hostPath`.
 ```yaml
 imageAnalysis:
   provider: openai
-  # Optional overrides. The first three show the defaults.
+  # Optional overrides. The first four show the defaults.
   # model: gpt-6-luna
   # detail: auto
   # maxCompletionTokens: 4096
+  # maxImagesPerNote: 256
   # prompt: "Describe the diagram and transcribe its important labels."
 ```
 
@@ -182,7 +183,12 @@ The reader never downloads remote URLs. The provider fetches them.
 Only enable analysis for vaults whose images and URLs you can share.
 URLs may include access tokens. No surrounding note text is included.
 Requests set `store: false`. Each uncached image can incur a charge.
-There is no total spending cap.
+The worker considers the first `maxImagesPerNote` embeds in each note,
+in source order (default 256, allowed 1–1,024). Unresolved links count
+toward this limit. Later embeds count as skipped and remain available
+through `get_outline` and `read_image` under the usual read rules. Changing
+this limit leaves existing cache keys intact. It does not cap spending across
+notes, retries or edits.
 
 The independent [image search benchmark](benchmarks/image-search/README.md)
 compares models, prompts and token limits on public examples. Its spending

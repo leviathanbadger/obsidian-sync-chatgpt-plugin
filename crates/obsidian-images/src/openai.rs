@@ -48,11 +48,15 @@ pub struct ChatCompletions {
     #[serde(default)]
     detail: Detail,
     max_completion_tokens: Option<u32>,
+    /// Local scheduling policy. Never sent to the provider or used in cache keys.
+    max_images_per_note: Option<usize>,
 }
 
 impl ChatCompletions {
     fn valid(&self) -> bool {
-        !self.model.trim().is_empty()
+        self.max_images_per_note
+            .is_none_or(|n| (1..=1024).contains(&n))
+            && !self.model.trim().is_empty()
             && self.model.len() <= 256
             && self
                 .prompt
@@ -162,6 +166,12 @@ impl Analyzer {
 
     pub fn enabled(&self, vault: &str) -> bool {
         self.settings.contains_key(vault)
+    }
+
+    pub fn image_limit(&self, vault: &str) -> Option<usize> {
+        match self.settings.get(vault)? {
+            Settings::OpenAi(chat) => Some(chat.max_images_per_note.unwrap_or(256)),
+        }
     }
 
     pub fn describe(
