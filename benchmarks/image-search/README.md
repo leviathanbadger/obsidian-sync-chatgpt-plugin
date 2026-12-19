@@ -21,6 +21,56 @@ imageAnalysis:
 
 The main application and deployment settings are independent of this example.
 
+## Temperature and reasoning study
+
+The [frozen shortlist](temperature.json) contains the 20 highest-utility
+compatible configurations from the baseline, breaking ties by lower cost
+per 200 fresh captions. Freezing the list keeps later results from changing
+which configurations get compared. Each uses the same 30 cases and blind
+grader across four conditions.
+
+| Condition | `reasoning_effort` | `temperature` |
+| --- | --- | --- |
+| Baseline | Omitted | Omitted |
+| Control | `none` | Omitted |
+| T=0.5 | `none` | 0.5 |
+| T=0.8 | `none` | 0.8 |
+
+Short image requests confirmed that GPT-6 Luna, GPT-6.1 Terra and GPT-5.6
+Sol accepted both explicit temperatures with reasoning disabled. All three
+rejected 0.5 with the default effort. GPT-6.2 Sol and GPT-6.3 Astra rejected
+both the disabled reasoning setting and temperature 0.5 at default effort.
+GPT-4o and GPT-4.1 mini accepted temperature alone but ranked below the cutoff.
+These are observed API results for this run. Verify compatibility before
+adding models to this study. Every shortlisted model must accept `none`.
+
+After setup, use the same experiment name and ledger as the original run
+to reuse the 600 default combinations. The budget includes earlier charges.
+On a fresh checkout the full comparison needs 2,400 captions and up to
+2,400 grades. With all baseline checkpoints available only 1,800 new
+captions and their grades are needed.
+
+```bash
+python run.py plan --temperature-study
+python run.py run --temperature-study --budget 50 --workers 12
+python run.py report --temperature-study
+```
+
+Open `.work/main/temperature/explore.html` after generating the report.
+Filter by temperature and effort, or click a configuration to see its
+other conditions on the same images. The original dashboard remains in
+`.work/main/`. The study also writes `comparisons.csv` for overall, subset
+and per-model comparisons and `paired.csv` for individual configurations.
+
+Use the control to isolate temperature. A direct comparison to the baseline
+also changes reasoning and favors configurations selected for high baseline
+scores on these same images. A paired change matches the case, model, prompt
+and token cap. Intervals resample images with all their configurations
+together. Score spread across images and the mean absolute movement between
+conditions measure different kinds of variation. Neither estimates how
+repeatable a single request is. That requires repeated trials at the same
+settings.
+
 ## Reproduce a run
 
 Use Python 3.11 or newer. These Bash commands start at the repository root. The virtual environment, images, raw text, costs and checkpoints stay in ignored directories.

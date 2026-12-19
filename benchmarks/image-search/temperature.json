@@ -1,0 +1,25 @@
+{
+  "temperatures": [0.5, 0.8],
+  "shortlist": [
+    ["gpt-6-luna", "evidence", 1024],
+    ["gpt-6.1-terra", "evidence", 4096],
+    ["gpt-6-luna", "evidence", 4096],
+    ["gpt-6.1-terra", "concise", 4096],
+    ["gpt-6.1-terra", "evidence", 1024],
+    ["gpt-6-luna", "default", 4096],
+    ["gpt-5.6-sol", "default", 1024],
+    ["gpt-6.1-terra", "default", 1024],
+    ["gpt-6.1-terra", "default", 256],
+    ["gpt-5.6-sol", "concise", 1024],
+    ["gpt-6-luna", "concise", 1024],
+    ["gpt-6-luna", "default", 1024],
+    ["gpt-5.6-sol", "evidence", 1024],
+    ["gpt-6.1-terra", "default", 4096],
+    ["gpt-6.1-terra", "keywords", 256],
+    ["gpt-5.6-sol", "keywords", 1024],
+    ["gpt-6.1-terra", "concise", 1024],
+    ["gpt-6.1-terra", "keywords", 4096],
+    ["gpt-5.6-sol", "concise", 256],
+    ["gpt-6-luna", "keywords", 4096]
+  ]
+}

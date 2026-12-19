@@ -25,6 +25,8 @@ Costs are in USD. Utility counts unusable captions as zero. Missing reviews are 
 <label>Model<select id="model"></select></label>
 <label>Prompt<select id="prompt"></select></label>
 <label>Token limit<select id="limit"></select></label>
+<label>Reasoning effort<select id="effort"></select></label>
+<label>Temperature<select id="temperature"></select></label>
 <label>Order by<select id="sort"><option value="utility">Highest utility</option><option value="cold">Lowest fresh cost</option><option value="score">Highest grade</option></select></label>
 </form>
 <section><svg viewBox="0 0 1080 270" role="img" aria-label="Utility against estimated cost per 200 uncached images"></svg></section>
@@ -36,6 +38,9 @@ Costs are in USD. Utility counts unusable captions as zero. Missing reviews are 
 const {rows,cases,prompts}=JSON.parse(document.querySelector("#data").textContent);
 const el=id=>document.getElementById(id);
 const fields=["style","case","model","prompt","limit"];
+const study="temperature" in rows[0];
+if(study)fields.push("effort","temperature");
+else for(const id of ["effort","temperature"])el(id).parentElement.remove();
 for(const field of fields){
  const menu=el(field);
  menu.add(new Option("All",""));
@@ -66,7 +71,7 @@ function draw(){
      if(k==="style"&&v==="synthetic")return r.style!=="houdini";
      return !v||v===String(r[k]);
    }))continue;
-   const key=[r.model,r.prompt,r.limit].join(" / ");
+   const key=[r.model,r.prompt,r.limit,...(study?["effort "+r.effort,"temp "+r.temperature]:[])].join(" / ");
    if(!groups.has(key))groups.set(key,[]);
    groups.get(key).push(r);
  }
@@ -120,6 +125,26 @@ function draw(){
  }
  add(detail,"h2",selected.key);
  add(detail,"p",prompts[selected.data[0].prompt]);
+ if(study){
+   const ref=selected.data[0];
+   const same=rows.filter(r=>r.model===ref.model&&r.prompt===ref.prompt&&r.limit===ref.limit&&
+     selected.data.some(s=>s.case===r.case));
+   add(detail,"h3","Same images, model, prompt and limit");
+   const summary=add(detail,"table","");
+   const header=add(summary,"tr","");
+   for(const title of ["Effort","Temperature","Evaluated","Utility","Cut short","200 fresh"])add(header,"th",title);
+   const conditions=[...new Set(same.map(r=>r.effort+" / "+r.temperature))].sort();
+   for(const name of conditions){
+     const data=same.filter(r=>r.effort+" / "+r.temperature===name&&r.utility!==null);
+     if(!data.length)continue;
+     const row=add(summary,"tr","");
+     if(name===ref.effort+" / "+ref.temperature)row.className="selected";
+     for(const value of [data[0].effort,data[0].temperature,data.length,number(mean(data,"utility")),
+                         data.filter(r=>r.caption_status==="length").length,money(mean(data,"cold_usd")*200)]){
+       add(row,"td",value);
+     }
+   }
+ }
  for(const r of selected.data){
    const item=add(detail,"article","");
    const c=cases[r.case];

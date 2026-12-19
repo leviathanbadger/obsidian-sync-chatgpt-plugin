@@ -74,7 +74,7 @@ def image(case):
     return f"data:image/{mime};base64," + base64.b64encode(data).decode()
 
 
-def matrix(cfg, cases):
+def matrix(cfg, cases, study=None):
     """Every round visits every configuration, rotating through a common case list."""
     cells = list(itertools.product(cfg["models"], cfg["prompts"], cfg["maxCompletionTokens"]))
     if not cells or not cases or len({c["id"] for c in cases}) != len(cases):
@@ -95,22 +95,37 @@ def matrix(cfg, cases):
             raise ValueError("Invalid USD rate")
     if any(type(n) is not int or n <= 0 for n in [cfg["judgeTokens"], *cfg["maxCompletionTokens"]]):
         raise ValueError("Supply positive token caps")
+    if study is not None:
+        shortlist = [tuple(c) for c in study["shortlist"]]
+        temps = study["temperatures"]
+        if not shortlist or len(set(shortlist)) != len(shortlist) or not set(shortlist) <= set(cells):
+            raise ValueError("Expected distinct baseline configurations")
+        if (not temps or len(set(temps)) != len(temps)
+                or any(type(t) not in (int, float) or not 0 <= t <= 2 for t in temps)):
+            raise ValueError("Expected distinct temperatures between zero and two")
+        conditions = [(None, None), ("none", None)] + [("none", t) for t in temps]
+        cells = [(*cell, *condition) for cell in shortlist for condition in conditions]
     rng = random.Random(489)
     order = rng.sample(cases, len(cases))
     for case in order:
         rng.shuffle(cells)
-        for model, prompt, limit in cells:
-            yield case, model, prompt, limit
+        for cell in cells:
+            yield (case, *cell)
 
 
-def caption_request(cfg, model, prompt, limit, url):
+def caption_request(cfg, model, prompt, limit, url, effort=None, temperature=None):
     # Never serialize the case dictionary, filenames, context, or original URL here.
-    return {"model": model, "store": False, "max_completion_tokens": limit, "messages": [
+    body = {"model": model, "store": False, "max_completion_tokens": limit, "messages": [
         {"role": "user", "content": [
             {"type": "text", "text": cfg["prompts"][prompt]},
             {"type": "image_url", "image_url": {"url": url, "detail": cfg["detail"]}},
         ]}
     ]}
+    if effort is not None:
+        body["reasoning_effort"] = effort
+    if temperature is not None:
+        body["temperature"] = temperature
+    return body
 
 
 def review_request(cfg, context, caption, url):
@@ -203,9 +218,9 @@ class Ledger:
                 self.done[key] = (status, result, usd)
 
 
-def keys(cfg, case, model, prompt, limit):
+def keys(cfg, case, model, prompt, limit, *sampling):
     # Use the verified digest in place of the large data URL for checkpoint identities.
-    key = fingerprint(caption_request(cfg, model, prompt, limit, case["sha256"]))
+    key = fingerprint(caption_request(cfg, model, prompt, limit, case["sha256"], *sampling))
     return key, fingerprint([key, review_request(cfg, case["context"], "", case["sha256"])])
 
 
@@ -283,10 +298,10 @@ class Runner:
     def pair(self, cell):
         if self.pause.is_set():
             return
-        case, model, prompt, limit = cell
+        case, model, prompt, limit, *sampling = cell
         ck, gk = keys(self.cfg, *cell)
         url = self.images[case["id"]]
-        caption = self.call(ck, "caption", caption_request(self.cfg, model, prompt, limit, url))
+        caption = self.call(ck, "caption", caption_request(self.cfg, model, prompt, limit, url, *sampling))
         if caption and caption[0] == "ok":
             self.call(gk, "grade", review_request(self.cfg, case["context"], caption[1], url))
 
@@ -299,17 +314,20 @@ def main():
     parser.add_argument("--workers", type=int, default=12)
     parser.add_argument("--limit", type=int, help="first N matrix cells, including completed cells")
     parser.add_argument("--experiment", default="main")
+    parser.add_argument("--temperature-study", action="store_true", help="Use the frozen temperature shortlist")
     args = parser.parse_args()
     cfg, cases = load("matrix.json"), load("cases.json")
-    cells = list(matrix(cfg, cases))
+    study = load("temperature.json") if args.temperature_study else None
+    cells = list(matrix(cfg, cases, study))
     print(f"{len(cases)} images, {len(cells)} captions, up to {len(cells)} grades", flush=True)
     if args.action == "plan":
         WORK.mkdir(exist_ok=True)
-        with (WORK / "plan.csv").open("w", newline="", encoding="utf-8") as out:
+        plan = "temperature-plan.csv" if study else "plan.csv"
+        with (WORK / plan).open("w", newline="", encoding="utf-8") as out:
             writer = csv.writer(out)
-            writer.writerow(["case", "model", "prompt", "maxCompletionTokens", "judge"])
-            writer.writerows((case["id"], model, prompt, limit, cfg["judge"])
-                             for case, model, prompt, limit in cells)
+            sampling = ["reasoning_effort", "temperature"] if study else []
+            writer.writerow(["case", "model", "prompt", "maxCompletionTokens", *sampling, "judge"])
+            writer.writerows((case["id"], *options, cfg["judge"]) for case, *options in cells)
         return
     if not args.experiment.replace("-", "").isalnum():
         parser.error("Use a simple experiment name")
@@ -339,7 +357,8 @@ def main():
                 import fcntl
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             ledger = Ledger(directory / "calls.sqlite", args.budget)
-            (directory / "last-config.json").write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            config_path = directory / ("last-temperature.json" if study else "last-config.json")
+            config_path.write_text(json.dumps(cfg | (study or {}), indent=2), encoding="utf-8")
             with openai.OpenAI(api_key=key, base_url="https://api.openai.com/v1", max_retries=0,
                                timeout=120) as client, ThreadPoolExecutor(args.workers) as pool:
                 runner = Runner(cfg, ledger, images, client)

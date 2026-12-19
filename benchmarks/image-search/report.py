@@ -25,9 +25,12 @@ def usage_fields(call, prefix):
 
 
 def evaluate(cfg, cell, caption, grade):
-    case, model, prompt, limit = cell
+    case, model, prompt, limit, *sampling = cell
     row = dict(case=case["id"], style=case["style"], genre=case["genre"], model=model,
                prompt=prompt, limit=limit, **usage_fields(caption, "caption"), **usage_fields(grade, "grade"))
+    if sampling:
+        effort, temp = sampling
+        row.update(effort=effort or "default", temperature=str(temp) if temp is not None else "default")
     # Reprice repeated prefixes as fresh writes (or ordinary input on older models).
     rate = cfg["ratesPerMillion"][model]
     row["cold_usd"] = (row["caption_usd"] + row["caption_cached"] *
@@ -114,6 +117,8 @@ def table(lines, rows, columns):
                 cells.append("—")
             elif k in ("caption_usd", "grade_usd", "cold_200"):
                 cells.append(f"${v:.4f}")
+            elif k == "delta_cost_200":
+                cells.append(f"{v:+.4f}")
             elif isinstance(v, float):
                 cells.append(f"{v:.2f}")
             else:
@@ -123,7 +128,10 @@ def table(lines, rows, columns):
 
 
 def label(row):
-    return f"{row['model']} / {row['prompt']} / {row['limit']}"
+    name = f"{row['model']} / {row['prompt']} / {row['limit']}"
+    if "effort" in row:
+        name += f" / {row['effort']} / {row['temperature']}"
+    return name
 
 
 def report(directory, cfg, cells, keys):
@@ -136,7 +144,13 @@ def report(directory, cfg, cells, keys):
     db.close()
     saved = {c["key"]: c for c in calls if c["response"] is not None}
     rows = [evaluate(cfg, cell, *(saved.get(k) for k in keys(cfg, *cell))) for cell in cells]
-    rows.sort(key=lambda r: (r["model"], r["prompt"], r["limit"], r["case"]))
+    config = {"model": "Model", "prompt": "Prompt", "limit": "Limit"}
+    study = "temperature" in rows[0]
+    if study:
+        directory = directory / "temperature"
+        directory.mkdir(exist_ok=True)
+        config.update(effort="Effort", temperature="Temp")
+    rows.sort(key=lambda r: tuple(r[k] for k in (*config, "case")))
     write_csv(directory / "pairs.csv", rows)
     write_csv(directory / "measurements.csv", [
         {k: v for k, v in row.items() if k not in ("caption", "reason")} for row in rows
@@ -148,11 +162,11 @@ def report(directory, cfg, cells, keys):
     template = Path(__file__).with_name("explore.html").read_text(encoding="utf-8")
     inert = json.dumps(payload).replace("<", "\\u003c")
     (directory / "explore.html").write_text(template.replace("__DATA__", inert), encoding="utf-8")
-    groups = group(rows, "model", "prompt", "limit")
+    groups = group(rows, *config)
     complete = [(r, data) for r, data in groups if r["evaluated"] == len(data)]
     ranked = sorted(complete, key=lambda pair: (-pair[0]["utility"], pair[0]["cold_200"]))
     write_csv(directory / "matrix.csv", [r for r, _ in groups])
-    write_csv(directory / "styles.csv", [r for r, _ in group(rows, "model", "prompt", "limit", "style")])
+    write_csv(directory / "styles.csv", [r for r, _ in group(rows, *config, "style")])
     write_csv(directory / "calls.csv", [{k: c[k] for k in c.keys() if k != "response"} for c in calls])
     total = summarize(rows)
     tracked = sum(c["usd"] for c in calls)
@@ -173,7 +187,10 @@ def report(directory, cfg, cells, keys):
              "Houdini and synthetic columns report utility separately. "
              "The 200-image estimate uses observed caption lengths and replaces cached reads with fresh inputs. "
              "It excludes evaluation and application retries.", ""]
-    config = {"model": "Model", "prompt": "Prompt", "limit": "Limit"}
+    if study:
+        from comparisons import temperature_report
+        lines[0] = "# Temperature and reasoning benchmark"
+        temperature_report(lines, directory, rows)
     metrics = {"utility": "Utility", "score": "Grade", "houdini": "Houdini", "synthetic": "Synthetic",
                "truncated": "Cut short", "caption_usd": "Captions", "grade_usd": "Grades", "cold_200": "200 fresh"}
     if ranked:
@@ -207,7 +224,7 @@ def report(directory, cfg, cells, keys):
         for title, subset in (("All", rows),
                               ("Houdini", [r for r in rows if r["style"] == "houdini"]),
                               ("Synthetic", [r for r in rows if r["style"] != "houdini"])):
-            options = [r for r, data in group(subset, "model", "prompt", "limit")
+            options = [r for r, data in group(subset, *config)
                        if r["evaluated"] == len(data)]
             if not options:
                 continue
