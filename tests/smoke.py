@@ -495,12 +495,23 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(call("list_tasks", vault="Example", **args)["isError"])
         for args in [dict(cursor="invalid"), dict(cursor=first["next_cursor"]), dict(limit=51)]:
             self.assertTrue(call("list_changes", vault="Example", **args)["isError"])
+        moved = "Archived release.md"
+        (vault / project).rename(vault / moved)
+        checkpoint, changes = wait_for_changes(checkpoint, {moved})
+        self.assertNotIn(project, changes)
+        rename = changes[moved]
+        self.assertEqual(rename["kind"], "renamed")
+        self.assertEqual(rename["previous_path"], project)
+        self.assertEqual(rename["previous_revision"], changed[project]["revision"])
+        self.assertEqual(rename["revision"], rename["previous_revision"])
+        self.assertEqual(rename["rename_basis"], "exact")
+        self.assertEqual(rename["similarity"], 1.0)
         (vault / daily).write_text("- [x] Draft\n", encoding="utf-8")
-        (vault / project).unlink()
-        _, changed = wait_for_changes(checkpoint, {daily, project})
+        (vault / moved).unlink()
+        _, changed = wait_for_changes(checkpoint, {daily, moved})
         self.assertEqual(changed[daily]["kind"], "modified")
         self.assertEqual(changed[daily]["previous_revision"], due["revision"])
-        self.assertEqual(changed[project]["kind"], "removed")
+        self.assertEqual(changed[moved]["kind"], "removed")
         self.assertFalse(read("list_tasks", path=daily, status="open")["tasks"])
         self.assertTrue(call("list_tasks", vault="Example", path=daily, cursor=first["next_cursor"])["isError"])
 

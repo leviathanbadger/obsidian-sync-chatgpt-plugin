@@ -1,5 +1,17 @@
 use super::*;
 
+fn settle(search: &WatchedIndex) {
+    let mut state = search.state.write().unwrap();
+    let State {
+        journals, index, ..
+    } = &mut *state;
+    journals.get_mut("A").unwrap().confirm(
+        index,
+        std::time::SystemTime::now(),
+        Instant::now() + Duration::from_secs(4),
+    );
+}
+
 #[test]
 fn journal_replays_in_path_order_across_scans_and_expires_on_restart() {
     let (tmp, vaults, mut watcher, index) = fixture();
@@ -15,33 +27,37 @@ fn journal_replays_in_path_order_across_scans_and_expires_on_restart() {
     }
     fs::write(&path, "after").unwrap();
     watcher.refresh(&vaults);
+    assert!(index.changes("A", cursor, 1).unwrap().changes.is_empty());
+    settle(&index);
     let first = index.changes("A", cursor, 1).unwrap();
     assert!(first.has_more);
     assert_eq!(first.changes[0].path, "Extra.md");
     assert_eq!(first.changes[0].kind, "created");
     fs::rename(&path, tmp.path().join("A/New.md")).unwrap();
     watcher.refresh(&vaults);
+    settle(&index);
     let rest = index.changes("A", Some(&first.next_cursor), 10).unwrap();
     assert_eq!(
         rest.changes
             .iter()
             .map(|c| (c.path.as_str(), c.kind))
             .collect::<Vec<_>>(),
-        [
-            ("Plan.md", "modified"),
-            ("New.md", "created"),
-            ("Plan.md", "removed")
-        ]
+        [("Plan.md", "modified"), ("New.md", "renamed")]
     );
     assert_eq!(
         rest.changes[0].previous_revision,
         Some(content_revision("before"))
     );
     assert_eq!(
-        rest.changes[2].previous_revision,
+        rest.changes[1].previous_revision,
         Some(content_revision("after"))
     );
-    assert!(rest.changes[2].revision.is_none() && !rest.has_more);
+    let renamed = &rest.changes[1];
+    assert_eq!(renamed.previous_path.as_deref(), Some("Plan.md"));
+    assert_eq!(renamed.rename_basis, Some("exact"));
+    assert_eq!(renamed.similarity, Some(1.0));
+    assert_eq!(renamed.revision, renamed.previous_revision);
+    assert!(!rest.has_more);
     watcher.refresh(&vaults);
     assert!(
         index

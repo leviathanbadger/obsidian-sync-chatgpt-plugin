@@ -157,10 +157,11 @@ impl Watcher {
             let State {
                 journals, index, ..
             } = &mut *state;
-            journals
-                .entry(name.to_owned())
-                .or_default()
-                .confirm(index, status.last_scan_at);
+            journals.entry(name.to_owned()).or_default().confirm(
+                index,
+                status.last_scan_at,
+                Instant::now(),
+            );
         }
         state.status.insert(name.to_owned(), status);
         let State {

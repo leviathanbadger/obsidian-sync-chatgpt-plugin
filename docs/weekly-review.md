@@ -41,7 +41,7 @@ following result.
 | Carryover | Same note, line 8 | Follow up remains open. Due date unknown. |
 | Custom | Same note, line 7 | `[/]` Ask for feedback. Meaning and date unknown. |
 | Coverage | April 1 and April 3–7 | Six daily notes missing. |
-| Changes since checkpoint | Both paths | Both entered the index. A later edit and removal appear on the next poll. |
+| Changes since checkpoint | Both paths | Both entered the index. The project moved to `Archived release.md` before its removal. The daily note was edited. |
 
 The example keeps undated daily tasks while excluding the project's April 8
 deadline. A checked box without a completion date cannot establish when work

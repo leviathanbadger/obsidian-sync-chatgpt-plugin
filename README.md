@@ -194,10 +194,30 @@ change invalidates a task page cursor.
 
 Changes describe the visible Markdown index. `created` means newly indexed,
 `modified` means different content, and `removed` includes notes that became
-ineligible. A rename produces removal and creation. The watcher reports
-changes between complete scans, ordered by path within a scan. Intermediate
-edits between polls, timestamp-only changes, attachments and generated
-captions are outside this history. Use `list_recent_notes` for file times.
+ineligible. A `renamed` event gives the original `previous_path`, destination
+`path`, both revisions, `rename_basis` and `similarity`. Compare the revisions
+to tell whether the contents changed during the move.
+
+The watcher looks for a creation and removal in either order in the same
+vault within four seconds. Search updates immediately. The journal can hold
+those events and subsequent edits until the first complete scan after the
+window closes. A rename takes the position and observation time of the
+second event. A baseline established between the two sees only the later
+creation or removal. Save the cursor even if nothing is ready yet.
+
+- `exact` means a unique matching content revision with nonblank text.
+  Copying a note and then deleting the original can look identical to a move.
+- `similar` uses estimated overlap of distinct three-word sequences in the
+  body, ignoring YAML frontmatter and embedded image data. Both notes must
+  have at least 16 distinct sequences and be each other's clear best match.
+  Scores from 0.75 to below 0.90 also require the same filename or first
+  heading. Formatting changes can score 1.0 even with different revisions.
+- Ambiguous pairs and different ISO daily note dates stay separate. Large
+  reorganizations skip similarity matching above 4,096 candidate comparisons.
+
+Intermediate edits between polls, timestamp-only changes, attachments and
+generated captions are outside this history. Use `list_recent_notes` for
+file times.
 
 ### Links and context
 

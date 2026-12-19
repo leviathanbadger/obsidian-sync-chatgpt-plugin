@@ -16,8 +16,19 @@ pub(crate) struct ListChanges {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Observation {
+    /// Current path, or the former path for a removal.
     path: String,
-    /// created, modified or removed from the visible Markdown index.
+    /// Original path for an inferred rename.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    previous_path: Option<String>,
+    /// Exact revision match ("exact") or similar note bodies ("similar").
+    #[serde(skip_serializing_if = "Option::is_none")]
+    rename_basis: Option<&'static str>,
+    /// Content overlap for an inferred rename. A score of 1 can still hide formatting changes.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 0.0, max = 1.0))]
+    similarity: Option<f64>,
+    /// created, modified, removed or renamed in the visible Markdown index.
     kind: &'static str,
     /// UTC scan time, independent of file modification time.
     observed_at: String,
@@ -48,6 +59,9 @@ impl ListChanges {
         for item in page.changes {
             changes.push(Observation {
                 path: item.path,
+                previous_path: item.previous_path,
+                rename_basis: item.rename_basis,
+                similarity: item.similarity,
                 kind: item.kind,
                 observed_at: timestamp(item.observed_at)?,
                 previous_revision: item.previous_revision,

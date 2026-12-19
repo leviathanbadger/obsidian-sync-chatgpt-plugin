@@ -1,21 +1,89 @@
 //! Per-vault observations. Only compare revisions across *complete* scans.
 use super::{FileId, Index, WatchedIndex};
+use crate::index::Fingerprint;
 use std::{
     collections::{BTreeMap, VecDeque},
     hash::{BuildHasher, RandomState},
-    time::SystemTime,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
 };
 
+mod renames;
+
 const CAPACITY: usize = 2048;
+const WINDOW: Duration = Duration::from_secs(4);
 const EXPIRED: &str = "Invalid or expired change cursor (restart, wrong vault or history expired). Reconcile current notes and start a new baseline without a cursor.";
 
 #[derive(Clone)]
 pub struct Change {
     pub path: String,
+    pub previous_path: Option<String>,
+    pub rename_basis: Option<&'static str>,
+    pub similarity: Option<f64>,
     pub kind: &'static str,
     pub observed_at: SystemTime,
     pub previous_revision: Option<String>,
     pub revision: Option<String>,
+}
+
+struct Snapshot {
+    revision: String,
+    fingerprint: Option<Arc<Fingerprint>>,
+    nonempty: bool,
+}
+
+fn snapshot(index: &Index, id: &FileId) -> Option<Snapshot> {
+    index.docs.get(id).map(|doc| Snapshot {
+        revision: doc.metadata.revision.clone(),
+        fingerprint: doc.metadata.fingerprint.clone(),
+        nonempty: !doc.text.trim().is_empty(),
+    })
+}
+
+struct Waiting {
+    at: Instant,
+    candidate: bool,
+    fingerprint: Option<Arc<Fingerprint>>,
+    event: Event,
+}
+
+// A pair occupies the later position. Keep the raw second event for clients
+// whose baseline fell between the two observations.
+struct Event {
+    position: u64,
+    change: Change,
+    partner: Option<Partner>,
+}
+
+struct Partner {
+    position: u64,
+    path: String,
+    revision: String,
+    similarity: f64,
+}
+
+impl Event {
+    fn since(&self, baseline: u64) -> Change {
+        let mut change = self.change.clone();
+        if let Some(first) = self.partner.as_ref().filter(|p| p.position > baseline) {
+            if change.kind == "created" {
+                change.previous_path = Some(first.path.clone());
+                change.previous_revision = Some(first.revision.clone());
+            } else {
+                change.previous_path =
+                    Some(std::mem::replace(&mut change.path, first.path.clone()));
+                change.revision = Some(first.revision.clone());
+            }
+            change.kind = "renamed";
+            change.rename_basis = Some(if change.previous_revision == change.revision {
+                "exact"
+            } else {
+                "similar"
+            });
+            change.similarity = Some(first.similarity);
+        }
+        change
+    }
 }
 
 pub struct ChangePage {
@@ -29,9 +97,11 @@ pub struct ChangePage {
 pub(super) struct Journal {
     // Keep the last confirmed revision for paths affected by a failed walk.
     // Subsequent partial scans must not overwrite those original values.
-    pending: BTreeMap<FileId, Option<String>>,
+    pending: BTreeMap<FileId, Option<Snapshot>>,
     overflow: bool,
-    history: VecDeque<Change>,
+    waiting: VecDeque<Waiting>,
+    history: VecDeque<Event>,
+    evicted_through: u64,
     sequence: u64,
     keys: RandomState,
 }
@@ -43,46 +113,91 @@ impl Journal {
         }
         self.pending
             .entry(id.clone())
-            .or_insert_with(|| revision(index, id));
+            .or_insert_with(|| snapshot(index, id));
         if self.pending.len() > CAPACITY {
             self.pending.clear();
             self.overflow = true;
         }
     }
 
-    pub fn confirm(&mut self, index: &Index, observed_at: SystemTime) {
+    pub fn confirm(&mut self, index: &Index, observed_at: SystemTime, now: Instant) {
         if self.overflow {
             // A single batch larger than the whole journal cannot be replayed.
             // Expire all checkpoints instead of publishing a partial delta.
             *self = Self::default();
             return;
         }
-        for (id, previous_revision) in std::mem::take(&mut self.pending) {
-            let revision = revision(index, &id);
-            if revision == previous_revision {
-                continue;
-            }
-            let kind = match (&previous_revision, &revision) {
-                (None, _) => "created",
-                (_, None) => "removed",
-                _ => "modified",
+        // Close old windows before adding unrelated observations. Exactly
+        // four seconds apart still counts as a possible match.
+        if !self.pending.is_empty() {
+            let expired = self
+                .waiting
+                .partition_point(|w| now.duration_since(w.at) > WINDOW);
+            self.flush(expired);
+        }
+        // Under memory pressure, publish the older batch without guessing.
+        if self.waiting.len() + self.pending.len() > CAPACITY {
+            self.publish(self.waiting.len());
+        }
+        for (id, before) in std::mem::take(&mut self.pending) {
+            let after = snapshot(index, &id);
+            let (kind, candidate) = match (&before, &after) {
+                (None, Some(new)) => ("created", Some(new)),
+                (Some(old), None) => ("removed", Some(old)),
+                (Some(old), Some(new)) if old.revision != new.revision => ("modified", None),
+                _ => continue,
             };
-            if self.history.len() == CAPACITY {
-                self.history.pop_front();
-            }
-            self.history.push_back(Change {
-                path: id.path,
-                kind,
-                observed_at,
-                previous_revision,
-                revision,
-            });
             self.sequence += 1;
+            self.waiting.push_back(Waiting {
+                at: now,
+                candidate: candidate.is_some_and(|s| s.nonempty),
+                fingerprint: candidate.and_then(|s| s.fingerprint.clone()),
+                event: Event {
+                    position: self.sequence,
+                    partner: None,
+                    change: Change {
+                        path: id.path,
+                        previous_path: None,
+                        rename_basis: None,
+                        similarity: None,
+                        kind,
+                        observed_at,
+                        previous_revision: before.map(|s| s.revision),
+                        revision: after.map(|s| s.revision),
+                    },
+                },
+            });
+        }
+        // Even an idle complete scan must drain expired observations. Keep
+        // intervening edits ordered behind any unresolved create/remove.
+        let due = self
+            .waiting
+            .partition_point(|w| now.duration_since(w.at) >= WINDOW);
+        self.flush(due);
+    }
+
+    fn flush(&mut self, due: usize) {
+        if due > 0 {
+            renames::reconcile(&mut self.waiting, due);
+        }
+        let ready = self.waiting.iter().take_while(|w| !w.candidate).count();
+        self.publish(ready);
+    }
+
+    fn publish(&mut self, count: usize) {
+        for item in self.waiting.drain(..count) {
+            if self.history.len() == CAPACITY {
+                self.evicted_through = self.history.pop_front().unwrap().position;
+            }
+            self.history.push_back(item.event);
         }
     }
 
-    fn cursor(&self, sequence: u64) -> String {
-        format!("{sequence}.{:016x}", self.keys.hash_one(sequence))
+    fn cursor(&self, baseline: u64, position: u64) -> String {
+        format!(
+            "{baseline}.{position}.{:016x}",
+            self.keys.hash_one((baseline, position))
+        )
     }
 
     fn page(
@@ -91,34 +206,37 @@ impl Journal {
         limit: usize,
         last_scan_at: SystemTime,
     ) -> Result<ChangePage, &'static str> {
-        let oldest = self.sequence - self.history.len() as u64;
-        let position = match cursor {
-            None => self.sequence,
+        // The baseline is fixed across pages, even if a page ends between
+        // the two raw positions of a rename.
+        let (baseline, position) = match cursor {
+            None => (self.sequence, self.sequence),
             Some(raw) => raw
                 .split_once('.')
-                .and_then(|(s, _)| s.parse::<u64>().ok())
-                .filter(|&n| (oldest..=self.sequence).contains(&n) && self.cursor(n) == raw)
+                .and_then(|(start, rest)| {
+                    Some((start.parse().ok()?, rest.split_once('.')?.0.parse().ok()?))
+                })
+                .filter(|&(b, p)| p >= self.evicted_through && self.cursor(b, p) == raw)
                 .ok_or(EXPIRED)?,
         };
-        let changes: Vec<_> = self
+        let start = self.history.partition_point(|e| e.position <= position);
+        let end = (start + limit).min(self.history.len());
+        let changes = self
             .history
-            .iter()
-            .skip((position - oldest) as usize)
-            .take(limit)
-            .cloned()
+            .range(start..end)
+            .map(|e| e.since(baseline))
             .collect();
-        let end = position + changes.len() as u64;
+        let next = if start == end {
+            position
+        } else {
+            self.history[end - 1].position
+        };
         Ok(ChangePage {
             changes,
-            next_cursor: self.cursor(end),
-            has_more: end < self.sequence,
+            next_cursor: self.cursor(baseline, next),
+            has_more: end < self.history.len(),
             last_scan_at,
         })
     }
-}
-
-fn revision(index: &Index, id: &FileId) -> Option<String> {
-    index.docs.get(id).map(|doc| doc.metadata.revision.clone())
 }
 
 impl WatchedIndex {
@@ -141,6 +259,9 @@ impl WatchedIndex {
 }
 
 #[cfg(test)]
+mod scenarios;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
@@ -149,17 +270,25 @@ mod tests {
         let now = SystemTime::now();
         let mut journal = Journal::default();
         let index = Index::default();
-        let cursor = journal.cursor(0);
+        let cursor = journal.cursor(0, 0);
         let id = FileId {
             vault: "A".into(),
             path: "X.md".into(),
         };
+        let tick = Instant::now();
         for _ in 0..=CAPACITY {
-            journal.pending.insert(id.clone(), Some("old".into()));
-            journal.confirm(&index, now);
+            journal.pending.insert(
+                id.clone(),
+                Some(Snapshot {
+                    revision: "old".into(),
+                    fingerprint: None,
+                    nonempty: false,
+                }),
+            );
+            journal.confirm(&index, now, tick);
         }
         assert!(journal.page(Some(&cursor), 1, now).is_err());
-        let first = journal.cursor(1);
+        let first = journal.cursor(0, 1);
         assert!(journal.page(Some(&first), 1, now).unwrap().has_more);
         for i in 0..=CAPACITY {
             journal.stage(
@@ -170,7 +299,7 @@ mod tests {
                 },
             );
         }
-        journal.confirm(&index, now);
+        journal.confirm(&index, now, tick);
         assert!(journal.page(Some(&first), 1, now).is_err());
         assert!(journal.page(None, 1, now).unwrap().changes.is_empty());
     }

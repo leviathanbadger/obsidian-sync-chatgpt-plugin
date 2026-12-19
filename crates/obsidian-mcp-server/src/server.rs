@@ -129,7 +129,9 @@ impl Server {
         description = "Track observed Markdown changes in one vault. Omit cursor to start now. \
                        Pass next_cursor until has_more is false, then save it for the next review. \
                        Cursors expire on restart or history eviction. For older edits use \
-                       list_recent_notes. Renames appear as removal and creation.",
+                       list_recent_notes. Creates and removals may take about four seconds to \
+                       reconcile. Inferred renames include previous_path and similarity. \
+                       Ambiguous moves remain separate events.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_changes(

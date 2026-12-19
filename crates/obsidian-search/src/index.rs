@@ -1,4 +1,6 @@
 mod captions;
+mod fingerprint;
+pub(crate) use fingerprint::Fingerprint;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::{Arc, OnceLock},
@@ -33,6 +35,7 @@ pub(crate) enum Passage {
 pub(crate) struct Metadata {
     pub modified: Option<std::time::SystemTime>,
     pub revision: String,
+    pub fingerprint: Option<Arc<Fingerprint>>,
     pub names: OnceLock<Vec<String>>,
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
@@ -90,12 +93,20 @@ impl Metadata {
     }
 
     pub fn prepare(path: &str, text: &str) -> Self {
-        let markdown = obsidian_vaults::is_markdown(path);
+        let structure =
+            obsidian_vaults::is_markdown(path).then(|| Arc::new(Structure::parse(text)));
+        // Prepare once, outside the watcher's write lock. The change journal can
+        // keep a signature after removal without retaining any deleted text.
+        let fingerprint = structure
+            .as_ref()
+            .and_then(|s| Fingerprint::new(text, s))
+            .map(Arc::new);
         Self {
             names: OnceLock::new(),
             modified: None,
             revision: content_revision(text),
-            structure: markdown.then(|| Arc::new(Structure::parse(text))),
+            structure,
+            fingerprint,
             captions: BTreeMap::new(),
             video_text: BTreeMap::new(),
         }
