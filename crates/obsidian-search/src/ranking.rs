@@ -8,6 +8,7 @@ use crate::{
 #[derive(Debug)]
 pub struct Hit {
     pub file: FileId,
+    pub revision: String,
     pub score: f64,
     pub matched_terms: Vec<String>,
     pub snippet: String,
@@ -183,6 +184,7 @@ impl Index {
                     .map_or(0, |(i, _)| i);
                 Hit {
                     file: file.clone(),
+                    revision: self.docs[file].metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched,
                     snippet: text[start..].chars().take(240).collect(),

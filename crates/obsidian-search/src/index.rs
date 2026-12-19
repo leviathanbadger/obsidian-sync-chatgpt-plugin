@@ -4,6 +4,8 @@ use std::{
 };
 
 use crate::language::{roots, words};
+use obsidian_markdown::Structure;
+use obsidian_vaults::content_revision;
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct FileId {
@@ -19,8 +21,26 @@ pub(crate) struct Posting {
 
 pub(crate) struct Document {
     pub text: String,
+    pub metadata: Metadata,
     pub len: usize,
     words: HashSet<String>,
+}
+
+pub(crate) struct Metadata {
+    pub revision: String,
+    pub structure: Option<Arc<Structure>>,
+}
+
+impl Metadata {
+    pub fn prepare(path: &str, text: &str) -> Self {
+        let markdown = path
+            .rsplit_once('.')
+            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"));
+        Self {
+            revision: content_revision(text),
+            structure: markdown.then(|| Arc::new(Structure::parse(text))),
+        }
+    }
 }
 
 /// Each spelling has one posting per file. The reverse word list makes edits
@@ -38,6 +58,11 @@ impl Index {
         if self.docs.get(&file).is_some_and(|doc| doc.text == text) {
             return;
         }
+        let metadata = Metadata::prepare(&file.path, &text);
+        self.insert_prepared(file, text, metadata);
+    }
+
+    pub(crate) fn insert_prepared(&mut self, file: FileId, text: String, metadata: Metadata) {
         self.remove(&file);
         let file = Arc::new(file);
         let title = file.path.rsplit('/').next().unwrap_or_default();
@@ -54,6 +79,7 @@ impl Index {
         }
         let mut doc = Document {
             text,
+            metadata,
             len,
             words: HashSet::new(),
         };

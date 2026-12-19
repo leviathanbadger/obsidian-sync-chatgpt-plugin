@@ -1,5 +1,5 @@
 use super::*;
-use obsidian_vaults::Vaults;
+use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
 fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
@@ -17,6 +17,41 @@ fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
     };
     let watcher = Watcher::new(Arc::clone(&search.state));
     (tmp, vaults, watcher, search)
+}
+
+#[test]
+fn structure_follows_the_indexed_revision_and_never_masks_a_live_edit() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let id = FileId {
+        vault: "A".into(),
+        path: "Plan.MD".into(),
+    };
+    let path = tmp.path().join("A/Plan.MD");
+    let before = "# Plan\n![[old.png]]";
+    let after = "# Plan\n![new](new.jpg)";
+    fs::write(&path, before).unwrap();
+    watcher.refresh(&vaults);
+    let original = search.structure(&id, before);
+    assert_eq!(original.images[0].target, "old.png");
+    watcher.last_audit -= AUDIT_INTERVAL;
+    watcher.refresh(&vaults);
+    assert!(Arc::ptr_eq(&original, &search.structure(&id, before)));
+    fs::write(&path, after).unwrap();
+    assert_eq!(search.structure(&id, after).images[0].target, "new.jpg");
+    assert_eq!(
+        search.search("Plan", None, 1).unwrap()[0].revision,
+        content_revision(before)
+    );
+    watcher.refresh(&vaults);
+    let updated = search.structure(&id, after);
+    assert!(Arc::ptr_eq(&updated, &search.structure(&id, after)));
+    assert_eq!(
+        search.search("Plan", None, 1).unwrap()[0].revision,
+        content_revision(after)
+    );
+    fs::remove_file(path).unwrap();
+    watcher.refresh(&vaults);
+    assert!(search.indexed_revision(&id).unwrap().is_none());
 }
 
 #[test]

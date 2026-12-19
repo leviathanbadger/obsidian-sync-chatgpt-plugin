@@ -1,0 +1,74 @@
+use std::ops::Range;
+
+/// Inclusive, one-based source lines.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct Lines {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug)]
+pub struct Heading {
+    pub title: String,
+    pub level: u8,
+    pub lines: Lines,
+    /// Index in the same note. Avoid duplicating ancestor titles in every child.
+    pub parent: Option<usize>,
+}
+
+#[derive(Debug)]
+pub struct Block {
+    pub id: String,
+    pub lines: Lines,
+}
+
+#[derive(Debug)]
+pub struct Image {
+    /// Untrusted reference, without a Wiki alias or display dimensions.
+    pub target: String,
+    pub wiki: bool,
+    pub lines: Lines,
+    /// Half-open byte range of the markup, even for two images on one line.
+    pub source: Range<usize>,
+}
+
+/// No copy of the note body. Only use with the exact source it was parsed from.
+#[derive(Debug, Default)]
+pub struct Structure {
+    pub headings: Vec<Heading>,
+    pub blocks: Vec<Block>,
+    pub images: Vec<Image>,
+    pub(crate) starts: Vec<usize>,
+}
+
+impl Structure {
+    pub fn line_count(&self) -> usize {
+        self.starts.len()
+    }
+
+    pub(crate) fn line_at(&self, byte: usize) -> usize {
+        self.starts.partition_point(|&offset| offset <= byte)
+    }
+
+    pub fn bytes(&self, lines: Lines, len: usize) -> Option<Range<usize>> {
+        if lines.start == 0 || lines.end < lines.start || lines.end > self.line_count() {
+            return None;
+        }
+        Some(self.starts[lines.start - 1]..self.starts.get(lines.end).copied().unwrap_or(len))
+    }
+
+    pub fn heading_path(&self, line: usize) -> Vec<&str> {
+        let mut next = self
+            .headings
+            .partition_point(|h| h.lines.start <= line)
+            .checked_sub(1);
+        let mut path = Vec::new();
+        while let Some(index) = next {
+            let heading = &self.headings[index];
+            path.push(heading.title.as_str());
+            next = heading.parent;
+        }
+        path.reverse();
+        path
+    }
+}

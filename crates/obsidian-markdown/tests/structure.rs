@@ -1,0 +1,88 @@
+use obsidian_markdown::{Lines, Structure};
+
+#[test]
+fn source_spans_keep_unicode_crlf_ancestry_and_sibling_boundaries() {
+    let text = "Title\r\n=====\r\n### **Café** `α`\r\nbody\r\n### Next\r\n# Last";
+    let note = Structure::parse(text);
+    assert_eq!(note.line_count(), 6);
+    assert_eq!(note.heading_path(4), ["Title", "Café α"]);
+    assert_eq!(note.heading_path(5), ["Title", "Next"]);
+    assert_eq!(note.heading_path(6), ["Last"]);
+    assert_eq!(note.headings[0].lines, Lines { start: 1, end: 5 });
+    let bytes = note.bytes(note.headings[1].lines, text.len()).unwrap();
+    assert_eq!(&text[bytes], "### **Café** `α`\r\nbody\r\n");
+    assert_eq!(Structure::parse("").line_count(), 0);
+    assert_eq!(Structure::parse("a\n\n").line_count(), 2);
+}
+
+#[test]
+fn retains_each_image_location_including_wiki_sizes_and_reference_destinations() {
+    let text = "# Notes\n![[Art/猫.PNG|320x120]] ![alt](<a b.jpg> \"caption\")\n![ref][map]\n\n[map]: https://example.org/map?q=1\n\n![[Other Note]] ![[report.pdf]] [[link.png]]";
+    let note = Structure::parse(text);
+    let found: Vec<_> = note
+        .images
+        .iter()
+        .map(|image| {
+            (
+                image.lines.start,
+                image.wiki,
+                image.target.as_str(),
+                &text[image.source.clone()],
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (2, true, "Art/猫.PNG", "![[Art/猫.PNG|320x120]]"),
+            (2, false, "a b.jpg", "![alt](<a b.jpg> \"caption\")"),
+            (3, false, "https://example.org/map?q=1", "![ref][map]"),
+        ]
+    );
+}
+
+#[test]
+fn examples_and_private_metadata_are_inert() {
+    let text = r#"---
+# Metadata
+cover: ![[private.png]]
+---
+%% comment
+# Ignore
+![[hidden.png]]
+%%
+<!--
+# Secret
+![bad](bad.png)
+-->
+~~~md
+# Fake
+![[code.png]] ^code
+~~~
+`![[inline.png]]` `^inline`
+%% ![comment](comment.png) %% ![[ok.webp]]
+# Real
+\![[escaped.png]] \^escaped
+"#;
+    let note = Structure::parse(text);
+    assert_eq!(note.headings.len(), 1);
+    assert_eq!(note.headings[0].title, "Real");
+    assert_eq!(note.images.len(), 1, "{:?}", note.images);
+    assert_eq!(note.images[0].target, "ok.webp");
+    assert!(note.blocks.is_empty());
+}
+
+#[test]
+fn block_ids_cover_paragraphs_list_items_and_separately_labeled_blocks() {
+    let text = "two\nlines ^para-2\n\n- one ^a\n- two ^b\n\n> quoted\n> block\n\n^quote\n";
+    let note = Structure::parse(text);
+    let found: Vec<_> = note
+        .blocks
+        .iter()
+        .map(|b| (b.id.as_str(), b.lines.start, b.lines.end))
+        .collect();
+    assert_eq!(
+        found,
+        [("para-2", 1, 2), ("a", 4, 4), ("b", 5, 5), ("quote", 7, 10)]
+    );
+}

@@ -7,11 +7,12 @@ use std::{
     time::{Duration, Instant},
 };
 
-use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError, content_revision};
+use obsidian_markdown::Structure;
+use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError};
 
 use sha2::{Digest, Sha256};
 
-use crate::{FileId, Hit, Index, IndexStatus};
+use crate::{FileId, Hit, Index, IndexStatus, index::Metadata};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
@@ -104,7 +105,21 @@ impl WatchedIndex {
             .index
             .docs
             .get(file)
-            .map(|doc| content_revision(&doc.text)))
+            .map(|doc| doc.metadata.revision.clone()))
+    }
+
+    /// Readers must first open the current file through the vault. A cached
+    /// structure is usable only for the very same bytes, even between polls.
+    pub fn structure(&self, file: &FileId, text: &str) -> Arc<Structure> {
+        let cached = self.state.read().ok().and_then(|state| {
+            state
+                .index
+                .docs
+                .get(file)
+                .filter(|doc| doc.text == text)
+                .and_then(|doc| doc.metadata.structure.clone())
+        });
+        cached.unwrap_or_else(|| Arc::new(Structure::parse(text)))
     }
 }
 
@@ -178,7 +193,8 @@ impl Watcher {
                         .get(&id)
                         .is_some_and(|doc| doc.text == text);
                     if !unchanged {
-                        changes.push((id, text));
+                        let metadata = Metadata::prepare(&path, &text);
+                        changes.push((id, text, metadata));
                     }
                     Some(digest.into())
                 }
@@ -219,8 +235,8 @@ impl Watcher {
                 changed = true;
             }
         }
-        for (id, text) in changes {
-            state.index.insert(id, text);
+        for (id, text, metadata) in changes {
+            state.index.insert_prepared(id, text, metadata);
         }
         let status = IndexStatus::after_scan(
             state.status.get(name),
