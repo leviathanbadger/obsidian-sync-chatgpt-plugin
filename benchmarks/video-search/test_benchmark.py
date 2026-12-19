@@ -86,6 +86,25 @@ class Benchmark(unittest.TestCase):
             with self.assertRaises(ValueError):
                 decode(items)
 
+    def test_progress_without_result_or_complete_counts(self):
+        db = run.connect(":memory:", "progress")
+        self.addCleanup(db.close)
+        name, group = next(run.groups(self.rows))
+        with db:
+            db.execute("INSERT INTO jobs VALUES (?, 'batches/test', 1)", (name,))
+        meta = {"state": "BATCH_STATE_RUNNING",
+                "batchStats": {"successfulRequestCount": "0", "pendingRequestCount": "1"}}
+        with patch.object(run, "key", return_value="dummy"), \
+                patch.object(run, "call", return_value={"metadata": meta}) as http, \
+                contextlib.redirect_stdout(io.StringIO()) as output:
+            run.collect(db, self.rows, self.cfg)
+        http.assert_called_once_with("gemini", "/v1beta/batches/test", "dummy")
+        self.assertIn(f"{name} BATCH_STATE_RUNNING total={len(group)} successful=0 pending=1",
+                      output.getvalue())
+        self.assertNotIn("failed=", output.getvalue())
+        self.assertEqual(run.spent(db), 1)
+        self.assertEqual(run.answers(db), {})
+
     def test_rehearsal(self):
         with contextlib.redirect_stdout(io.StringIO()):
             self.rehearse()
@@ -111,7 +130,8 @@ class Benchmark(unittest.TestCase):
                     "parts": [{"text": "Synthetic example of a raccoon getaway"}]}}],
                           "usageMetadata": {"promptTokenCount": 10, "totalTokenCount": 42}}
                 entries.append({"metadata": r["metadata"], "response": output})
-            return {"metadata": {"state": "JOB_STATE_SUCCEEDED"},
+            state = "BATCH_STATE_SUCCEEDED" if len(entries) > 1 else "JOB_STATE_SUCCEEDED"
+            return {"metadata": {"state": state},
                     "response": {"inlinedResponses": {"inlinedResponses": entries}}}
         db = run.connect(":memory:", "test")
         self.addCleanup(db.close)

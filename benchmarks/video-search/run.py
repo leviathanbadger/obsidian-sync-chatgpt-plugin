@@ -156,15 +156,27 @@ def decode_batch(result, group, cfg):
 
 
 def collect(db, rows, cfg):
-    token = key("gemini")
     pending = dict(groups(rows))
-    for name, job in db.execute("SELECT id,status FROM jobs WHERE status LIKE 'batches/%'").fetchall():
+    jobs = db.execute("SELECT id,status FROM jobs WHERE status LIKE 'batches/%'").fetchall()
+    if not jobs:
+        print("No outstanding Gemini batches.")
+        return
+    token = key("gemini")
+    for name, job in jobs:
         if not re.fullmatch(r"batches/[a-zA-Z0-9_-]+", job):
             raise ValueError("Unexpected job identifier")
         result = call("gemini", "/v1beta/" + job, token)
-        state = result.get("metadata", {}).get("state")
-        print(name, state)
-        if state == "JOB_STATE_SUCCEEDED":
+        meta = result.get("metadata", {})
+        state = meta.get("state", "UNKNOWN")
+        stats = meta.get("batchStats") or {}
+        counts = [f"total={stats.get('requestCount', len(pending[name]))}"]
+        for field in ("successful", "failed", "pending"):
+            count = stats.get(field + "RequestCount")
+            if count is not None:
+                counts.append(f"{field}={count}")
+        print(name, state, *counts)
+        # The REST discovery schema uses BATCH_STATE_ while Google's examples use JOB_STATE_.
+        if state in ("BATCH_STATE_SUCCEEDED", "JOB_STATE_SUCCEEDED"):
             finish(db, name, decode_batch(result, pending[name], cfg))
 
 
@@ -230,6 +242,9 @@ def main():
         for item in scores:
             if item["kind"] == "all":
                 print(item)
+        return
+    if action in ("collect", "status") and not (WORK / "ledger.sqlite").exists():
+        print("No benchmark batches submitted from this workspace.")
         return
     db = connect(WORK / "ledger.sqlite", digest)
     try:

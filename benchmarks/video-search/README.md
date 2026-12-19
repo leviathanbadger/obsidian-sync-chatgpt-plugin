@@ -130,10 +130,14 @@ is inherited from the separate image benchmark or the reader.
    the default prompt at 2,048 tokens. This checks batch compatibility,
    including AUTO and public YouTube inputs. Those four rows count toward
    the matrix. No automatic fallback to a different mode or service occurs.
-2. Run `python run.py collect` to poll submitted jobs once. Repeat later
-   if pending. The [Batch API](https://ai.google.dev/gemini-api/docs/batch-api)
+2. Run `python run.py collect` to poll Google once per outstanding batch
+   and save finished results. Each line shows the stage, model, job state,
+   total requests and any successful, failed or pending counts Google
+   reports. Missing counts are unknown. Repeat later if pending.
+   The [Batch API](https://ai.google.dev/gemini-api/docs/batch-api)
    targets 24 hours per wave. Inspect `python run.py status` and check for
-   provider errors before proceeding.
+   provider errors before proceeding. The `status` command only reads the
+   local ledger, including batch identifiers and estimated spend.
 3. After pilots succeed, `main` submits the remaining 476 candidates and
    15 references. Collect again until complete. Then `grade` evaluates
    complete candidates with a complete reference. Repeating these steps
