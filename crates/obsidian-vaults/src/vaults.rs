@@ -23,8 +23,9 @@ impl Vaults {
         let mut unique = BTreeSet::new();
         for name in names {
             if name.trim().is_empty()
-                || matches!(name.as_str(), "." | "..")
-                || name.contains(['/', '\\', ':', '\0'])
+                || name.starts_with('.')
+                || name.contains(['/', '\\', ':'])
+                || name.chars().any(|c| c < ' ')
                 || !unique.insert(name)
             {
                 return Err(VaultError::InvalidName);

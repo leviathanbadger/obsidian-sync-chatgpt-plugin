@@ -134,11 +134,19 @@ def validate_chart(cli, vaults):
     assert render(enabled, redis={"enabled": False}) != 0
     assert render(enabled, openai={"secretName": first["headless"]["secretName"]}) != 0
     assert render([dict(first, imageAnalysis={**analysis, "model": "example", "maxCompletionTokens": 4096})]) == 0
-    for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 0.5}, {"provider": "invalid"}):
+    for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 0.5}, {"provider": "invalid"},
+                  {"model": "\u03bb" * 129}, {"prompt": "\u03bb" * 8193}):
         assert render([dict(first, imageAnalysis={**analysis, **extra})]) != 0
     assert render(vaults, redis={"enabled": False}) == 0
     assert render(vaults, redis={"existingClaim": first["headless"]["claimName"]}) != 0
     assert render(vaults, redis={"maxMemoryMiB": 0}) != 0
+    numeric = subprocess.check_output(
+        [cli, "template", "123", deploy.CHART, "-f", "-"], text=True,
+        input=json.dumps({"vaults": desktop, "redis": {"existingClaim": "true"}}),
+    )
+    assert 'claimName: "true"' in numeric
+    assert 'app.kubernetes.io/instance: "123"' in numeric
+    assert 'name: "123"' in numeric
     manifest = subprocess.check_output(
         [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
         input=json.dumps({"vaults": [dict(first, name="Cash$$ $(HOME)")]}),
@@ -146,7 +154,8 @@ def validate_chart(cli, vaults):
     assert '- "Cash$$ $(HOME)"' in manifest
     assert 'value: "Cash$$$$ $$(HOME)"' in manifest
     for invalid in [
-        [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
+          [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
+          [dict(first, name=".hidden")], [dict(first, name="a\nb")],
         [first, dict(second, name=first["name"])],
         [dict(first, password="test")],
     ]:
