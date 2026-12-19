@@ -5,6 +5,7 @@ import {
 import { dirname, join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
+import { setImmediate } from "node:timers/promises";
 
 export function atomic(path, data) {
   const tmp = join(dirname(path), ".writing-" + randomUUID());
@@ -14,9 +15,12 @@ export function atomic(path, data) {
 
 // Only the worker writes the export. Walk the private replica after ob exits.
 // Ignore all dot directories (including .obsidian), symlinks and non-note files.
-export function exportNotes(source, target) {
+export async function exportNotes(source, target, signal) {
   const keep = new Set();
+  let processed = 0;
   for (const entry of readdirSync(source, { withFileTypes: true })) {
+    // Let Node dispatch termination between atomic writes, even on large exports.
+    if (processed++ % 64 === 0) await setImmediate(undefined, { signal });
     const name = entry.name;
     if (name.startsWith(".") || /[:\\]/.test(name)) continue;
     const from = join(source, name);
@@ -25,7 +29,7 @@ export function exportNotes(source, target) {
     if (entry.isDirectory()) {
       if (old && !old.isDirectory()) unlinkSync(to);
       mkdirSync(to, { recursive: true });
-      exportNotes(from, to);
+      await exportNotes(from, to, signal);
     } else {
       if (!entry.isFile() || !/\.md$/i.test(name)) continue;
       const stat = lstatSync(from);
@@ -39,6 +43,7 @@ export function exportNotes(source, target) {
     keep.add(name);
   }
   for (const name of readdirSync(target)) {
+    if (processed++ % 64 === 0) await setImmediate(undefined, { signal });
     if (!name.startsWith(".") && !keep.has(name)) rmSync(join(target, name), { recursive: true });
   }
 }

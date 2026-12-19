@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import subprocess
 import sys
+import time
 import uuid
 
 import smoke
@@ -47,6 +48,7 @@ def main():
         vaults.append({"name": name, "headless": {"secretName": resource, "claimName": resource}})
     vaults[1]["headless"]["dailyNotes"] = {"folder": "Daily Notes", "format": "YYYY/MM/YYYY-MM-DD"}
     validate_chart(cli, vaults)
+    reader = deploy.build("obsidian-mcp", deploy.ROOT)
     deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
     worker = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
     with ExitStack() as cleanup:
@@ -66,7 +68,7 @@ def main():
                 spec = {"kind": kind, "apiVersion": "v1", "metadata": {"name": resource}, **data}
                 subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(spec), text=True, check=True)
                 cleanup.callback(subprocess.run, [*KUBE, "delete", kind, resource, "--timeout=90s"], check=True)
-        values = {"vaults": vaults, "headlessImage": worker, "image": smoke.reader()["image"]}
+        values = {"vaults": vaults, "headlessImage": worker, "image": reader}
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait",
                         "--timeout", "2m", "--rollback-on-failure"],
                        input=json.dumps(values), text=True, check=True)
@@ -101,6 +103,17 @@ def main():
             assert daily["content"] == ("Nested Second" if nested else "Root First")
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
+        test.doCleanups()
+        forward.terminate()
+        # Time only this synthetic pod's shutdown, excluding image build and PVC cleanup.
+        pods = json.loads(smoke.kube("get", "pods", "-l", "app.kubernetes.io/instance=" + release,
+                                    "-o", "json"))["items"]
+        assert len(pods) == 1
+        target = "pod/" + pods[0]["metadata"]["name"]
+        started = time.monotonic()
+        subprocess.run([*KUBE, "scale", deployment, "--replicas=0"], check=True)
+        subprocess.run([*KUBE, "wait", "--for=delete", target, "--timeout=20s"], check=True)
+        print(f"Reader and two sidecars terminated in {time.monotonic() - started:.2f}s")
 
 
 if __name__ == "__main__":

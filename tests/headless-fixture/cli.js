@@ -28,6 +28,21 @@ switch (args[0]) {
     break;
   case "sync":
     assert.equal(fs.readFileSync("/private/mode", "utf8"), "pull-only");
+    if (process.env.TEST_SHUTDOWN) {
+      const pending = setInterval(() => {}, 60_000);
+      process.on("SIGTERM", () => {
+        fs.writeFileSync("/status/received", "");
+        if (process.env.TEST_SHUTDOWN === "stuck") return;
+        setTimeout(() => {
+          // Even a zero exit after cancellation must not publish a successful pull.
+          fs.writeFileSync("/status/cleaned", "");
+          console.log("Fully synced");
+          clearInterval(pending);
+        }, 150);
+      });
+      fs.writeFileSync("/status/active", "");
+      break;
+    }
     fs.mkdirSync("Notes", { recursive: true });
     fs.writeFileSync("Notes/Example.md", "Synthetic " + name);
     fs.writeFileSync("credentials.json", "hidden");

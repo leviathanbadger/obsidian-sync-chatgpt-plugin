@@ -84,5 +84,51 @@ class ReaderTest(ShutdownTest):
         self.assertIn("drain deadline", docker("logs", self.container))
 
 
+class WorkerTest(ShutdownTest):
+    @classmethod
+    def setUpClass(cls):
+        deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
+        cls.image = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
+
+    def worker(self, mode, marker):
+        credentials = self.root / "credentials"
+        credentials.mkdir()
+        for field, value in (("remoteVaultId", "remote-First"), ("authToken", "session-First"),
+                             ("encryptionPassword", "key-First")):
+            (credentials / field).write_text(value)
+        for name in ("export", "status"):
+            (self.root / name).mkdir()
+        self.start("--network", "none", "-e", "VAULT=First", "-e", "HOME=/private",
+                   "-e", f"TEST_SHUTDOWN={mode}", "--tmpfs", "/private:uid=1000,gid=1000",
+                   "--tmpfs", "/tmp", "-v", f"{credentials}:/credentials:ro",
+                   "-v", f"{self.root / 'export'}:/export", "-v", f"{self.root / 'status'}:/status",
+                   "--entrypoint", "node", self.image, "/opt/worker.mjs")
+        deadline = time.monotonic() + 15
+        while not (self.root / marker).exists():
+            if time.monotonic() > deadline:
+                self.fail("Synthetic worker did not reach " + marker)
+            time.sleep(0.05)
+        self.terminate()
+        self.check_exit(5)
+        return json.loads((self.root / "status/First.json").read_text())
+
+    def test_idle_timer_cancelled(self):
+        status = self.worker("", "export/.ready")
+        self.assertEqual(status["state"], "synced")
+
+    def test_waits_for_child_cleanup(self):
+        status = self.worker("cooperative", "status/active")
+        self.assertTrue((self.root / "status/cleaned").exists())
+        self.assertFalse((self.root / "export/.ready").exists())
+        self.assertEqual(status["state"], "unknown")
+        self.assertIsNone(status["last_success_at"])
+
+    def test_unresponsive_child_has_deadline(self):
+        status = self.worker("stuck", "status/active")
+        self.assertTrue((self.root / "status/received").exists())
+        self.assertFalse((self.root / "export/.ready").exists())
+        self.assertEqual(status["state"], "unknown")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

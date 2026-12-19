@@ -8,7 +8,23 @@ import { join } from "node:path";
 import test from "node:test";
 import { exportNotes } from "../tools/headless/export.mjs";
 
-test("export only bounded visible Markdown and reconcile edits, moves and removal", t => {
+test("cancelled export leaves the previous file intact", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-stop-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "private");
+  const dest = join(root, "output");
+  mkdirSync(source);
+  mkdirSync(dest);
+  writeFileSync(join(source, "Note.md"), "new");
+  writeFileSync(join(dest, "Note.md"), "previous");
+  const stop = new AbortController();
+  const exporting = exportNotes(source, dest, stop.signal);
+  stop.abort();
+  await assert.rejects(exporting, { name: "AbortError" });
+  assert.equal(readFileSync(join(dest, "Note.md"), "utf8"), "previous");
+});
+
+test("export only bounded visible Markdown and reconcile edits, moves and removal", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-"));
   t.after(() => rmSync(root, { recursive: true }));
   const source = join(root, "private");
@@ -24,23 +40,23 @@ test("export only bounded visible Markdown and reconcile edits, moves and remova
   const file = join(source, name);
   const copy = join(dest, name);
   writeFileSync(file, "first\r\n");
-  exportNotes(source, dest);
+  await exportNotes(source, dest);
   assert.deepEqual(readdirSync(dest).sort(), [".obsidian", name]);
   assert.deepEqual(readdirSync(join(dest, ".obsidian")), []);
   assert.equal(readFileSync(copy, "utf8"), "first\r\n");
   const old = statSync(copy);
-  exportNotes(source, dest);
+  await exportNotes(source, dest);
   assert.equal(statSync(copy).ino, old.ino);
   writeFileSync(file, "second");
-  exportNotes(source, dest);
+  await exportNotes(source, dest);
   assert.equal(readFileSync(copy, "utf8"), "second");
   mkdirSync(join(source, "Folder"));
   const moved = join(source, "Folder", "Moved.md");
   renameSync(file, moved);
-  exportNotes(source, dest);
+  await exportNotes(source, dest);
   assert.ok(!existsSync(copy));
   assert.equal(readFileSync(join(dest, "Folder", "Moved.md"), "utf8"), "second");
   unlinkSync(moved);
-  exportNotes(source, dest);
+  await exportNotes(source, dest);
   assert.deepEqual(readdirSync(join(dest, "Folder")), []);
 });

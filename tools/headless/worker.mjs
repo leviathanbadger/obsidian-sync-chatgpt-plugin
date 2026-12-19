@@ -1,6 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
-import { stripVTControlCharacters } from "node:util";
+import { promisify, stripVTControlCharacters } from "node:util";
 import { atomic, exportNotes } from "./export.mjs";
 
 const replica = "/private/replica";
@@ -10,6 +10,18 @@ const status = "/status/" + vault + ".json";
 const configured = "/private/configured";
 let lastSuccess = null;
 let loginAttempt;
+const execute = promisify(execFile);
+const shutdown = new AbortController();
+const { signal } = shutdown;
+let nextPull;
+
+function stop() {
+  clearTimeout(nextPull);
+  shutdown.abort();
+}
+
+process.on("SIGTERM", stop);
+process.on("SIGINT", stop);
 
 function report(state) {
   const observed = new Date().toISOString();
@@ -22,22 +34,45 @@ function report(state) {
 
 function client(token) {
   const env = token ? { ...process.env, OBSIDIAN_AUTH_TOKEN: token } : process.env;
-  return (command, ...args) => execFileSync(command, args, {
-    env,
-    cwd: replica, encoding: "utf8", timeout: 90_000, killSignal: "SIGKILL",
-    stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024,
-  });
+  return async (command, ...args) => {
+    signal.throwIfAborted();
+    const pending = execute(command, args, {
+      env, cwd: replica, encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
+    });
+    const child = pending.child;
+    child.stdin?.end();
+    // Wait for the actual child exit even when it handles TERM itself.
+    // Neither a hung command nor its cleanup can hold up the next sidecar.
+    let escalation;
+    function terminate() {
+      if (!escalation && child.kill("SIGTERM")) {
+        escalation = setTimeout(() => child.kill("SIGKILL"), 2_000);
+      }
+    }
+    const deadline = setTimeout(terminate, 90_000);
+    signal.addEventListener("abort", terminate, { once: true });
+    try {
+      const { stdout } = await pending;
+      signal.throwIfAborted();
+      if (escalation) throw new Error("Headless command timed out");
+      return stdout;
+    } finally {
+      signal.removeEventListener("abort", terminate);
+      clearTimeout(deadline);
+      clearTimeout(escalation);
+    }
+  };
 }
 
-function verify(run, id) {
-  const config = JSON.parse(run("ob", "sync-status", "--json"));
+async function verify(run, id) {
+  const config = JSON.parse(await run("ob", "sync-status", "--json"));
   if (config.vaultId !== id || config.vaultPath !== replica ||
       config.deviceName !== "mcp-" + vault || config.syncMode !== "pull-only") {
     throw new Error("Unexpected replica configuration");
   }
 }
 
-function pull() {
+async function pull() {
   const id = readFileSync("/credentials/remoteVaultId", "utf8");
   if (!id || id === "REPLACE_ME") throw new Error("Missing remote ID");
   // Take a fresh token for every pull so projected Secret updates rotate it.
@@ -63,40 +98,44 @@ function pull() {
       const version = readlinkSync("/credentials/..data");
       if (loginAttempt === version) throw new Error("Waiting for updated credentials");
       loginAttempt = version;
-      run("node", "/opt/bootstrap.mjs", "login");
+      await run("node", "/opt/bootstrap.mjs", "login");
       writeFileSync("/private/authenticated", "");
     }
     if (!existsSync("/private/linked")) {
-      run("node", "/opt/bootstrap.mjs", "sync-setup");
+      await run("node", "/opt/bootstrap.mjs", "sync-setup");
       writeFileSync("/private/linked", "");
     }
-    run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "");
-    verify(run, id);
+    await run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "");
+    await verify(run, id);
     writeFileSync(configured, "");
   }
-  verify(run, id);
-  const output = stripVTControlCharacters(run("ob", "sync", "--path", replica));
+  await verify(run, id);
+  const output = stripVTControlCharacters(await run("ob", "sync", "--path", replica));
   if (!output.split(/\r?\n/).some(line => line.trim() === "Fully synced")) {
     throw new Error("No sync confirmation");
   }
-  exportNotes(replica, "/export");
+  await exportNotes(replica, "/export", signal);
 }
 
 let delay = 30;
-function tick() {
+async function tick() {
   try {
     report("syncing");
-    pull();
+    await pull();
     report("synced");
     writeFileSync("/export/.ready", "");
     delay = 30;
   } catch {
+    if (signal.aborted) {
+      report("unknown");
+      return;
+    }
     // Raw CLI errors can contain filenames, remote IDs or account details.
     report("error");
     console.error("Headless pull failed. Check setup, direction and connectivity.");
     delay = Math.min(90, delay * 2);
   }
-  setTimeout(tick, delay * 1000);
+  nextPull = setTimeout(tick, delay * 1000);
 }
 // The reader loads the layout once at startup. Never copy the replica's
 // settings, plugins or templates into the shared volume.

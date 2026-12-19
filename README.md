@@ -208,7 +208,9 @@ image store and waits for readiness. No registry push, Service, Ingress, host
 port or service account token is needed. The reader listens on pod loopback
 after initial indexing. The Windows forward reconnects after pod replacement.
 Use `--no-forward` to deploy without changing the host listener. Updating a
-single-replica deployment briefly interrupts requests.
+single-replica deployment briefly interrupts requests. During
+[pod shutdown](docs/helm-headless.md#pod-shutdown) the reader drains HTTP
+requests before the Headless workers stop.
 
 Rerun `python tools/deploy.py` after code or values changes. After a reboot,
 restart just the forward. Run these commands independently as needed.

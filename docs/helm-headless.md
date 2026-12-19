@@ -159,19 +159,37 @@ The deployment helper requests rollback if the release fails. To revert
 manually, restore the original desktop `hostPath` entries and redeploy.
 Neither path uploads edits. The reader cannot trigger a pull.
 
+## Pod shutdown
+
+On SIGTERM the reader closes its listener and allows up to five seconds
+for accepted HTTP requests to finish. It wakes the index watcher and bounds
+the wait for blocking filesystem operations. [Kubernetes stops native sidecars](https://kubernetes.io/docs/concepts/workloads/pods/pod-termination/)
+after the reader exits, in reverse order. Keep the default 30-second pod
+grace period as a fallback for the whole pod.
+
+Each worker cancels the next poll, forwards SIGTERM to an active CLI process
+and waits for cleanup. A child still running after two seconds receives
+SIGKILL. Interrupted pulls leave the last success timestamp unchanged and
+report `unknown`. The disposable export is rebuilt from the private replica
+after the next successful pull. Pod startup includes that pull and initial
+indexing, so total rollout time can exceed shutdown time.
+
 ## Verification
 
 ```powershell
 python -B tests/headless_login.py
 node --test tests/headless-export.test.mjs
+python -B tests/shutdown.py
 python -B tests/helm_sidecars.py
 ```
 
-The Kubernetes test uses the deployed reader image and two synthetic
+The shutdown test signals disposable Docker containers during normal and
+stalled requests, an idle poll and simulated CLI pulls. The Kubernetes
+test builds the local reader image and runs it with two synthetic
 clients in a temporary release with separate fake credentials and PVCs.
 It checks distinct session tokens and encryption passwords, exports, hidden
 files, symlinks, per-vault daily layouts, status and invalid chart configurations.
-It removes its own resources.
+It times pod termination and removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.
 The Helm deployment has also been verified with live pull-only replicas,
