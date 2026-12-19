@@ -20,6 +20,7 @@ use crate::tools::{
     discovery::{FindNotes, ListRecentNotes, Notes},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
     image::ReadImage,
+    inventory::{ListMetadata, Properties, Tags},
     outline::{GetOutline, Outline},
     search::{SearchNotes, SearchResults},
     section::{ReadSection, Section},
@@ -86,6 +87,32 @@ impl Server {
 
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "List exact inline and frontmatter tags alphabetically in one vault. Counts distinct Markdown notes per tag, with nested tags listed separately. Follow next_cursor for more.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_tags(
+        &self,
+        Parameters(request): Parameters<ListMetadata>,
+    ) -> Result<Json<Tags>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.tags(&index))
+            .await
+    }
+
+    #[tool(
+        description = "List top-level YAML property names alphabetically in one vault, with distinct note counts and counts per JSON type. Follow next_cursor for more. Use get_note_info for values.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_properties(
+        &self,
+        Parameters(request): Parameters<ListMetadata>,
+    ) -> Result<Json<Properties>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.properties(&index))
+            .await
+    }
+
     #[tool(
         description = "List daily note paths and revisions in an inclusive YYYY-MM-DD range, oldest first. Includes missing days and per-day errors. Follow next_cursor with the same dates. Never creates notes.",
         annotations(read_only_hint = true, open_world_hint = false)

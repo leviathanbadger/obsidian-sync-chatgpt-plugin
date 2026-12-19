@@ -108,6 +108,20 @@ impl WatchedIndex {
             .search(query, vault, limit)
     }
 
+    pub fn inventory(
+        &self,
+        vault: &str,
+        what: crate::Inventory,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<crate::Count>, bool), &'static str> {
+        self.state
+            .read()
+            .map_err(|_| "Search index unavailable")?
+            .index
+            .inventory(vault, what, offset, limit)
+    }
+
     pub fn discover(
         &self,
         vault: &str,

@@ -3,6 +3,60 @@ use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
 #[test]
+fn metadata_counts_distinct_notes_and_tracks_replacements_and_removals() {
+    use crate::Inventory::{Properties, Tags};
+    let (tmp, vaults, mut watcher, index) = fixture();
+    for path in ["A/One.md", "B/One.md", "A/.hidden.md", "A/other.txt"] {
+        fs::write(
+            tmp.path().join(path),
+            "---\ntags: [work, work/rust]\npriority: 2\n---\n#WORK #work",
+        )
+        .unwrap();
+    }
+    let other = tmp.path().join("A/Two.md");
+    fs::write(&other, "---\npriority: '2'\nempty:\n---\n#work #workshop").unwrap();
+    watcher.refresh(&vaults);
+    let tags = || {
+        index
+            .inventory("A", Tags, 0, 100)
+            .unwrap()
+            .0
+            .into_iter()
+            .map(|r| (r.name, r.count))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        tags(),
+        [
+            ("work".into(), 2),
+            ("work/rust".into(), 1),
+            ("workshop".into(), 1)
+        ]
+    );
+    let (props, more) = index.inventory("A", Properties, 0, 2).unwrap();
+    assert!(more);
+    assert_eq!(props[0].types["null"], 1);
+    assert_eq!(props[1].name, "priority");
+    assert_eq!(props[1].types["string"], 1);
+    assert_eq!(props[1].types["number"], 1);
+    let (last, more) = index.inventory("A", Properties, 2, 2).unwrap();
+    assert!(!more);
+    assert_eq!(last[0].name, "tags");
+    fs::write(&other, "---\npriority: [broken\n---\n#changed").unwrap();
+    fs::remove_file(tmp.path().join("A/One.md")).unwrap();
+    watcher.refresh(&vaults);
+    assert_eq!(tags(), [("changed".into(), 1)]);
+    assert!(
+        index
+            .inventory("A", Properties, 0, 10)
+            .unwrap()
+            .0
+            .is_empty()
+    );
+    assert_eq!(index.inventory("B", Properties, 0, 10).unwrap().0.len(), 2);
+}
+
+#[test]
 fn discovery_is_scoped_sorted_and_refreshed_with_the_note() {
     use crate::Discovery::{Find, Recent};
     let (tmp, vaults, mut watcher, index) = fixture();
