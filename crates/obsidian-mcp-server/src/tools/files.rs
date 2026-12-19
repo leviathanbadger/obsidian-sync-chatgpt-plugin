@@ -3,7 +3,23 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 pub(super) const MAX_FILES: usize = 16;
-pub(super) const MAX_BATCH_BYTES: usize = 1024 * 1024;
+pub(super) struct BatchBudget(usize);
+
+impl BatchBudget {
+    pub fn new() -> Self {
+        Self(1024 * 1024)
+    }
+
+    /// A rejected file leaves room for later, smaller files.
+    pub fn reserve(&mut self, bytes: usize) -> bool {
+        let Some(left) = self.0.checked_sub(bytes) else {
+            return false;
+        };
+        self.0 = left;
+        true
+    }
+}
+
 pub(super) const BATCH_FULL: &str = "Batch exceeds 1 MiB. Retry this file separately.";
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -54,13 +70,12 @@ impl ReadFiles {
         if !(1..=MAX_FILES).contains(&self.paths.len()) {
             return Err("Expected between 1 and 16 paths".into());
         }
-        let mut remaining = MAX_BATCH_BYTES;
+        let mut budget = BatchBudget::new();
         let files = self
             .paths
             .into_iter()
             .map(|path| match vault.read_file(&path) {
-                Ok(content) if content.len() <= remaining => {
-                    remaining -= content.len();
+                Ok(content) if budget.reserve(content.len()) => {
                     FileResult::Success(FileContent { path, content })
                 }
                 Ok(_) => FileResult::Failure {
@@ -75,4 +90,14 @@ impl ReadFiles {
             .collect();
         Ok(Batch { files })
     }
+}
+
+#[test]
+fn a_rejected_file_does_not_consume_the_rest_of_the_batch() {
+    let mut budget = BatchBudget::new();
+    assert!(budget.reserve(1024 * 1024 - 3));
+    assert!(!budget.reserve(4));
+    assert!(budget.reserve(3));
+    assert!(!budget.reserve(1));
+    assert!(budget.reserve(0));
 }

@@ -1,10 +1,10 @@
 use super::{
-    files::{BATCH_FULL, MAX_BATCH_BYTES, MAX_FILES},
+    files::{BATCH_FULL, BatchBudget, MAX_FILES},
     page::Page,
 };
-use jiff::ToSpan;
+use jiff::civil::Date;
 use obsidian_search::WatchedIndex;
-use obsidian_vaults::{Vault, VaultError, content_revision, parse_date};
+use obsidian_vaults::{Vault, VaultError, content_revision, daily_dates};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
@@ -64,49 +64,19 @@ enum Outcome {
     },
 }
 
-// Advance straight to the page start. Even a multi-year range needs only
-// one page of dates and one lookahead, with no walk of intervening folders.
-fn dates(
-    start: &str,
-    end: &str,
-    offset: usize,
-    limit: usize,
-) -> Result<(Vec<String>, bool), String> {
-    let parse = |date| parse_date(date).map_err(|e| e.to_string());
-    let (start, end) = (parse(start)?, parse(end)?);
-    if start > end {
-        return Err("start_date must be on or before end_date".into());
-    }
-    let first = start
-        .checked_add((offset as i64).days())
-        .map_err(|_| "Date out of range")?;
-    let mut range = first.series(1.day()).take_while(|date| *date <= end);
-    let days = range.by_ref().take(limit).map(|d| d.to_string()).collect();
-    Ok((days, range.next().is_some()))
-}
-
 impl Days {
-    fn load(
-        vault: &Vault,
-        name: String,
-        dates: Vec<String>,
-        read: bool,
-        next_cursor: Option<String>,
-    ) -> Result<Self, String> {
-        let mut remaining = MAX_BATCH_BYTES;
+    fn load(vault: &Vault, name: String, dates: Vec<Date>, read: bool) -> Result<Self, String> {
+        let mut budget = BatchBudget::new();
         let mut days = Vec::with_capacity(dates.len());
         for date in dates {
-            let path = vault.daily_path(&date).map_err(|e| e.to_string())?;
+            let path = vault.daily_path_for(date).map_err(|e| e.to_string())?;
             let result = match vault.read_file(&path) {
-                Ok(text) if read && text.len() > remaining => Outcome::Error {
+                Ok(text) if read && !budget.reserve(text.len()) => Outcome::Error {
                     error: BATCH_FULL.into(),
                 },
                 Ok(text) => {
                     let revision = content_revision(&text);
-                    let content = read.then(|| {
-                        remaining -= text.len();
-                        text
-                    });
+                    let content = read.then_some(text);
                     Outcome::Found { revision, content }
                 }
                 Err(VaultError::Missing) => Outcome::Missing,
@@ -114,12 +84,16 @@ impl Days {
                     error: e.to_string(),
                 },
             };
-            days.push(Day { date, path, result });
+            days.push(Day {
+                date: date.to_string(),
+                path,
+                result,
+            });
         }
         Ok(Self {
             vault: name,
             days,
-            next_cursor,
+            next_cursor: None,
         })
     }
 }
@@ -136,8 +110,9 @@ impl ListDailyNotes {
             ("daily", &self.start_date, &self.end_date),
             self.cursor.as_deref(),
         )?;
-        let (range, more) = dates(&self.start_date, &self.end_date, page.offset, limit)?;
-        let mut result = Days::load(vault, self.vault.clone(), range, false, None)?;
+        let (range, more) = daily_dates(&self.start_date, &self.end_date, page.offset, limit)
+            .map_err(|e| e.to_string())?;
+        let mut result = Days::load(vault, self.vault.clone(), range, false)?;
         result.next_cursor = page.finish(result.days.len(), more)?;
         Ok(result)
     }
@@ -145,27 +120,11 @@ impl ListDailyNotes {
 
 impl ReadDailyNotes {
     pub fn run(self, vault: &Vault) -> Result<Days, String> {
-        let (range, more) = dates(&self.start_date, &self.end_date, 0, MAX_FILES)?;
+        let (range, more) = daily_dates(&self.start_date, &self.end_date, 0, MAX_FILES)
+            .map_err(|e| e.to_string())?;
         if more {
             return Err("Read at most 16 calendar days per request".into());
         }
-        Days::load(vault, self.vault, range, true, None)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::dates;
-    #[test]
-    fn calendar_pages_include_endpoints_and_leap_days() {
-        let (first, more) = dates("2024-02-28", "2024-03-01", 0, 2).unwrap();
-        assert_eq!(first, ["2024-02-28", "2024-02-29"]);
-        assert!(more);
-        let (last, more) = dates("2024-02-28", "2024-03-01", 2, 2).unwrap();
-        assert_eq!(last, ["2024-03-01"]);
-        assert!(!more);
-        assert_eq!(dates("9999-12-31", "9999-12-31", 0, 16).unwrap().0.len(), 1);
-        assert!(dates("2024-03-01", "2024-02-29", 0, 1).is_err());
-        assert!(dates("2023-02-29", "2023-03-01", 0, 1).is_err());
+        Days::load(vault, self.vault, range, true)
     }
 }

@@ -1,7 +1,7 @@
 use std::io::ErrorKind;
 
 use cap_std::fs::Dir;
-use jiff::civil::Date;
+use jiff::{ToSpan, civil::Date};
 use serde::Deserialize;
 
 use crate::{VaultError, vault::read_text};
@@ -35,8 +35,11 @@ impl DailyNotes {
         }
     }
 
-    pub(super) fn path(&self, date: &str) -> Result<String, VaultError> {
-        parse_date(date)?;
+    pub(super) fn path(&self, date: Date) -> Result<String, VaultError> {
+        if date.year() < 0 {
+            return Err(VaultError::InvalidDate);
+        }
+        let date = date.to_string();
         let pattern = if self.format.is_empty() {
             "YYYY-MM-DD"
         } else {
@@ -68,5 +71,59 @@ impl DailyNotes {
         } else {
             Ok(format!("{folder}/{stem}.md"))
         }
+    }
+}
+
+// Advance straight to the page start. Even a multi-year range needs only
+// one page of dates and one lookahead, with no walk of intervening folders.
+pub fn daily_dates(
+    start: &str,
+    end: &str,
+    offset: usize,
+    limit: usize,
+) -> Result<(Vec<Date>, bool), VaultError> {
+    let (start, end) = (parse_date(start)?, parse_date(end)?);
+    if start > end {
+        return Err(VaultError::DateOrder);
+    }
+    let offset = i64::try_from(offset).map_err(|_| VaultError::InvalidDate)?;
+    let advance = jiff::Span::new()
+        .try_days(offset)
+        .map_err(|_| VaultError::InvalidDate)?;
+    let first = start
+        .checked_add(advance)
+        .map_err(|_| VaultError::InvalidDate)?;
+    let mut range = first.series(1.day()).take_while(|date| *date <= end);
+    let days = range.by_ref().take(limit).collect();
+    Ok((days, range.next().is_some()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::daily_dates;
+    #[test]
+    fn calendar_pages_include_endpoints_and_leap_days() {
+        let (first, more) = daily_dates("2024-02-28", "2024-03-01", 0, 2).unwrap();
+        assert_eq!(
+            first.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["2024-02-28", "2024-02-29"]
+        );
+        assert!(more);
+        let (last, more) = daily_dates("2024-02-28", "2024-03-01", 2, 2).unwrap();
+        assert_eq!(
+            last.iter().map(ToString::to_string).collect::<Vec<_>>(),
+            ["2024-03-01"]
+        );
+        assert!(!more);
+        assert_eq!(
+            daily_dates("9999-12-31", "9999-12-31", 0, 16)
+                .unwrap()
+                .0
+                .len(),
+            1
+        );
+        assert!(daily_dates("2024-03-01", "2024-02-29", 0, 1).is_err());
+        assert!(daily_dates("2024-01-01", "2024-01-02", usize::MAX, 1).is_err());
+        assert!(daily_dates("2023-02-29", "2023-03-01", 0, 1).is_err());
     }
 }

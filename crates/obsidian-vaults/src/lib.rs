@@ -7,7 +7,7 @@ mod path;
 mod vault;
 mod vaults;
 
-pub use daily::parse_date;
+pub use daily::{daily_dates, parse_date};
 pub use error::VaultError;
 pub use note::{FileId, NoteInfo, content_revision};
 pub use path::LinkPath;

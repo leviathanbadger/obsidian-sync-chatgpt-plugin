@@ -23,6 +23,8 @@ pub enum VaultError {
     TooLarge,
     #[error("Expected a valid calendar date in YYYY-MM-DD format")]
     InvalidDate,
+    #[error("start_date must be on or before end_date")]
+    DateOrder,
     #[error("Unsupported daily note settings. Use read_file with the vault-relative path.")]
     DailySettings,
 }

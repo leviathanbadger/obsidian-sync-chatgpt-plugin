@@ -248,6 +248,10 @@ impl Vault {
     }
 
     pub fn daily_path(&self, date: &str) -> Result<String, VaultError> {
+        self.daily_path_for(crate::parse_date(date)?)
+    }
+
+    pub fn daily_path_for(&self, date: jiff::civil::Date) -> Result<String, VaultError> {
         let path = self.daily.as_ref().map_err(|e| *e)?.path(date)?;
         // Reject unsafe settings before returning even an expected missing path.
         if !visible_path(&path) {
