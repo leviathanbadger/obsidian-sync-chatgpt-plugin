@@ -23,6 +23,22 @@ The main application and deployment settings are independent of this example.
 
 ## Temperature and reasoning study
 
+The [study report](temperature-results.md), [individual measurements](temperature-measurements.csv)
+and [paired changes](temperature-pairs.csv) cover 600 reused baseline rows
+and 1,800 new caption and grade pairs. All new captions were usable. The
+new run used an estimated $4.4281 for captions, $3.0514 for grades and
+$0.0100 for probes. Seven HTTP 503 responses left $0.0747 in conservative
+reservations. All missing calls succeeded on resume.
+
+Across the shortlist, temperature 0.8 scored 0.57 points above 0.5.
+The paired 95% interval ran from −0.95 to +2.32 points. Neither
+temperature clearly beat the control. Terra with the default prompt,
+4,096 tokens, reasoning disabled and temperature 0.5 placed first
+at 96.46. The original Luna recommendation scored 96.04 at about
+one sixth the fresh cost and led on Houdini. It remains the value pick.
+The reader currently exposes temperature but has no reasoning effort
+setting. Keep temperature omitted when using that Luna configuration.
+
 The [frozen shortlist](temperature.json) contains the 20 highest-utility
 compatible configurations from the baseline, breaking ties by lower cost
 per 200 fresh captions. Freezing the list keeps later results from changing
