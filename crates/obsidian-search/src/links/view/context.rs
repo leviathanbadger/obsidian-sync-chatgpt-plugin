@@ -9,32 +9,66 @@ fn visible_chars<'a>(
     text: &'a str,
     start: usize,
 ) -> impl Iterator<Item = (usize, char)> + 'a {
+    let mut cursor = start;
     let mut previous = None;
-    crate::index::Metadata::parts(text, note.omitted.iter()).flat_map(move |(base, part)| {
-        let end = base + part.len();
-        let part = text[start.max(base).min(end)..end].trim_start();
-        let base = end - part.len();
-        let part = if end < text.len() {
-            part.trim_end()
-        } else {
-            part
-        };
-        let separator = if part.is_empty() {
-            None
-        } else {
-            previous.replace(base + part.len()).map(|last| {
-                let ch = if text[last..base].contains(['\r', '\n']) {
-                    '\n'
+    note.edits
+        .iter()
+        .map(Some)
+        .chain([None])
+        .flat_map(move |edit| {
+            // Emit the untouched text before each edit, then its optional label.
+            // Overlapping edits (e.g. an image inside a link) stay hidden.
+            let end = edit.map_or(text.len(), |e| e.source.start).max(cursor);
+            let label = edit
+                .filter(|e| e.source.start >= cursor)
+                .and_then(|e| e.label)
+                .and_then(|i| note.structure.links[i].label.as_deref())
+                .map(str::trim);
+            let part = &text[cursor..end];
+            let part = if previous == Some(cursor) {
+                part
+            } else {
+                part.trim_start()
+            };
+            let base = end - part.len();
+            let part = if edit.is_some() && label.is_none() {
+                part.trim_end()
+            } else {
+                part
+            };
+            cursor = edit.map_or(end, |e| e.source.end.max(end));
+            let separator = if part.is_empty() && label.is_none() {
+                None
+            } else {
+                let next = if label.is_some() {
+                    cursor
                 } else {
-                    ' '
+                    base + part.len()
                 };
-                (last, ch)
-            })
-        };
-        separator
-            .into_iter()
-            .chain(part.char_indices().map(move |(pos, ch)| (base + pos, ch)))
-    })
+                previous
+                    .replace(next)
+                    .filter(|&last| last < base)
+                    .map(|last| {
+                        let ch = if text[last..base].contains(['\r', '\n']) {
+                            '\n'
+                        } else {
+                            ' '
+                        };
+                        (last, ch)
+                    })
+            };
+            separator
+                .into_iter()
+                .chain(part.char_indices().map(move |(pos, ch)| (base + pos, ch)))
+                // All label characters belong to the same link for line lookup
+                // and whole-link truncation, even after Markdown unescaping.
+                .chain(
+                    label
+                        .into_iter()
+                        .flat_map(str::chars)
+                        .map(move |ch| (end, ch)),
+                )
+        })
 }
 
 #[derive(Default)]

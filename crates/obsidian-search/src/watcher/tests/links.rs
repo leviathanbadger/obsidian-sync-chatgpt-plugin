@@ -306,6 +306,63 @@ fn context_ends_before_partial_words_and_whole_link_spans() {
 }
 
 #[test]
+fn context_keeps_external_labels_without_exposing_destinations() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    let text = concat!(
+        "---\ntitle: Example\n---\n",
+        "Published [here](https://example.org/path?token=private#part \"title\").\n",
+        "From [this **discussion**][ref], see [[Next]].\n\n",
+        "[ref]: http://example.org/private\n"
+    );
+    fs::write(root.join("Example.md"), text).unwrap();
+    fs::write(root.join("Next.md"), "Next").unwrap();
+    fs::write(
+        root.join("Labels.md"),
+        "([Café](https://example.org))[東京](https://example.org)!",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Hidden.md"),
+        concat!(
+            "Start <https://example.org/private> [https://example.org/private](https://example.org) ",
+            "![alt](https://example.org/private.png) [skip](data:text/plain,private) ",
+            "[`= this.private`](https://example.org) end"
+        ),
+    )
+    .unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |view| {
+            let context = view.context("Example.md", None, 1)?;
+            assert_eq!(
+                context.excerpt,
+                "Published here.\nFrom this discussion, see [[Next]]."
+            );
+            assert_eq!(context.line, 4);
+            assert_eq!(context.revision, content_revision(text));
+            let reverse = view.context("Next.md", None, 1)?;
+            assert_eq!(reverse.neighbors[0].line, Some(5));
+            assert_eq!(
+                reverse.neighbors[0].excerpt.as_deref(),
+                Some("From this discussion, see [[Next]].")
+            );
+            assert_eq!(view.context("Labels.md", None, 1)?.excerpt, "(Café)東京!");
+            assert_eq!(view.context("Hidden.md", None, 1)?.excerpt, "Start end");
+            for (limit, expected) in [
+                (13, "Published"),
+                (14, "Published here"),
+                (15, "Published here."),
+            ] {
+                let short = view.context_with_excerpt("Example.md", None, 1, Some(limit))?;
+                assert_eq!(short.excerpt, expected);
+            }
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn context_skips_dataview_before_budgeting_and_preserves_source_lines() {
     let (tmp, vaults, mut watcher, search) = fixture();
     let root = tmp.path().join("A");

@@ -238,6 +238,9 @@ note for the other three tools. All four use the last published scan.
   to limit each excerpt, including the main note (1–4,096 characters,
   default 320). Excerpts stop at whole words and complete Wiki or Markdown links.
   A single oversized word can still be cut. An oversized first link yields `…`.
+  For external HTTP(S) Markdown links, excerpts keep the readable label
+  without the destination or title. For example, `[here](https://example.org)`
+  appears as `here`. External embeds and autolinks remain hidden.
   Incoming excerpts start at the first referring line. Outgoing excerpts use
   the first link's unique section when available.
   Excerpts skip fenced `dataview` and `dataviewjs` blocks and inline code with

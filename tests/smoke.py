@@ -523,12 +523,14 @@ class LocalMcp(unittest.TestCase):
         intro = "é " * 150 + "Works with"
         expression = "`= this.summary`"
         (vault / "Excerpt.md").write_text(
-            f"{expression}\n{intro} [[Another project]]", encoding="utf-8")
+            f"{expression}\n{intro} [[Another project]]. "
+            "Published [here](https://example.org/article?token=hidden#section).",
+            encoding="utf-8")
         wait_for("Excerpt", "resolved")
         excerpt = read("get_note_context", path="Excerpt.md")
         self.assertEqual((excerpt["line"], excerpt["excerpt"]), (2, intro))
         expanded = read("get_note_context", path="Excerpt.md", excerpt_length=4096)
-        self.assertEqual(expanded["excerpt"], intro + " [[Another project]]")
+        self.assertEqual(expanded["excerpt"], intro + " [[Another project]]. Published here.")
         original = read("read_section", path="Excerpt.md", revision=excerpt["revision"], start_line=1)
         self.assertEqual(original["content"].strip(), expression)
         wait_for("Index", "resolved")

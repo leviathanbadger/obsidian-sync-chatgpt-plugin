@@ -23,7 +23,50 @@ struct Note {
     id: Arc<FileId>,
     structure: Arc<Structure>,
     edges: Vec<Edge>,
-    omitted: Vec<std::ops::Range<usize>>,
+    edits: Vec<ExcerptEdit>,
+}
+
+struct ExcerptEdit {
+    source: std::ops::Range<usize>,
+    /// Index of a parsed link whose display text replaces the hidden markup.
+    label: Option<usize>,
+}
+
+impl ExcerptEdit {
+    fn hide(source: std::ops::Range<usize>) -> Self {
+        Self {
+            source,
+            label: None,
+        }
+    }
+}
+
+fn external_label(structure: &Structure, index: usize) -> Option<usize> {
+    let link = &structure.links[index];
+    if link.wiki || link.embed {
+        return None;
+    }
+    let label = link.label.as_deref()?.trim();
+    // The parser includes inline code in labels. Never reinsert a Dataview
+    // expression, or a URL repeated verbatim as the display text.
+    let next = structure
+        .dataview
+        .partition_point(|r| r.end <= link.source.start);
+    if label.is_empty()
+        || label.contains("://")
+        || label.split_whitespace().any(|word| {
+            word.trim_start_matches(['(', '[', '<'])
+                .get(..5)
+                .is_some_and(|scheme| scheme.eq_ignore_ascii_case("data:"))
+        })
+        || structure
+            .dataview
+            .get(next)
+            .is_some_and(|r| r.start < link.source.end)
+    {
+        return None;
+    }
+    Some(index)
 }
 
 #[derive(Default)]
@@ -51,7 +94,7 @@ impl Graph {
                     id,
                     structure,
                     edges: Vec::new(),
-                    omitted: Vec::new(),
+                    edits: Vec::new(),
                 },
             );
         }
@@ -68,9 +111,16 @@ impl Graph {
             // identity so long reference definitions are resolved once, even
             // when thousands of links have distinct labels and source spans.
             let mut resolved = HashMap::new();
-            let mut omitted = structure.data_urls.clone();
-            omitted.extend_from_slice(&structure.reference_definitions);
-            omitted.extend_from_slice(&structure.dataview);
+            let edits = &mut note.edits;
+            edits.extend(
+                structure
+                    .data_urls
+                    .iter()
+                    .chain(&structure.reference_definitions)
+                    .chain(&structure.dataview)
+                    .cloned()
+                    .map(ExcerptEdit::hide),
+            );
             for (link, raw) in structure.links.iter().enumerate() {
                 let key = (Arc::as_ptr(&raw.target), raw.wiki);
                 let Some(destination) = resolved
@@ -83,13 +133,16 @@ impl Graph {
                     })
                     .as_ref()
                 else {
-                    omitted.push(raw.source.clone());
+                    edits.push(ExcerptEdit::hide(raw.source.clone()));
                     continue;
                 };
-                if matches!(destination.choice, Choice::External | Choice::Inline)
-                    || raw.target.contains('?')
-                {
-                    omitted.push(raw.source.clone());
+                if matches!(destination.choice, Choice::External) {
+                    edits.push(ExcerptEdit {
+                        source: raw.source.clone(),
+                        label: external_label(structure, link),
+                    });
+                } else if matches!(destination.choice, Choice::Inline) || raw.target.contains('?') {
+                    edits.push(ExcerptEdit::hide(raw.source.clone()));
                 }
                 if let Choice::One(to) = &destination.choice {
                     graph
@@ -103,8 +156,7 @@ impl Graph {
                     destination: destination.clone(),
                 });
             }
-            omitted.sort_unstable_by_key(|r| r.start);
-            note.omitted = omitted;
+            edits.sort_unstable_by_key(|edit| edit.source.start);
         }
         graph
     }
