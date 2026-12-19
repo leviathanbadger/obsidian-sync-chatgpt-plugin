@@ -104,6 +104,14 @@ impl ChatCompletions {
     }
 }
 
+/// Cumulative work for one vault, separate from the current set of embeds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Activity {
+    pub cache_hits: u64,
+    pub provider_attempts: u64,
+    pub provider_errors: u64,
+}
+
 pub struct Analyzer {
     settings: BTreeMap<String, Settings>,
     cache: ResultCache,
@@ -179,6 +187,7 @@ impl Analyzer {
         name: &str,
         vault: &Vault,
         source: &Source,
+        activity: &mut Activity,
     ) -> Result<String, String> {
         match self.settings.get(name).ok_or("disabled")? {
             Settings::OpenAi(chat) => {
@@ -208,7 +217,12 @@ impl Analyzer {
                         };
                         let result = read_key(&self.key_file)
                             .ok_or("missing_key".to_owned())
-                            .and_then(|key| self.client.complete(key, chat.request(url)));
+                            .and_then(|key| {
+                                activity.provider_attempts += 1;
+                                let result = self.client.complete(key, chat.request(url));
+                                activity.provider_errors += u64::from(result.is_err());
+                                result
+                            });
                         match result {
                             Ok(text) => {
                                 // If publishing fails after a paid request, keep the
@@ -238,6 +252,11 @@ impl Analyzer {
                     })
                     .and_then(|text| {
                         if valid_caption(&text) {
+                            // A newly computed result always sets the publication
+                            // failure fallback in the reservation callback above.
+                            if failure.is_none() {
+                                activity.cache_hits += 1;
+                            }
                             Ok(text)
                         } else {
                             Err(CacheError::Invalid)

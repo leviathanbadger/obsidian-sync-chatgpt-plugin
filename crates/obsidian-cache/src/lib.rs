@@ -1,5 +1,6 @@
 //! Persistent memoization of bounded results for local indexing workers.
 mod key;
+mod stats;
 #[cfg(test)]
 mod tests;
 
@@ -7,6 +8,7 @@ use std::time::Duration;
 
 pub use key::CacheKey;
 use redis::{Client, Connection, cmd};
+pub use stats::RedisStats;
 use thiserror::Error;
 use uuid::Uuid;
 

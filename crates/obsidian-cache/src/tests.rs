@@ -34,6 +34,8 @@ fn redis_reservations_and_results() {
     let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     assert!(cache.healthy());
+    let stats = cache.stats().unwrap();
+    assert!(stats.memory > 0 && stats.clients > 0);
     let key = CacheKey::image("Example", "model", "v1", b"synthetic image");
     let never = || panic!("unexpected paid call");
     let result = cache.get_or_compute(&key, || {

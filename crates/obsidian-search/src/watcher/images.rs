@@ -61,7 +61,8 @@ pub(super) fn start(
                     continue;
                 };
                 let name = &id.0.vault;
-                let caption = analyzer.describe(name, &vaults[name], &job.source);
+                let mut activity = obsidian_images::Activity::default();
+                let caption = analyzer.describe(name, &vaults[name], &job.source, &mut activity);
                 let Some(state) = weak.upgrade() else { return };
                 let mut state = state.write().unwrap();
                 let State {
@@ -69,7 +70,12 @@ pub(super) fn start(
                     index,
                     status,
                 } = &mut *state;
-                images.finish(index, status.get_mut(name).unwrap(), id, &job, caption);
+                let status = status.get_mut(name).unwrap();
+                // Count work even when the embed changed while a request was in flight.
+                status.image_activity.cache_hits += activity.cache_hits;
+                status.image_activity.provider_attempts += activity.provider_attempts;
+                status.image_activity.provider_errors += activity.provider_errors;
+                images.finish(index, status, id, &job, caption);
             }
         })?;
     Ok(())
@@ -133,13 +139,15 @@ impl Queue {
         files: Files,
         changed: bool,
     ) {
-        status.image_references = index
+        let notes = index
             .docs
             .iter()
             .filter(|(file, _)| file.vault == name)
-            .filter_map(|(_, doc)| doc.metadata.structure.as_ref())
-            .map(|note| note.images.len())
-            .sum();
+            .filter_map(|(_, doc)| doc.metadata.structure.as_ref());
+        for note in notes {
+            status.markdown_notes += 1;
+            status.image_references += note.images.len();
+        }
         let Some((old, limit)) = self.enabled.get_mut(name) else {
             return;
         };
@@ -317,6 +325,8 @@ mod tests {
                 status,
             } = &mut *lock;
             assert_eq!(status["One"].image_references, 3);
+            assert_eq!(status["One"].markdown_notes, 1);
+            status.get_mut("One").unwrap().image_activity.cache_hits = 2;
             let initial = images.progress("One", &status["One"]);
             assert_eq!((initial.pending, initial.skipped), (2, 1));
             assert_eq!(images.jobs.len(), 2);
@@ -386,6 +396,8 @@ mod tests {
             assert_eq!(hit[0].revision, content_revision(&edited));
             assert_eq!(hit[0].line, Some(3));
             assert_eq!(lock.status["One"].image_descriptions, 1);
+            assert_eq!(lock.status["One"].image_activity.cache_hits, 2);
+            assert_eq!(lock.status["One"].markdown_notes, 1);
             assert_eq!(lock.images.progress("One", &lock.status["One"]).failed, 1);
             assert!(lock.images.take().is_none());
         }
