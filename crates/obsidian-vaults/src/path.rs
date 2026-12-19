@@ -14,6 +14,9 @@ impl<'a> LinkPath<'a> {
     }
 
     pub fn resolve(source: Option<&str>, path: &'a str) -> Option<Self> {
+        if path.len() > obsidian_fs::MAX_PATH_BYTES || source.is_some_and(|s| !visible_path(s)) {
+            return None;
+        }
         let rooted = path.starts_with('/');
         let path = path.strip_prefix('/').unwrap_or(path);
         if matches!(path.rsplit('/').next(), Some("." | "..")) {
@@ -31,7 +34,7 @@ impl<'a> LinkPath<'a> {
                     parts.pop()?;
                     explicit = true;
                 }
-                _ if !crate::vault::visible(part) => return None,
+                _ if !obsidian_fs::visible_name(part) => return None,
                 _ => parts.push(part),
             }
         }

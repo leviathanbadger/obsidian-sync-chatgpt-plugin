@@ -117,7 +117,13 @@ impl<'a> Reference<'a> {
                 return Some(Self::Data(&image.target));
             }
             // Parsing and indexing must never initiate a network request.
-            if !rest.starts_with("//") || target.len() > 8192 {
+            let authority = rest.strip_prefix("//")?.split(['/', '?', '#']).next()?;
+            if authority.is_empty()
+                || authority.contains(['@', '%'])
+                || target.len() > 8192
+                || target.contains('\\')
+                || target.chars().any(char::is_control)
+            {
                 return None;
             }
             let mut url = Url::parse(target).ok()?;
@@ -269,6 +275,21 @@ mod tests {
             "https://user:secret@example.org/a",
         ] {
             assert!(resolve(bad).and_then(|s| s.picture(v)).is_none());
+        }
+        for bad in [
+            "%2e%2e%2f%2e%2e%2fArt/a.png",
+            "..%2f%2eobsidian/x.png",
+            "%2f%2fserver/share/a.png",
+            "C%3a%5cArt%5ca.png",
+            "file%3a///Art/a.png",
+            "Art/a.png%3astream.png",
+            "NUL.png",
+            "OBSIDI~1/x.png",
+            "https:////example.org/image",
+            "https://@example.org/image",
+            "https://%65xample.org/image",
+        ] {
+            assert!(resolve(bad).is_none(), "{bad}");
         }
         for url in ["http://example.org/image", "https://example.org/image?q=1"] {
             assert!(matches!(resolve(url),Some(Source::Remote(s)) if s==url));

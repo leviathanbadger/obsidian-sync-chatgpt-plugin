@@ -1,14 +1,14 @@
 //! Reader-only emptyDir. A file contains a type byte and either the exact
 //! validated image or a small error code. No URLs, headers or error bodies.
 use super::{Failure, Picture};
+use cap_std::fs::{Dir, OpenOptions};
 use obsidian_vaults::MAX_IMAGE_BYTES;
 use sha2::{Digest, Sha256};
 use std::{
     fmt::Write as _,
-    fs,
     io::{self, Read, Write},
     net::IpAddr,
-    path::{Path, PathBuf},
+    path::Path,
     sync::Mutex,
     time::Duration,
 };
@@ -36,8 +36,18 @@ pub(super) fn key(vault: &str, url: &str, pin: Option<IpAddr>) -> String {
     name
 }
 
+const PENDING: &str = ".pending";
+
+fn cache_name(name: &str) -> bool {
+    name.len() == 64 && name.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
+fn staging_file(dir: &Dir) -> io::Result<cap_std::fs::File> {
+    dir.open_with(PENDING, OpenOptions::new().write(true).create_new(true))
+}
+
 pub(super) struct Cache {
-    dir: PathBuf,
+    dir: Dir,
     // Only cold requests compete for a slot. Refuse overload rather than
     // tying up the server's blocking threads waiting for remote hosts.
     loading: [Mutex<()>; 4],
@@ -46,41 +56,42 @@ pub(super) struct Cache {
 
 impl Cache {
     pub fn open(dir: &Path) -> io::Result<Self> {
-        if !dir.symlink_metadata()?.is_dir() {
-            return Err(io::ErrorKind::InvalidInput.into());
+        let dir = obsidian_fs::open_root(dir)?;
+        match dir.remove_file(PENDING) {
+            Ok(()) => (),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => (),
+            Err(err) => return Err(err),
         }
-        let staging = dir.join(".pending");
-        if staging.try_exists()? {
-            fs::remove_file(&staging)?;
-        }
-        fs::File::create_new(&staging)?;
-        fs::remove_file(staging)?;
+        staging_file(&dir)?;
+        dir.remove_file(PENDING)?;
         Ok(Self {
-            dir: dir.into(),
+            dir,
             loading: Default::default(),
             writer: Mutex::new(()),
         })
     }
 
     pub fn get(&self, name: &str, fetch: impl FnOnce() -> Fetch) -> Fetch {
-        let path = self.dir.join(name);
-        if let Some(result) = read(&path).map_err(|_| Failure::Cache)? {
+        if !cache_name(name) {
+            return Err(Failure::Cache);
+        }
+        if let Some(result) = read(&self.dir, name).map_err(|_| Failure::Cache)? {
             return result;
         }
         let slot = usize::from(name.as_bytes()[0]) % self.loading.len();
         let _loader = self.loading[slot].try_lock().map_err(|_| Failure::Busy)?;
-        if let Some(result) = read(&path).map_err(|_| Failure::Cache)? {
+        if let Some(result) = read(&self.dir, name).map_err(|_| Failure::Cache)? {
             return result;
         }
         let result = fetch();
         if !matches!(result, Err(Failure::Busy | Failure::Cache)) {
             let _lock = self.writer.lock().map_err(|_| Failure::Cache)?;
-            self.store(&path, &result).map_err(|_| Failure::Cache)?;
+            self.store(name, &result).map_err(|_| Failure::Cache)?;
         }
         result
     }
 
-    fn store(&self, path: &Path, result: &Fetch) -> io::Result<()> {
+    fn store(&self, name: &str, result: &Fetch) -> io::Result<()> {
         let error;
         let (tag, body) = match result {
             Ok(picture) => (1, picture.bytes.as_slice()),
@@ -90,16 +101,15 @@ impl Cache {
             }
         };
         self.evict(body.len() as u64 + 1)?;
-        let pending = self.dir.join(".pending");
-        let mut file = fs::File::create_new(&pending)?;
+        let mut file = staging_file(&self.dir)?;
         let saved = (|| {
             file.write_all(&[tag])?;
             file.write_all(body)?;
             drop(file);
-            fs::rename(&pending, path)
+            self.dir.rename(PENDING, &self.dir, name)
         })();
         if saved.is_err() {
-            let _ = fs::remove_file(pending);
+            let _ = self.dir.remove_file(PENDING);
         }
         saved
     }
@@ -107,13 +117,10 @@ impl Cache {
     fn evict(&self, incoming: u64) -> io::Result<()> {
         let mut entries = Vec::new();
         let mut total = incoming;
-        for entry in fs::read_dir(&self.dir)? {
+        for entry in self.dir.entries()? {
             let entry = entry?;
             let name = entry.file_name();
-            if !name
-                .to_str()
-                .is_some_and(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
-            {
+            if !name.to_str().is_some_and(cache_name) {
                 continue;
             }
             let meta = entry.metadata()?;
@@ -121,7 +128,7 @@ impl Cache {
                 continue;
             }
             total += meta.len();
-            entries.push((meta.modified()?, entry.path(), meta.len()));
+            entries.push((meta.modified()?, name, meta.len()));
         }
         let mut count = entries.len();
         if total <= MAX_BYTES && count < MAX_ENTRIES {
@@ -129,7 +136,7 @@ impl Cache {
         }
         entries.sort_unstable();
         for (_, path, size) in entries {
-            fs::remove_file(path)?;
+            self.dir.remove_file(path)?;
             total -= size;
             count -= 1;
             if total <= MAX_BYTES && count < MAX_ENTRIES {
@@ -140,15 +147,15 @@ impl Cache {
     }
 }
 
-fn read(path: &Path) -> io::Result<Option<Fetch>> {
-    let meta = match path.symlink_metadata() {
+fn read(dir: &Dir, name: &str) -> io::Result<Option<Fetch>> {
+    let (file, meta) = match obsidian_fs::open_file(dir, name) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         other => other?,
     };
-    if !meta.is_file() || meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES + 1 {
+    if meta.len() == 0 || meta.len() > MAX_IMAGE_BYTES + 1 {
         return Ok(None);
     }
-    let mut file = fs::File::open(path)?.take(MAX_IMAGE_BYTES + 2);
+    let mut file = file.take(MAX_IMAGE_BYTES + 2);
     let mut tag = [0];
     file.read_exact(&mut tag)?;
     let mut body = Vec::with_capacity(meta.len() as usize - 1);
@@ -158,6 +165,7 @@ fn read(path: &Path) -> io::Result<Option<Fetch>> {
         0 if body.len() <= 128
             && meta
                 .modified()?
+                .into_std()
                 .elapsed()
                 .is_ok_and(|age| age < RETRY_AFTER) =>
         {
@@ -170,6 +178,32 @@ fn read(path: &Path) -> io::Result<Option<Fetch>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
+
+    #[test]
+    fn cache_only_opens_single_link_files_with_digest_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let cache = Cache::open(dir.path()).unwrap();
+        let name = key("Example", "https://example.org/a", None);
+        let other = dir.path().join("outside");
+        fs::write(&other, b"\x00\"Network\"").unwrap();
+        fs::hard_link(&other, dir.path().join(&name)).unwrap();
+        for invalid in [
+            &name[..],
+            "../outside",
+            "outside",
+            ".pending",
+            &"x".repeat(64),
+        ] {
+            assert_eq!(cache.get(invalid, || panic!()).err(), Some(Failure::Cache));
+        }
+        #[cfg(unix)]
+        {
+            fs::remove_file(dir.path().join(&name)).unwrap();
+            std::os::unix::fs::symlink(&other, dir.path().join(&name)).unwrap();
+            assert_eq!(cache.get(&name, || panic!()).err(), Some(Failure::Cache));
+        }
+    }
 
     #[test]
     fn cache_is_scoped_and_negative_results_expire_across_reader_restarts() {

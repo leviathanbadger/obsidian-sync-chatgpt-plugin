@@ -12,7 +12,8 @@ fn requires_explicit_unique_names() {
 #[test]
 fn rejects_blank_names_and_paths() {
     for name in [
-        "", " ", ".", "..", ".hidden", "/etc", "a/b", r"..\a", "C:", "a\0b", "a\nb",
+        "CON", "AUX.txt", "Logs.", "Logs ", "OBSIDI~1", "LPT³", "a*", "", " ", ".", "..",
+        ".hidden", "/etc", "a/b", r"..\a", "C:", "a\0b", "a\nb",
     ] {
         let result = Vaults::new(vec![name.into()]);
         assert_eq!(result.unwrap_err(), VaultError::InvalidName, "{name:?}");

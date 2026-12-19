@@ -19,12 +19,41 @@ fn path_rules_apply_before_io_for_notes_images_and_directories() {
     assert!(obsidian_vaults::visible_path("Résumé/Item 1.md"));
     assert!(obsidian_vaults::visible_path(&"é".repeat(2048)));
     for path in [
+        r"\\server\share\Item.png",
+        r"\\?\C:\Windows\Item.png",
+        r"\\.\GLOBALROOT\Device\Item.png",
+        "C:Item.png",
+        "file:///Item.png",
+        "Item.md:stream.png",
+        "Item.png::$DATA",
+        "Item.png ",
+        "Folder./Item.png",
+        "Folder /Item.png",
+        "Folder/../Item.png",
+        "Folder//Item.png",
+        "Folder/./Item.png",
+        "Folder/*.png",
+        "Folder/?.png",
+        "Item\0.png",
+        "aux.png",
+        "cOn .txt.png",
+        "conin$.png",
+        "prn.png",
+        "NUL/Item.png",
+        "COM1.png",
+        "lpt².md/Item.png",
+        "OBSIDI~1/Item.png",
         "Notes/\nItem.png",
         "Folder\t1/Item.png",
         "A\u{85}B.png",
         &format!("{}.png", "x".repeat(4093)),
     ] {
-        assert_eq!(vault.read_file(path), Err(VaultError::InvalidPath));
+        assert_eq!(
+            vault.read_file(path),
+            Err(VaultError::InvalidPath),
+            "{path:?}"
+        );
+        assert_eq!(vault.note_info(path).unwrap_err(), VaultError::InvalidPath);
         assert_eq!(vault.read_image_bytes(path), Err(VaultError::InvalidPath));
         assert_eq!(
             vault.list_directory(path).unwrap_err(),
@@ -33,7 +62,6 @@ fn path_rules_apply_before_io_for_notes_images_and_directories() {
     }
 }
 
-#[cfg(unix)]
 #[test]
 fn only_single_link_regular_files_enter_the_reader() {
     let tmp = tempfile::tempdir().unwrap();
@@ -41,6 +69,7 @@ fn only_single_link_regular_files_enter_the_reader() {
     fs::create_dir_all(root.join(".obsidian")).unwrap();
     fs::write(root.join("First.md"), "fixture").unwrap();
     fs::hard_link(root.join("First.md"), root.join("Second.md")).unwrap();
+    #[cfg(unix)]
     fs::write(root.join("Skip\tMe.md"), "fixture").unwrap();
     let vault = mount(tmp.path());
     assert!(vault.list_directory("").unwrap().is_empty());
@@ -235,4 +264,65 @@ fn daily_notes_use_real_dates_and_settings_from_startup() {
         Err(VaultError::DailySettings)
     );
     assert_eq!(vault.read_file("2024-02-29.md").unwrap(), "default");
+}
+
+#[test]
+fn names_stay_literal_and_daily_settings_cannot_add_special_components() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    for name in [
+        "CONtents.md",
+        "COM10.md",
+        "100% complete.md",
+        "%2e%2e%2fsecret.md",
+    ] {
+        fs::write(root.join(name), name).unwrap();
+        assert_eq!(mount(tmp.path()).read_file(name).unwrap(), name);
+    }
+    for folder in [
+        "aux",
+        "Folder.",
+        "A /B",
+        "OBSIDI~1",
+        "D:dir",
+        "//server/share",
+    ] {
+        fs::write(
+            root.join(".obsidian/daily-notes.json"),
+            serde_json::json!({"folder":folder}).to_string(),
+        )
+        .unwrap();
+        assert_eq!(
+            mount(tmp.path()).daily_path("2024-01-01"),
+            Err(VaultError::InvalidPath)
+        );
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn snapshots_listings_and_daily_settings_skip_unsafe_entries() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::create_dir(root.join("aux")).unwrap();
+    fs::write(root.join("aux/Inside.md"), "private").unwrap();
+    fs::write(root.join("OBSIDI~1.md"), "private").unwrap();
+    fs::write(root.join("NUL.png"), b"image").unwrap();
+    let settings = tmp.path().join("layout");
+    fs::write(&settings, "{}").unwrap();
+    symlink(settings, root.join(".obsidian/daily-notes.json")).unwrap();
+    let vault = mount(tmp.path());
+    assert_eq!(
+        vault.daily_path("2024-01-01"),
+        Err(VaultError::DailySettings)
+    );
+    assert!(vault.list_directory("").unwrap().is_empty());
+    let snapshot = vault.snapshot();
+    assert!(
+        snapshot.files.is_empty() && snapshot.images.is_empty() && snapshot.attachments.is_empty()
+    );
+    assert_eq!(snapshot.failures, 0);
 }

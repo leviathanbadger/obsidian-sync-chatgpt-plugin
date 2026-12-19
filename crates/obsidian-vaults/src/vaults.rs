@@ -3,8 +3,6 @@ use std::{
     path::Path,
 };
 
-use cap_std::{ambient_authority, fs::Dir};
-
 use crate::{Vault, VaultError};
 
 pub type MountedVaults = BTreeMap<String, Vault>;
@@ -22,7 +20,7 @@ impl Vaults {
         }
         let mut unique = BTreeSet::new();
         for name in names {
-            if name.trim().is_empty() || !crate::vault::visible(&name) || !unique.insert(name) {
+            if name.trim().is_empty() || !obsidian_fs::visible_name(&name) || !unique.insert(name) {
                 return Err(VaultError::InvalidName);
             }
         }
@@ -31,8 +29,7 @@ impl Vaults {
 
     /// Open only the explicitly named directories. No parent path is retained.
     pub fn mount(self, root: &Path) -> Result<MountedVaults, VaultError> {
-        let root = Dir::open_ambient_dir(root, ambient_authority())
-            .map_err(|_| VaultError::MissingMount)?;
+        let root = obsidian_fs::open_root(root).map_err(|_| VaultError::MissingMount)?;
         self.names
             .into_iter()
             .map(|name| {

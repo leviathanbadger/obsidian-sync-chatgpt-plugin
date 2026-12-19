@@ -8,8 +8,7 @@ use std::{
     sync::Arc,
 };
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, OpenOptions};
+use cap_std::fs::Dir;
 use jiff::Timestamp;
 use serde::Deserialize;
 
@@ -126,10 +125,7 @@ pub struct StatusReader(Option<Arc<Dir>>);
 
 impl StatusReader {
     pub fn open(path: &Path) -> io::Result<Self> {
-        let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
-        let name = path.file_name().ok_or(io::ErrorKind::InvalidInput)?;
-        let root = Dir::open_ambient_dir(parent, cap_std::ambient_authority())?;
-        match root.open_dir_nofollow(name) {
+        match obsidian_fs::open_root(path) {
             Ok(dir) => Ok(Self(Some(Arc::new(dir)))),
             Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e),
@@ -140,7 +136,7 @@ impl StatusReader {
         let Some(dir) = self.0.as_ref() else {
             return Observation::unavailable("unconfigured");
         };
-        if vault.is_empty() || vault.starts_with('.') || vault.contains(['/', '\\', ':', '\0']) {
+        if !obsidian_fs::visible_name(vault) {
             return Observation::unavailable("unknown");
         }
         match read_snapshot(dir, vault) {
@@ -156,17 +152,7 @@ impl StatusReader {
 }
 
 fn read_snapshot(dir: &Dir, vault: &str) -> io::Result<Snapshot> {
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_fs_ext::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = dir.open_with(format!("{vault}.json"), &options)?;
-    if !file.metadata()?.is_file() {
-        return Err(io::ErrorKind::InvalidData.into());
-    }
+    let (file, _) = obsidian_fs::open_file(dir, &format!("{vault}.json"))?;
     let mut bytes = Vec::new();
     file.take(MAX_BYTES + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > MAX_BYTES {

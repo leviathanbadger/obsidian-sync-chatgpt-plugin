@@ -1,7 +1,8 @@
 use std::{io::Read, time::SystemTime};
 
-use cap_fs_ext::{DirExt, FollowSymlinks, OpenOptionsFollowExt};
-use cap_std::fs::{Dir, OpenOptions};
+use cap_fs_ext::DirEntryExt;
+use cap_std::fs::Dir;
+use obsidian_fs::{MAX_PATH_BYTES, regular_file, visible_name, visible_path};
 
 use crate::{NoteInfo, VaultError, content_revision, daily::DailyNotes};
 
@@ -55,34 +56,10 @@ pub struct Snapshot {
     pub failures: usize,
 }
 
-pub(crate) fn visible(name: &str) -> bool {
-    !name.is_empty()
-        && !name.starts_with('.')
-        && !name.contains(['\\', ':', '/'])
-        && !name.chars().any(char::is_control)
-}
-
-/// Shared by filesystem reads, daily layouts, image references and search.
-/// The root is an explicit exception for directory listing only.
-pub fn visible_path(path: &str) -> bool {
-    path.len() <= 4096 && path.split('/').all(visible)
-}
-
-fn regular_file(meta: &cap_std::fs::Metadata) -> bool {
-    #[cfg(unix)]
-    {
-        use cap_std::fs::MetadataExt;
-        if meta.nlink() != 1 {
-            return false;
-        }
-    }
-    meta.is_file()
-}
-
 impl Vault {
     pub(crate) fn open(parent: &Dir, name: &str) -> Result<Self, VaultError> {
-        let root = parent.open_dir_nofollow(name)?;
-        let settings = root.open_dir_nofollow(".obsidian")?;
+        let root = obsidian_fs::open_child(parent, name)?;
+        let settings = obsidian_fs::open_settings(&root)?;
         // Bad plugin settings should only disable date-based reads.
         let daily = DailyNotes::load(&settings).map_err(|_| VaultError::DailySettings);
         Ok(Self { root, daily })
@@ -96,7 +73,7 @@ impl Vault {
         let mut dir = self.root.try_clone()?;
         if !path.is_empty() {
             for part in path.split('/') {
-                dir = dir.open_dir_nofollow(part)?;
+                dir = obsidian_fs::open_child(&dir, part)?;
             }
         }
         Ok(dir)
@@ -113,10 +90,16 @@ impl Vault {
             let Ok(name) = entry.file_name().into_string() else {
                 continue;
             };
-            if !visible(&name) || path.len() + usize::from(!path.is_empty()) + name.len() > 4096 {
+            if !visible_name(&name)
+                || path.len() + usize::from(!path.is_empty()) + name.len() > MAX_PATH_BYTES
+            {
                 continue;
             }
             let kind = entry.file_type()?;
+            #[cfg(windows)]
+            if kind.is_dir() && obsidian_fs::reparse_point(&entry.metadata()?) {
+                continue;
+            }
             if kind.is_dir() || kind.is_file() {
                 visit(
                     Entry {
@@ -142,7 +125,7 @@ impl Vault {
                 entries.push(entry);
                 return;
             }
-            match handle.metadata() {
+            match handle.full_metadata() {
                 Ok(meta) if regular_file(&meta) => entries.push(entry),
                 Ok(_) => (),
                 Err(e) => error = Some(e),
@@ -169,7 +152,7 @@ impl Vault {
                     folders.push(entry.path);
                     return;
                 }
-                let Ok(meta) = handle.metadata() else {
+                let Ok(meta) = handle.full_metadata() else {
                     snapshot.failures += 1;
                     return;
                 };
@@ -285,18 +268,13 @@ fn read_bytes(
     name: &str,
     limit: u64,
 ) -> Result<(Vec<u8>, cap_std::fs::Metadata), VaultError> {
-    let mut options = OpenOptions::new();
-    options.read(true).follow(FollowSymlinks::No);
-    #[cfg(unix)]
-    {
-        use cap_fs_ext::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
-    }
-    let file = dir.open_with(name, &options)?;
-    let metadata = file.metadata()?;
-    if !regular_file(&metadata) {
-        return Err(VaultError::NotText);
-    }
+    let (file, metadata) = obsidian_fs::open_file(dir, name).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::InvalidData {
+            VaultError::NotText
+        } else {
+            err.into()
+        }
+    })?;
     if metadata.len() > limit {
         return Err(VaultError::TooLarge);
     }

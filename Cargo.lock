@@ -1304,14 +1304,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-fs"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "libc",
+]
+
+[[package]]
 name = "obsidian-images"
 version = "0.1.0"
 dependencies = [
  "async-openai",
  "base64 0.23.1",
+ "cap-std",
  "http",
  "image",
  "obsidian-cache",
+ "obsidian-fs",
  "obsidian-markdown",
  "obsidian-vaults",
  "percent-encoding",
@@ -1398,10 +1409,9 @@ dependencies = [
 name = "obsidian-sync"
 version = "0.1.0"
 dependencies = [
- "cap-fs-ext",
  "cap-std",
  "jiff",
- "libc",
+ "obsidian-fs",
  "serde",
  "serde_json",
  "sha2",
@@ -1415,7 +1425,7 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "jiff",
- "libc",
+ "obsidian-fs",
  "serde",
  "serde_json",
  "sha2",

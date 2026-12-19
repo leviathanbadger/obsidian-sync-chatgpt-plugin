@@ -122,3 +122,16 @@ fn rejects_symlinked_status_directories_and_files() {
         "unknown"
     );
 }
+
+#[test]
+fn refuses_special_names_and_hard_linked_reports() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reader = StatusReader::open(tmp.path()).unwrap();
+    for vault in ["CON", "Logs.", "Lpt1", "x:stream", "OBSIDI~1", "A\tB"] {
+        assert_eq!(reader.observe(vault).state, "unknown");
+    }
+    let report = tmp.path().join("Original");
+    fs::write(&report, snapshot().to_string()).unwrap();
+    fs::hard_link(report, tmp.path().join("Example.json")).unwrap();
+    assert_eq!(reader.observe("Example").state, "unknown");
+}

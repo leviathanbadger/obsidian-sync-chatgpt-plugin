@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 obsidian-cache = { path = "crates/obsidian-cache" }
+obsidian-fs = { path = "crates/obsidian-fs" }
 obsidian-images = { path = "crates/obsidian-images" }
 mcp-probe = { path = "crates/mcp-probe" }
 obsidian-mcp-server = { path = "crates/obsidian-mcp-server" }
