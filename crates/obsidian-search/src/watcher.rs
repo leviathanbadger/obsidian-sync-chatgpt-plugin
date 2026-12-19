@@ -6,6 +6,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod changes;
+pub use changes::{Change, ChangePage};
 mod images;
 use obsidian_images::Analyzer;
 use obsidian_markdown::Structure;
@@ -22,6 +24,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     index: Index,
+    journals: HashMap<String, changes::Journal>,
     images: images::Queue,
     status: HashMap<String, IndexStatus>,
 }

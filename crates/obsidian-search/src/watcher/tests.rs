@@ -2,6 +2,7 @@ use super::*;
 use obsidian_vaults::{Vaults, content_revision};
 use std::fs;
 
+mod changes;
 mod links;
 
 #[test]

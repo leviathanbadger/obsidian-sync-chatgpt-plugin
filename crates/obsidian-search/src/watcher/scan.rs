@@ -114,6 +114,21 @@ impl Watcher {
             None
         };
         let mut state = self.state.write().unwrap();
+        let initialized = state
+            .status
+            .get(name)
+            .is_some_and(|s| s.last_complete_scan_at.is_some());
+        if initialized && notes_changed {
+            let State {
+                journals, index, ..
+            } = &mut *state;
+            let journal = journals.get_mut(name).unwrap();
+            for id in removed.iter().chain(changes.iter().map(|(id, _, _)| id)) {
+                if obsidian_vaults::is_markdown(&id.path) {
+                    journal.stage(index, id);
+                }
+            }
+        }
         let retired = graph.and_then(|g| state.index.graphs.insert(name.to_owned(), g));
         for (id, modified) in touched {
             if let Some(doc) = state.index.docs.get_mut(&id) {
@@ -138,11 +153,21 @@ impl Watcher {
             changed,
             revision,
         );
+        if failures == 0 {
+            let State {
+                journals, index, ..
+            } = &mut *state;
+            journals
+                .entry(name.to_owned())
+                .or_default()
+                .confirm(index, status.last_scan_at);
+        }
         state.status.insert(name.to_owned(), status);
         let State {
             images,
             index,
             status,
+            ..
         } = &mut *state;
         images.refresh(
             name,

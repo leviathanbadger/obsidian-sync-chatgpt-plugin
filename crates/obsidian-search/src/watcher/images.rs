@@ -76,6 +76,7 @@ pub(super) fn start(
                     images,
                     index,
                     status,
+                    ..
                 } = &mut *state;
                 let status = status.get_mut(name).unwrap();
                 // Count work even when the embed changed while a request was in flight.
@@ -313,6 +314,7 @@ mod tests {
                 images,
                 index,
                 status,
+                ..
             } = &mut *lock;
             assert_eq!(status["One"].image_references, 3);
             assert_eq!(status["One"].markdown_notes, 1);
@@ -409,6 +411,7 @@ mod tests {
             images,
             index,
             status,
+            ..
         } = &mut *lock;
         images.finish(
             index,

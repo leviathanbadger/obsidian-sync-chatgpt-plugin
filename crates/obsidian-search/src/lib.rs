@@ -17,4 +17,4 @@ pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
 pub use ranking::Hit;
 pub use status::{ImageProgress, IndexStatus};
-pub use watcher::WatchedIndex;
+pub use watcher::{Change, ChangePage, WatchedIndex};
