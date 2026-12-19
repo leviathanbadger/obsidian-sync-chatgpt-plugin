@@ -1,36 +1,52 @@
-use super::{FileId, Index, Posting, words};
+use super::{FileId, Index, Passage, Posting, words};
 use obsidian_images::MAX_CAPTION_BYTES;
 use std::{collections::HashMap, sync::Arc};
 
 // Reserve a stable virtual range for each embed. The gap exceeds ranking's
 // proximity window, and a replacement never shifts any later passage.
 const GAP: usize = 128;
-pub(super) fn start(body_len: usize, image: usize) -> usize {
-    body_len + GAP + image * (MAX_CAPTION_BYTES + GAP)
+pub(super) fn start(body_len: usize, slot: usize) -> usize {
+    body_len + GAP + slot * (MAX_CAPTION_BYTES + GAP)
 }
 
-pub(super) fn image_at(body_len: usize, offset: usize) -> Option<usize> {
+pub(super) fn slot_at(body_len: usize, offset: usize) -> Option<usize> {
     Some(offset.checked_sub(body_len + GAP)? / (MAX_CAPTION_BYTES + GAP))
 }
 
 impl Index {
-    /// Change only terms in the old and new captions. A spelling can also
-    /// occur in the filename, the body, or several other captions.
     pub(crate) fn set_caption(
         &mut self,
         file: &Arc<FileId>,
         image: usize,
         value: Option<String>,
     ) -> bool {
+        self.set_passage(file, Passage::Image(image), value)
+    }
+
+    /// Replace one indexed passage without disturbing matching words in
+    /// the source, other captions or video metadata.
+    pub(crate) fn set_passage(
+        &mut self,
+        file: &Arc<FileId>,
+        source: Passage,
+        value: Option<String>,
+    ) -> bool {
         let doc = &self.docs[file];
-        if doc.metadata.captions.get(&image) == value.as_ref() {
+        let (slot, old) = match source {
+            Passage::Image(i) => (i, doc.metadata.captions.get(&i)),
+            Passage::Video(i) => (
+                doc.metadata.video_base() + i,
+                doc.metadata.video_text.get(&i),
+            ),
+        };
+        if old == value.as_ref() {
             return false;
         }
-        let base = start(doc.text.len(), image);
+        let base = start(doc.text.len(), slot);
         let mut updates = HashMap::<String, Vec<usize>>::new();
         let mut removed = 0;
         let mut added = 0;
-        if let Some(old) = doc.metadata.captions.get(&image) {
+        if let Some(old) = old {
             for (_, word) in words(old) {
                 updates.entry(word).or_default();
                 removed += 1;
@@ -67,13 +83,16 @@ impl Index {
         }
         let doc = self.docs.get_mut(file).unwrap();
         let corpus = self.corpora.get_mut(&file.vault).unwrap();
-        let captions = &mut doc.metadata.captions;
-        corpus.captions -= captions.len();
-        match value {
-            Some(text) => captions.insert(image, text),
-            None => captions.remove(&image),
+        corpus.captions -= doc.metadata.captions.len();
+        let (map, i) = match source {
+            Passage::Image(i) => (&mut doc.metadata.captions, i),
+            Passage::Video(i) => (&mut doc.metadata.video_text, i),
         };
-        corpus.captions += captions.len();
+        match value {
+            Some(text) => map.insert(i, text),
+            None => map.remove(&i),
+        };
+        corpus.captions += doc.metadata.captions.len();
         doc.len = doc.len - removed + added;
         corpus.words = corpus.words - removed + added;
         self.total_len = self.total_len - removed + added;

@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::{
     FileId, Filters, Index,
+    index::Passage,
     language::{query_words, roots, synonyms},
 };
 
@@ -16,6 +17,7 @@ pub struct Hit {
     pub snippet: String,
     pub line: Option<usize>,
     pub image_index: Option<usize>,
+    pub video_index: Option<usize>,
 }
 
 #[derive(Default)]
@@ -267,16 +269,17 @@ impl Index {
             .map(|(file, score)| {
                 let document = &self.docs[file];
                 let matched = score.offset.unwrap_or(0);
-                let passage = document.metadata.caption_at(document.text.len(), matched);
-                let (text, offset, image_index) = match passage {
-                    Some((base, index, caption)) => (caption, matched - base, Some(index)),
+                let passage = document.metadata.passage_at(document.text.len(), matched);
+                let (text, offset, image_index, video_index) = match passage {
+                    Some((base, Passage::Image(i), text)) => (text, matched - base, Some(i), None),
+                    Some((base, Passage::Video(i), text)) => (text, matched - base, None, Some(i)),
                     None => {
                         let (base, part) = document
                             .metadata
                             .body_parts(&document.text)
                             .find(|(base, part)| (*base..=*base + part.len()).contains(&matched))
                             .unwrap_or((matched, ""));
-                        (part, matched - base, None)
+                        (part, matched - base, None, None)
                     }
                 };
                 Hit {
@@ -285,11 +288,15 @@ impl Index {
                     score: score.value,
                     matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
                     image_index,
+                    video_index,
                     snippet: snippet(text, offset, filters.phrase.as_deref(), excerpt_length)
                         .to_owned(),
                     line: score.offset.map(|i| match &document.metadata.structure {
-                        Some(note) => image_index
-                            .map_or_else(|| note.line_at(i), |idx| note.images[idx].lines.start),
+                        Some(note) => match passage {
+                            Some((_, Passage::Image(idx), _)) => note.images[idx].lines.start,
+                            Some((_, Passage::Video(idx), _)) => note.videos[idx].lines.start,
+                            None => note.line_at(i),
+                        },
                         None => obsidian_markdown::line_starts(text)
                             .take_while(|&start| start <= i)
                             .count(),

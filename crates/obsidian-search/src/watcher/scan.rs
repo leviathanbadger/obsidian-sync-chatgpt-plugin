@@ -176,6 +176,9 @@ impl Watcher {
             snapshot.images,
             notes_changed,
         );
+        if notes_changed {
+            state.refresh_videos(name);
+        }
         // Reclaim the old graph and file stamps outside the write lock.
         drop(state);
         drop(retired);

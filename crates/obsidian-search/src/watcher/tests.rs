@@ -217,7 +217,7 @@ fn discovery_is_scoped_sorted_and_refreshed_with_the_note() {
     assert_eq!(find("Fresh title")[0].path, "New.md");
 }
 
-fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
+pub(super) fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
     let tmp = tempfile::tempdir().unwrap();
     for vault in ["A", "B"] {
         fs::create_dir_all(tmp.path().join(vault).join(".obsidian")).unwrap();

@@ -18,4 +18,4 @@ pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
 pub use ranking::Hit;
 pub use status::{DescriptionStatus, ImageProgress, IndexStatus};
-pub use watcher::{Change, ChangePage, WatchedIndex};
+pub use watcher::{Change, ChangePage, VideoLookup, VideoProgress, WatchedIndex};

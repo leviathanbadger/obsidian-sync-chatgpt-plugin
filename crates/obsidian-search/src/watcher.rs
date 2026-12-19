@@ -9,9 +9,11 @@ use std::{
 mod changes;
 pub use changes::{Change, ChangePage};
 mod images;
+mod videos;
 use obsidian_images::Analyzer;
 use obsidian_markdown::Structure;
 use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError};
+pub use videos::{VideoLookup, VideoProgress};
 
 mod scan;
 use scan::Watcher;
@@ -26,6 +28,7 @@ struct State {
     index: Index,
     journals: HashMap<String, changes::Journal>,
     images: images::Queue,
+    videos: videos::Queue,
     status: HashMap<String, IndexStatus>,
 }
 
@@ -65,26 +68,38 @@ impl WatchedIndex {
     }
 
     pub fn start(vaults: Arc<MountedVaults>) -> io::Result<Self> {
-        Self::configured(vaults, POLL_INTERVAL, None)
+        Self::configured(vaults, POLL_INTERVAL, None, None)
     }
 
     pub fn with_analysis(vaults: Arc<MountedVaults>, analyzer: Analyzer) -> io::Result<Self> {
-        Self::configured(vaults, POLL_INTERVAL, Some(analyzer))
+        Self::configured(vaults, POLL_INTERVAL, Some(analyzer), None)
     }
 
     #[cfg(test)]
     fn with_interval(vaults: Arc<MountedVaults>, interval: Duration) -> io::Result<Self> {
-        Self::configured(vaults, interval, None)
+        Self::configured(vaults, interval, None, None)
+    }
+
+    pub fn with_enrichment(
+        vaults: Arc<MountedVaults>,
+        images: Option<Analyzer>,
+        videos: Option<obsidian_videos::Fetcher>,
+    ) -> io::Result<Self> {
+        Self::configured(vaults, POLL_INTERVAL, images, videos)
     }
 
     fn configured(
         vaults: Arc<MountedVaults>,
         interval: Duration,
         analyzer: Option<Analyzer>,
+        videos: Option<obsidian_videos::Fetcher>,
     ) -> io::Result<Self> {
         let state = Arc::new(RwLock::new(State::default()));
         if let Some(analyzer) = analyzer {
             images::start(&state, vaults.clone(), analyzer)?;
+        }
+        if let Some(fetcher) = videos {
+            videos::start(&state, fetcher)?;
         }
         let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.

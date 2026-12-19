@@ -53,16 +53,12 @@ fn validate_text(text: &str) -> Result<(), &'static str> {
     Ok(())
 }
 
-// A caption is a separate passage. Never match across two images or across
+// Each caption or video record is a separate passage. Never match across
 // a skipped data URL. Virtual caption offsets use the same layout as ranking.
 fn literal(doc: &Document, text: &str) -> Option<usize> {
     doc.metadata
         .body_parts(&doc.text)
-        .chain(
-            doc.metadata
-                .passages(doc.text.len())
-                .map(|(start, _, part)| (start, part)),
-        )
+        .chain(doc.metadata.passages(doc.text.len()))
         .find_map(|(start, part)| part.find(text).map(|i| start + i))
 }
 

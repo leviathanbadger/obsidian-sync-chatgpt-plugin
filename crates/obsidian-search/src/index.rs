@@ -23,6 +23,12 @@ pub(crate) struct Document {
     words: HashSet<String>,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Passage {
+    Image(usize),
+    Video(usize),
+}
+
 #[derive(Default)]
 pub(crate) struct Metadata {
     pub modified: Option<std::time::SystemTime>,
@@ -30,6 +36,7 @@ pub(crate) struct Metadata {
     pub names: OnceLock<Vec<String>>,
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
+    pub video_text: BTreeMap<usize, String>,
 }
 
 impl Metadata {
@@ -53,17 +60,33 @@ impl Metadata {
             })
     }
 
-    pub fn caption_at(&self, len: usize, offset: usize) -> Option<(usize, usize, &str)> {
-        let image = captions::image_at(len, offset)?;
-        let base = captions::start(len, image);
-        let caption = self.captions.get(&image)?;
-        (offset < base + caption.len()).then_some((base, image, caption))
+    // Reserve all image slots first, including images without captions.
+    // Video slots are stable until the note itself changes.
+    fn video_base(&self) -> usize {
+        self.structure.as_ref().map_or(0, |s| s.images.len())
     }
 
-    pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, usize, &str)> {
+    pub fn passage_at(&self, len: usize, offset: usize) -> Option<(usize, Passage, &str)> {
+        let slot = captions::slot_at(len, offset)?;
+        let base = captions::start(len, slot);
+        let (source, text) = if let Some(i) = slot.checked_sub(self.video_base()) {
+            (Passage::Video(i), self.video_text.get(&i)?)
+        } else {
+            (Passage::Image(slot), self.captions.get(&slot)?)
+        };
+        (offset < base + text.len()).then_some((base, source, text))
+    }
+
+    pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, &str)> {
+        let first = self.video_base();
         self.captions
             .iter()
-            .map(move |(&i, caption)| (captions::start(len, i), i, caption.as_str()))
+            .map(move |(&i, text)| (captions::start(len, i), text.as_str()))
+            .chain(
+                self.video_text
+                    .iter()
+                    .map(move |(&i, text)| (captions::start(len, first + i), text.as_str())),
+            )
     }
 
     pub fn prepare(path: &str, text: &str) -> Self {
@@ -74,6 +97,7 @@ impl Metadata {
             revision: content_revision(text),
             structure: markdown.then(|| Arc::new(Structure::parse(text))),
             captions: BTreeMap::new(),
+            video_text: BTreeMap::new(),
         }
     }
 }
@@ -132,7 +156,7 @@ impl Index {
         for (base, part) in metadata.body_parts(&text) {
             index_text(base, part);
         }
-        for (base, _, caption) in metadata.passages(text.len()) {
+        for (base, caption) in metadata.passages(text.len()) {
             index_text(base, caption);
         }
         let mut doc = Document {
