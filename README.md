@@ -84,9 +84,11 @@ Observations expire after two minutes.
 
 The [optional Helm sidecar](docs/helm-headless.md) uses one private claim
 and one [Secret](secrets.example.yaml) per remote vault. Its Markdown export
-and status are mounted read-only into MCP. Configure each encryption password
-in a separate document in the gitignored `secrets.yaml`. The deployment helper
-never reads this file. See the pilot instructions before enabling Sync.
+and status are mounted read-only into MCP. Keep one document per vault in
+the gitignored `secrets.yaml`. Run `python tools/headless_login.py` in a
+private terminal to [sign in for a selected vault](docs/helm-headless.md#sign-in-for-one-vault).
+Each vault can use a different account and encryption password. The deployment
+helper never reads this file. See the pilot instructions before enabling Sync.
 
 The [isolated Headless Sync proof](docs/headless-proof.md) tested real
 remote changes using two clients, a disposable vault and a separate reader.

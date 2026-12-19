@@ -50,7 +50,7 @@ def main():
             resource = vault["headless"]["claimName"]
             for kind, data in [
                 ("Secret", {"stringData": {
-                    "email": "test@example.invalid", "password": "test-login", "mfa": "000000",
+                    "authToken": "session-" + vault["name"],
                     "remoteVaultId": "remote-" + vault["name"],
                     "encryptionPassword": "key-" + vault["name"],
                 }}),
@@ -89,7 +89,7 @@ def main():
             assert read("get_index_status")["eligible_files"] == 1
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name
             assert [e["path"] for e in read("list_directory")["entries"]] == ["Notes"]
-        print("Two isolated replicas, distinct passwords, read-only exports and status verified.")
+        print("Distinct sessions and encryption passwords, read-only exports and status verified.")
 
 
 if __name__ == "__main__":

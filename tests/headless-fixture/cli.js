@@ -8,12 +8,8 @@ const name = process.env.VAULT;
 const id = "remote-" + name;
 assert.ok(["First", "Second"].includes(name));
 assert.equal(process.cwd(), "/private/replica");
+assert.equal(process.env.OBSIDIAN_AUTH_TOKEN, "session-" + name);
 switch (args[0]) {
-  case "login":
-    assert.equal(arg("--email"), "test@example.invalid");
-    assert.equal(arg("--password"), "test-login");
-    assert.equal(arg("--mfa"), "000000");
-    break;
   case "sync-setup":
     assert.equal(arg("--vault"), id);
     assert.equal(arg("--password"), "key-" + name);
@@ -37,7 +33,7 @@ switch (args[0]) {
     fs.writeFileSync("credentials.json", "hidden");
     fs.mkdirSync(".obsidian", { recursive: true });
     fs.writeFileSync(".obsidian/Hidden.md", "hidden");
-    if (!fs.existsSync("link.md")) fs.symlinkSync("/credentials/password", "link.md");
+    if (!fs.existsSync("link.md")) fs.symlinkSync("/credentials/authToken", "link.md");
     console.log("Fully synced");
     break;
   default:

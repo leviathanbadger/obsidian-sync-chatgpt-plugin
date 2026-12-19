@@ -7,7 +7,7 @@ dedicated [native sidecar](https://kubernetes.io/docs/concepts/workloads/pods/si
 in the reader pod, with this data flow.
 
 ```text
-Obsidian Sync  →  pull-only worker  →  private PVC (login, keys, raw replica)
+Obsidian Sync  →  pull-only worker  →  private PVC (keys, raw replica)
                          │
                          ├── approved Markdown → shared emptyDir → reader (read-only)
                          └── sanitized status  → shared emptyDir → get_sync_status
@@ -25,18 +25,44 @@ the host. A separate copy prevents competing writes to the same folder, but
 does not establish vendor support. See [device considerations](obsidian-sync.md#docker-desktop-on-the-same-pc).
 Back up the vault. Use another device for unattended Sync when in doubt.
 
+## Sign in for one vault
+
+Use a private PowerShell terminal with Docker Desktop running. Prepare one
+Secret document per vault in the gitignored `secrets.yaml` at the repository
+root. Separate documents with `---` and assign distinct `metadata.name` values
+in namespace `mcp`. Keep your existing file if you already have one.
+
+```powershell
+if (!(Test-Path secrets.yaml)) { Copy-Item secrets.example.yaml secrets.yaml }
+# Install once per checkout, and again after cleaning target
+python -m pip install --only-binary=:all: --no-deps --target target/token-helper PyYAML==6.0.3
+python tools/headless_login.py
+```
+
+Select the Secret by number, or use `--secret obsidian-headless-proof`.
+Confirm the selection, then enter the **account for that vault** and any
+requested MFA code directly at the [Headless login prompt](https://obsidian.md/help/headless).
+Each run starts a new container with an empty in-memory home and no vault
+mounts. The [helper](../tools/headless_login.py) captures the new session
+privately, removes the container and updates only the selected document.
+It replaces `email`, `password`, `mfa` or an old `authToken` with one
+`stringData.authToken` entry. It preserves the remote ID, encryption password
+and other documents. It does not apply Secrets or start Sync.
+
+For manual copy and paste, `python tools/headless_login.py --show` prints
+a sensitive `authToken` line without opening the YAML file or needing PyYAML.
+Use this only in a private terminal without transcripts. Indent the line under
+`stringData` in the chosen document and remove the old login fields.
+Keep tokens out of chat, logs and Helm values. Treat each token as a session
+with account access. Selecting a vault does not restrict its account permissions.
+
 ## Provision a replica
 
-1. Prepare one Kubernetes Secret per vault in the gitignored `secrets.yaml`
-   at the repo root. Use [secrets.example.yaml](../secrets.example.yaml) for
-   the field names. Separate documents with `---` and give each a unique
-   `metadata.name`. The login may be identical across documents. **Set
-   `encryptionPassword` independently for each remote** or leave it empty
-   for standard encryption. The [pinned CLI](https://github.com/obsidianmd/obsidian-headless)
-   takes the vault encryption password, not a derived binary key. Use the
-   remote ID from `ob sync-list-remote` in a private signed-in session.
-   Do not use a display name. If MFA is required, bootstrap one vault at a
-   time with a fresh code. A code can expire during image builds or startup.
+1. [Sign in](#sign-in-for-one-vault) separately for each Secret. In
+   `secrets.yaml`, set `remoteVaultId` to the ID from `ob sync-list-remote`
+   in a private signed-in session. Follow the [example](../secrets.example.yaml)
+   and set `encryptionPassword` independently for each remote,
+   leaving it empty for standard encryption.
 2. Create a new claim for each worker using the
    [storage example](../kubernetes/headless-storage.example.yaml). Adjust its
    name and capacity for each replica. Only the worker mounts this claim.
@@ -66,19 +92,24 @@ python tools/deploy.py
 python -B tests/smoke.py
 ```
 
-5. Check `get_sync_status` and `get_index_status` for each vault. Once a
-   private claim is configured, clear the login, MFA and encryption fields
-   in its Secret document, keeping `remoteVaultId` intact. Update the
-   dedicated Secrets with `kubectl --context docker-desktop -n mcp replace -f secrets.yaml`.
-   The client reuses the saved session and local keys. A failed login waits
-   for a new Secret projection or process restart. A configured claim never
-   rebinds to another remote. To reprovision after expiry, use a fresh private
-   claim and credentials, then retire the old session and storage separately.
+5. Check `get_sync_status` and `get_index_status` for each vault. Once the
+   claim is configured you can clear `encryptionPassword` in its document.
+   Retain **both** `authToken` and `remoteVaultId`. The worker reads the token
+   before each pull and supplies `OBSIDIAN_AUTH_TOKEN` only to child processes.
+   Existing password-based deployments can keep using their saved session
+   until migrated. After switching to token mode, missing tokens fail closed.
+
+For an expired session, run the helper again for the affected vault. Update
+existing Secrets with `kubectl --context docker-desktop -n mcp replace -f secrets.yaml`
+after reviewing all documents. The worker picks up the token when Kubernetes
+updates the mount. No pod restart or fresh claim is needed for token rotation.
+Changing the remote vault requires a new private claim. Replacing a token
+locally does not revoke the previous session.
 
 [Secrets](https://kubernetes.io/docs/concepts/configuration/secret/) and
 decrypted replicas require trusted cluster administration and protected
 storage. Git exclusion does not encrypt a local file. Restrict access to
-`secrets.yaml` and remove plaintext credentials after provisioning. The
+`secrets.yaml` and clear unnecessary bootstrap passwords after provisioning. The
 chart stores references only. No Secret or client directory is mounted into
 the reader. The pinned Node bootstrap supplies CLI flags in process memory
 and suppresses CLI output. A trusted sidecar can reach the reader on pod
@@ -106,13 +137,14 @@ Neither path uploads edits. The reader cannot trigger a pull.
 ## Verification
 
 ```powershell
+python -B tests/headless_login.py
 node --test tests/headless-export.test.mjs
 python -B tests/helm_sidecars.py
 ```
 
 The Kubernetes test uses the deployed reader image and two synthetic
 clients in a temporary release with separate fake credentials and PVCs.
-It checks distinct encryption passwords, exports, hidden files, symlinks,
+It checks distinct session tokens and encryption passwords, exports, hidden files, symlinks,
 status and invalid chart configurations. It removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.

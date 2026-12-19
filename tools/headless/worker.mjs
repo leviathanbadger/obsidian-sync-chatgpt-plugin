@@ -20,14 +20,16 @@ function report(state) {
   }));
 }
 
-function run(command, ...args) {
-  return execFileSync(command, args, {
+function client(token) {
+  const env = token ? { ...process.env, OBSIDIAN_AUTH_TOKEN: token } : process.env;
+  return (command, ...args) => execFileSync(command, args, {
+    env,
     cwd: replica, encoding: "utf8", timeout: 90_000, killSignal: "SIGKILL",
     stdio: ["ignore", "pipe", "pipe"], maxBuffer: 8 * 1024 * 1024,
   });
 }
 
-function verify(id) {
+function verify(run, id) {
   const config = JSON.parse(run("ob", "sync-status", "--json"));
   if (config.vaultId !== id || config.vaultPath !== replica ||
       config.deviceName !== "mcp-" + vault || config.syncMode !== "pull-only") {
@@ -38,13 +40,24 @@ function verify(id) {
 function pull() {
   const id = readFileSync("/credentials/remoteVaultId", "utf8");
   if (!id || id === "REPLACE_ME") throw new Error("Missing remote ID");
+  // Take a fresh token for every pull so projected Secret updates rotate it.
+  // After switching to token mode, never fall back to an older saved login.
+  const tokenPath = "/credentials/authToken";
+  const tokenMode = "/private/token-mode";
+  let token;
+  if (existsSync(tokenPath) || existsSync(tokenMode)) {
+    token = readFileSync(tokenPath, "utf8").trim();
+    if (!token || token === "REPLACE_ME" || /[\s\0]/.test(token)) throw new Error("Invalid session");
+    if (!existsSync(tokenMode)) writeFileSync(tokenMode, "");
+  }
+  const run = client(token);
   mkdirSync(replica, { recursive: true });
   if (!existsSync(configured)) {
     // Never reconfigure an existing client to point at a different remote.
     const binding = "/private/binding";
     if (!existsSync(binding)) writeFileSync(binding, id, { flag: "wx" });
     if (readFileSync(binding, "utf8") !== id) throw new Error("Unexpected remote");
-    if (!existsSync("/private/authenticated")) {
+    if (!token && !existsSync("/private/authenticated")) {
       // Try a projected Secret version once per process. Do not repeatedly
       // submit a bad password or reuse the same one-time code on every poll.
       const version = readlinkSync("/credentials/..data");
@@ -58,10 +71,10 @@ function pull() {
       writeFileSync("/private/linked", "");
     }
     run("ob", "sync-config", "--mode", "pull-only", "--configs", "", "--file-types", "");
-    verify(id);
+    verify(run, id);
     writeFileSync(configured, "");
   }
-  verify(id);
+  verify(run, id);
   const output = stripVTControlCharacters(run("ob", "sync", "--path", replica));
   if (!output.split(/\r?\n/).some(line => line.trim() === "Fully synced")) {
     throw new Error("No sync confirmation");
