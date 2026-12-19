@@ -9,42 +9,42 @@ pub struct CacheKey(pub(crate) String);
 
 impl CacheKey {
     pub fn new(vault: &str, operation: &str, version: &str, input: &[u8]) -> Self {
-        Self::digest(&[
+        KeyPrefix::new(&[
             b"compute",
             vault.as_bytes(),
             operation.as_bytes(),
             version.as_bytes(),
-            input,
         ])
+        .key(input)
     }
+}
 
-    /// Include all analysis settings that affect the result in the prompt version.
-    pub fn image(vault: &str, model: &str, prompt_version: &str, image: &[u8]) -> Self {
-        Self::digest(&[
-            b"image",
-            vault.as_bytes(),
-            model.as_bytes(),
-            prompt_version.as_bytes(),
-            image,
-        ])
-    }
+/// Precompute the stable, domain-specific part of a family of keys.
+/// Every field, including the final input, is length-prefixed.
+pub struct KeyPrefix(Sha256);
 
-    /// Separate key space for vaults that reuse captions across analysis settings.
-    pub fn image_content(vault: &str, image: &[u8]) -> Self {
-        Self::digest(&[b"image-content", vault.as_bytes(), image])
-    }
-
-    fn digest(parts: &[&[u8]]) -> Self {
+impl KeyPrefix {
+    pub fn new(parts: &[&[u8]]) -> Self {
         let mut hash = Sha256::new();
         for part in parts {
-            hash.update((part.len() as u64).to_be_bytes());
-            hash.update(part);
+            Self::field(&mut hash, part);
         }
+        Self(hash)
+    }
+
+    fn field(hash: &mut Sha256, bytes: &[u8]) {
+        hash.update((bytes.len() as u64).to_be_bytes());
+        hash.update(bytes);
+    }
+
+    pub fn key(&self, input: &[u8]) -> CacheKey {
+        let mut hash = self.0.clone();
+        Self::field(&mut hash, input);
         let mut key = String::from("obsidian:result:v1:");
         for byte in hash.finalize() {
             write!(key, "{byte:02x}").expect("writing to a String cannot fail");
         }
-        Self(key)
+        CacheKey(key)
     }
 }
 
@@ -54,16 +54,19 @@ mod tests {
 
     #[test]
     fn scoped_and_versioned_even_for_ambiguous_concatenations() {
-        let key = CacheKey::image("Example", "model", "v1", b"abc").0;
-        assert_eq!(key, CacheKey::image("Example", "model", "v1", b"abc").0);
-        assert!(!key.contains("Example"));
+        let key = CacheKey::new("Example", "model", "v1", b"abc").0;
+        assert_eq!(key, CacheKey::new("Example", "model", "v1", b"abc").0);
+        assert_eq!(
+            key,
+            "obsidian:result:v1:22b676836470b4dc2ac3880da7ce89f86e77ed56b1933c56de87dacf7a0f86ed"
+        );
         for other in [
-            CacheKey::image("Other", "model", "v1", b"abc"),
-            CacheKey::image("Example", "other", "v1", b"abc"),
-            CacheKey::image("Example", "model", "v2", b"abc"),
-            CacheKey::image("Example", "model", "v1", b"xyz"),
-            CacheKey::image("Example", "modelv", "1", b"abc"),
-            CacheKey::new("Example", "model", "v1", b"abc"),
+            CacheKey::new("Other", "model", "v1", b"abc"),
+            CacheKey::new("Example", "other", "v1", b"abc"),
+            CacheKey::new("Example", "model", "v2", b"abc"),
+            CacheKey::new("Example", "model", "v1", b"xyz"),
+            CacheKey::new("Example", "modelv", "1", b"abc"),
+            KeyPrefix::new(&[b"other", b"Example", b"model", b"v1"]).key(b"abc"),
         ] {
             assert_ne!(key, other.0);
         }

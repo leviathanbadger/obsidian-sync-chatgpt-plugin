@@ -15,8 +15,8 @@ fn unreachable_cache_never_runs_a_calculation() {
 fn redis_full_cache() {
     let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
-    let key = CacheKey::image("Example", "model", "v1", b"synthetic image");
-    let miss = CacheKey::image("Example", "model", "v3", b"new");
+    let key = CacheKey::new("Example", "model", "v1", b"synthetic image");
+    let miss = CacheKey::new("Example", "model", "v3", b"new");
     let never = || panic!("unexpected paid call");
     assert_eq!(
         cache.get_or_compute(&key, never).unwrap(),
@@ -36,7 +36,7 @@ fn redis_reservations_and_results() {
     assert!(cache.healthy());
     let stats = cache.stats().unwrap();
     assert!(stats.memory > 0 && stats.clients > 0);
-    let key = CacheKey::image("Example", "model", "v1", b"synthetic image");
+    let key = CacheKey::new("Example", "model", "v1", b"synthetic image");
     let never = || panic!("unexpected paid call");
     let result = cache.get_or_compute(&key, || {
         assert_eq!(cache.get_or_compute(&key, never), Err(CacheError::Busy));
@@ -50,7 +50,7 @@ fn redis_reservations_and_results() {
     let mut conn = cache.connect().unwrap();
     assert_eq!(cmd("TTL").arg(&key.0).query::<i64>(&mut conn).unwrap(), -1);
 
-    let other = CacheKey::image("Example", "model", "v2", b"synthetic image");
+    let other = CacheKey::new("Example", "model", "v2", b"synthetic image");
     for value in [None, Some(" ".into()), Some("x".repeat(MAX_BYTES + 1))] {
         assert_eq!(
             cache.get_or_compute(&other, || value),

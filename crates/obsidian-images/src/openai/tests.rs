@@ -10,12 +10,12 @@ use std::{
 fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
     let settings = json!({});
     let chat: ChatCompletions = serde_json::from_value(settings.clone()).unwrap();
-    let key = |chat: &ChatCompletions, policy| chat.cache_key("A", b"one", policy);
+    let key = |chat: &ChatCompletions, policy| chat.cache_prefix("A", policy).key(b"one");
     assert!(key(&chat, true) != key(&chat, false));
     for policy in [false, true] {
         let original = key(&chat, policy);
-        assert!(original != chat.cache_key("B", b"one", policy));
-        assert!(original != chat.cache_key("A", b"two", policy));
+        assert!(original != chat.cache_prefix("B", policy).key(b"one"));
+        assert!(original != chat.cache_prefix("A", policy).key(b"two"));
         for (field, value) in [
             ("model", json!("other")),
             ("prompt", json!("Read labels")),
@@ -70,7 +70,8 @@ fn expected_request(url: &str) -> Value {
 fn sdk_requests_preserve_existing_cache_keys() {
     let version = format!("openai:chat:v1:{}", expected_request(""));
     assert!(
-        settings().cache_key("A", b"one", true) == CacheKey::image("A", "vision", &version, b"one")
+        settings().cache_prefix("A", true).key(b"one")
+            == KeyPrefix::new(&[b"image", b"A", b"vision", version.as_bytes()]).key(b"one")
     );
 }
 
@@ -83,7 +84,10 @@ fn image_limits_bound_scheduling_without_changing_requests_or_cache_keys() {
         let chat: ChatCompletions = serde_json::from_value(cfg).unwrap();
         assert_eq!(chat.valid(), (1..=1024).contains(&n));
         assert_eq!(json!(chat.request("url".into())), expected_request("url"));
-        assert!(chat.cache_key("A", b"image", true) == baseline.cache_key("A", b"image", true));
+        assert!(
+            chat.cache_prefix("A", true).key(b"image")
+                == baseline.cache_prefix("A", true).key(b"image")
+        );
     }
 }
 

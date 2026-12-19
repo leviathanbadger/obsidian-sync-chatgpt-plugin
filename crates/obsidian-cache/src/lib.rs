@@ -6,7 +6,7 @@ mod tests;
 
 use std::time::Duration;
 
-pub use key::CacheKey;
+pub use key::{CacheKey, KeyPrefix};
 use redis::{Client, Connection, cmd};
 pub use stats::RedisStats;
 use thiserror::Error;

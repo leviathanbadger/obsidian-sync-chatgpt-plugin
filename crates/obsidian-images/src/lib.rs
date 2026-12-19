@@ -3,5 +3,13 @@ pub const MAX_CAPTION_BYTES: usize = 16 * 1024;
 
 mod openai;
 mod source;
-pub use openai::{Activity, Analyzer, Settings};
+pub use openai::{Analyzer, Settings};
 pub use source::{Catalog, Picture, Source};
+
+/// Cumulative work for one vault, separate from the current set of embeds.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Activity {
+    pub cache_hits: u64,
+    pub provider_attempts: u64,
+    pub provider_errors: u64,
+}

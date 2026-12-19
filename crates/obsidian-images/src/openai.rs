@@ -2,14 +2,14 @@ mod client;
 #[cfg(test)]
 mod tests;
 
-use super::Source;
+use super::{Activity, Source};
 use async_openai::types::chat::{
     ChatCompletionRequestUserMessage, ChatCompletionRequestUserMessageContent,
     ChatCompletionRequestUserMessageContentPart as Part, CreateChatCompletionRequest, ImageDetail,
     ImageUrl,
 };
 use client::ChatClient;
-use obsidian_cache::{CacheError, CacheKey, ResultCache};
+use obsidian_cache::{CacheError, KeyPrefix, ResultCache};
 use obsidian_vaults::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
@@ -73,15 +73,20 @@ impl ChatCompletions {
                 .is_none_or(|n| (1..=MAX_COMPLETION_TOKENS).contains(&n))
     }
 
-    fn cache_key(&self, vault: &str, input: &[u8], invalidate_on_change: bool) -> CacheKey {
+    fn cache_prefix(&self, vault: &str, invalidate_on_change: bool) -> KeyPrefix {
         if !invalidate_on_change {
-            return CacheKey::image_content(vault, input);
+            return KeyPrefix::new(&[b"image-content", vault.as_bytes()]);
         }
         // Preserve existing keys. The empty image placeholder captures the
         // effective options including prompt defaults, without credentials.
         let options = json!(self.request(String::new()));
         let version = format!("openai:chat:v1:{options}");
-        CacheKey::image(vault, &self.model, &version, input)
+        KeyPrefix::new(&[
+            b"image",
+            vault.as_bytes(),
+            self.model.as_bytes(),
+            version.as_bytes(),
+        ])
     }
 
     fn request(&self, url: String) -> CreateChatCompletionRequest {
@@ -110,20 +115,16 @@ impl ChatCompletions {
     }
 }
 
-/// Cumulative work for one vault, separate from the current set of embeds.
-#[derive(Clone, Copy, Debug, Default)]
-pub struct Activity {
-    pub cache_hits: u64,
-    pub provider_attempts: u64,
-    pub provider_errors: u64,
+struct VaultAnalysis {
+    chat: ChatCompletions,
+    keys: KeyPrefix,
 }
 
 pub struct Analyzer {
-    settings: BTreeMap<String, Settings>,
+    settings: BTreeMap<String, VaultAnalysis>,
     cache: ResultCache,
     key_file: PathBuf,
     client: ChatClient,
-    invalidate_on_change: bool,
     paused: Option<(Instant, String)>,
 }
 
@@ -157,23 +158,22 @@ impl Analyzer {
         key_file: PathBuf,
         invalidate_on_change: bool,
     ) -> Result<Self, &'static str> {
-        for cfg in settings.values() {
-            match cfg {
-                Settings::OpenAi(chat) if !chat.valid() => {
-                    return Err("Invalid OpenAI image analysis settings");
-                }
-                _ => (),
+        let mut prepared = BTreeMap::new();
+        for (name, Settings::OpenAi(chat)) in settings {
+            if !chat.valid() {
+                return Err("Invalid OpenAI image analysis settings");
             }
+            let keys = chat.cache_prefix(&name, invalidate_on_change);
+            prepared.insert(name, VaultAnalysis { chat, keys });
         }
         let cache =
             ResultCache::configured().map_err(|_| "Image analysis requires a Redis socket")?;
         read_key(&key_file).ok_or("Missing or invalid OpenAI key file")?;
         Ok(Self {
-            settings,
+            settings: prepared,
             cache,
             key_file,
             client: ChatClient::new()?,
-            invalidate_on_change,
             paused: None,
         })
     }
@@ -183,9 +183,13 @@ impl Analyzer {
     }
 
     pub fn image_limit(&self, vault: &str) -> Option<usize> {
-        match self.settings.get(vault)? {
-            Settings::OpenAi(chat) => Some(chat.max_images_per_note.unwrap_or(256)),
-        }
+        Some(
+            self.settings
+                .get(vault)?
+                .chat
+                .max_images_per_note
+                .unwrap_or(256),
+        )
     }
 
     pub fn describe(
@@ -195,86 +199,81 @@ impl Analyzer {
         source: &Source,
         activity: &mut Activity,
     ) -> Result<String, String> {
-        match self.settings.get(name).ok_or("disabled")? {
-            Settings::OpenAi(chat) => {
-                let picture = source.picture(vault);
-                let input = match source {
-                    Source::Remote(url) => url.as_bytes(),
-                    _ => picture.as_ref().ok_or("invalid_image")?.bytes.as_slice(),
+        let VaultAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
+        let picture = source.picture(vault);
+        let input = match source {
+            Source::Remote(url) => url.as_bytes(),
+            _ => picture.as_ref().ok_or("invalid_image")?.bytes.as_slice(),
+        };
+        let key = keys.key(input);
+        let mut cache_hit = true;
+        let mut failure = None;
+        self.cache
+            .get_or_compute(&key, || {
+                cache_hit = false;
+                // The shared key may be rate limited across all vaults.
+                // Cache hits remain available during the cooldown.
+                if let Some((until, reason)) = &self.paused
+                    && Instant::now() < *until
+                {
+                    failure = Some(reason.clone());
+                    return None;
+                }
+                let url = match source {
+                    Source::Remote(url) => url.clone(),
+                    _ => {
+                        let pic = picture.as_ref()?;
+                        format!("data:{};base64,{}", pic.mime, pic.base64())
+                    }
                 };
-                let key = chat.cache_key(name, input, self.invalidate_on_change);
-                let mut failure = None;
-                self.cache
-                    .get_or_compute(&key, || {
-                        // The shared key may be rate limited across all vaults.
-                        // Cache hits remain available during the cooldown.
-                        if let Some((until, reason)) = &self.paused
-                            && Instant::now() < *until
-                        {
-                            failure = Some(reason.clone());
-                            return None;
+                let result = read_key(&self.key_file)
+                    .ok_or("missing_key".to_owned())
+                    .and_then(|key| {
+                        activity.provider_attempts += 1;
+                        let result = self.client.complete(key, chat.request(url));
+                        activity.provider_errors += u64::from(result.is_err());
+                        result
+                    });
+                match result {
+                    Ok(text) => {
+                        // If publishing fails after a paid request, keep the
+                        // full retry delay. Never classify it as a startup miss.
+                        failure = Some("cache_publish_failed".into());
+                        Some(text)
+                    }
+                    Err(reason) => {
+                        if matches!(
+                            reason.as_str(),
+                            "http_429"
+                                | "http_401"
+                                | "insufficient_quota"
+                                | "credit_balance_exhausted"
+                                | "rate_limit_exceeded"
+                                | "missing_key"
+                        ) {
+                            self.paused =
+                                Some((Instant::now() + Duration::from_secs(900), reason.clone()));
                         }
-                        let url = match source {
-                            Source::Remote(url) => url.clone(),
-                            _ => {
-                                let pic = picture.as_ref()?;
-                                format!("data:{};base64,{}", pic.mime, pic.base64())
-                            }
-                        };
-                        let result = read_key(&self.key_file)
-                            .ok_or("missing_key".to_owned())
-                            .and_then(|key| {
-                                activity.provider_attempts += 1;
-                                let result = self.client.complete(key, chat.request(url));
-                                activity.provider_errors += u64::from(result.is_err());
-                                result
-                            });
-                        match result {
-                            Ok(text) => {
-                                // If publishing fails after a paid request, keep the
-                                // full retry delay. Never classify it as a startup miss.
-                                failure = Some("cache_publish_failed".into());
-                                Some(text)
-                            }
-                            Err(reason) => {
-                                if matches!(
-                                    reason.as_str(),
-                                    "http_429"
-                                        | "http_401"
-                                        | "insufficient_quota"
-                                        | "credit_balance_exhausted"
-                                        | "rate_limit_exceeded"
-                                        | "missing_key"
-                                ) {
-                                    self.paused = Some((
-                                        Instant::now() + Duration::from_secs(900),
-                                        reason.clone(),
-                                    ));
-                                }
-                                failure = Some(reason);
-                                None
-                            }
-                        }
-                    })
-                    .and_then(|text| {
-                        if valid_caption(&text) {
-                            // A newly computed result always sets the publication
-                            // failure fallback in the reservation callback above.
-                            if failure.is_none() {
-                                activity.cache_hits += 1;
-                            }
-                            Ok(text)
-                        } else {
-                            Err(CacheError::Invalid)
-                        }
-                    })
-                    .map_err(|error| {
-                        failure.unwrap_or_else(|| match error {
-                            CacheError::Invalid => "invalid_cached_caption".into(),
-                            _ => "cache_unavailable_or_busy".into(),
-                        })
-                    })
-            }
-        }
+                        failure = Some(reason);
+                        None
+                    }
+                }
+            })
+            .and_then(|text| {
+                if valid_caption(&text) {
+                    if cache_hit {
+                        activity.cache_hits += 1;
+                    }
+                    Ok(text)
+                } else {
+                    Err(CacheError::Invalid)
+                }
+            })
+            .map_err(|error| {
+                failure.unwrap_or_else(|| match error {
+                    CacheError::Invalid => "invalid_cached_caption".into(),
+                    _ => "cache_unavailable_or_busy".into(),
+                })
+            })
     }
 }
