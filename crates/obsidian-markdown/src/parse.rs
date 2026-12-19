@@ -247,7 +247,8 @@ impl Structure {
                     }
                     visible_block = true;
                     if !target.is_empty() {
-                        let is_image = embed && (!wiki || wiki_image(target));
+                        let video = embed.then(|| crate::VideoId::parse(target)).flatten();
+                        let is_image = embed && video.is_none() && (!wiki || wiki_image(target));
                         let target = if let Some(old) = destinations.get(target) {
                             old.clone()
                         } else {
@@ -267,6 +268,9 @@ impl Structure {
                         ) {
                             *labels.last_mut().unwrap() = Some(result.links.len());
                         }
+                        if let Some(id) = video {
+                            result.videos.push(crate::Video { id, lines });
+                        }
                         result.links.push(Link {
                             target: target.clone(),
                             label: None,
@@ -284,6 +288,18 @@ impl Structure {
                                 source: span,
                             });
                         }
+                    }
+                }
+                Event::Html(html) | Event::InlineHtml(html) if !comment => {
+                    if let Some(id) = crate::video::iframe(&html) {
+                        let line = result.line_at(span.start);
+                        result.videos.push(crate::Video {
+                            id,
+                            lines: Lines {
+                                start: line,
+                                end: line,
+                            },
+                        });
                     }
                 }
                 Event::Text(value) => {
