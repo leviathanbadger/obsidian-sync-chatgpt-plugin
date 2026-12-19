@@ -10,6 +10,9 @@ cover note metadata, vault-wide counts and combined filters.
 outgoing links, backlinks and one-hop excerpts.
 Keep changes to real vault contents behind a separate, optional integration.
 
+See [reader performance and crate boundaries](reader-performance.md) for repeatable
+measurements and the proposed order for larger indexing and Sync refactors.
+
 The [README](../README.md#read-only-tools) lists what works today. Names and
 arguments for future steps are proposals. Existing reads, daily-note lookup, bulk reads and
 ranked search remain available with their existing defaults.
