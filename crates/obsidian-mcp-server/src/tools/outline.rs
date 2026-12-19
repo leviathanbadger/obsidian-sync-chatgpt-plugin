@@ -117,7 +117,7 @@ impl GetOutline {
                     {
                         "data:[omitted]".into()
                     } else {
-                        image.target.clone()
+                        image.target.to_string()
                     },
                     syntax: if image.wiki { "wiki" } else { "markdown" }.into(),
                     start_line: image.lines.start,

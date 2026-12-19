@@ -113,7 +113,7 @@ fn phrases_are_literal_and_never_include_skipped_data() {
         &mut index,
         "A",
         "A.md",
-        "![alt](data:image/png;base64,QUJDREVG)\nα.X",
+        "![alt](data:image/png;base64,QUJDREVG)\nα.X\n%% ![hidden](data:image/png;base64,QkJCQkJC) %%\n![[data:image/png;base64,Q0NDQ0ND|caption]]",
     );
     let count = |s: &str| {
         index
@@ -130,6 +130,9 @@ fn phrases_are_literal_and_never_include_skipped_data() {
             .len()
     };
     assert_eq!(count("QUJDREVG"), 0);
+    assert_eq!(count("QkJCQkJC"), 0);
+    assert_eq!(count("Q0NDQ0ND"), 0);
+    assert_eq!(count("caption"), 1);
     assert_eq!(count("α.X"), 1);
     assert_eq!(count("α.*"), 0);
     assert_eq!(count("α.x"), 0);

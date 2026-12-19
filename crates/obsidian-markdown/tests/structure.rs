@@ -1,6 +1,28 @@
 use obsidian_markdown::{Lines, Structure};
 
 #[test]
+fn repeated_image_references_share_their_payload() {
+    let text = format!(
+        "{}\n\n[id]: data:image/png;base64,{}",
+        "![photo][id]\n".repeat(50),
+        "A".repeat(1024)
+    );
+    let note = Structure::parse(&text);
+    assert_eq!(note.images.len(), 50);
+    assert!(
+        note.images
+            .iter()
+            .all(|image| image.target.as_ptr() == note.images[0].target.as_ptr())
+    );
+}
+
+#[test]
+fn wiki_data_payloads_never_become_heading_titles() {
+    let note = Structure::parse("# Test ![[data:image/png;base64,QUJDREVG]]\n");
+    assert_eq!(note.headings[0].title, "Test");
+}
+
+#[test]
 fn special_fields_do_not_discard_unrelated_properties() {
     for bad in ["aliases: [42, Desk]", "aliases: ~\ntitle: [invalid]"] {
         let note = Structure::parse(&format!(
@@ -88,7 +110,7 @@ fn retains_each_image_location_including_wiki_sizes_and_reference_destinations()
             (
                 image.lines.start,
                 image.wiki,
-                image.target.as_str(),
+                image.target.as_ref(),
                 &text[image.source.clone()],
             )
         })
@@ -130,7 +152,7 @@ cover: ![[private.png]]
     assert_eq!(note.headings.len(), 1);
     assert_eq!(note.headings[0].title, "Real");
     assert_eq!(note.images.len(), 1, "{:?}", note.images);
-    assert_eq!(note.images[0].target, "ok.webp");
+    assert_eq!(note.images[0].target.as_ref(), "ok.webp");
     assert!(note.blocks.is_empty());
 }
 
@@ -145,7 +167,7 @@ fn only_the_final_plain_text_marker_labels_a_block() {
 fn image_embeds_in_table_cells_retain_the_target_without_display_size() {
     let note = Structure::parse("| Map |\n| --- |\n| ![[map.png\\|200]] |\n");
     assert_eq!(note.images.len(), 1);
-    assert_eq!(note.images[0].target, "map.png");
+    assert_eq!(note.images[0].target.as_ref(), "map.png");
     assert_eq!(note.images[0].lines.start, 3);
 }
 

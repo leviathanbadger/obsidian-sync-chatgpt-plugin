@@ -1,7 +1,7 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::{Block, Heading, Image, Lines, Structure};
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 fn data_url(text: &str, span: Range<usize>, target: &str) -> Option<Range<usize>> {
     if !target.get(..5)?.eq_ignore_ascii_case("data:") {
@@ -62,6 +62,9 @@ impl Structure {
         let offset = text.len() - markdown.len();
         result.collect_property_tags();
         let mut link_depth = 0usize;
+        let mut hidden_target = None;
+        // A single large reference definition may be embedded thousands of times.
+        let mut destinations = HashSet::<Arc<str>>::new();
         let options = Options::ENABLE_WIKILINKS
             | Options::ENABLE_TABLES
             | Options::ENABLE_STRIKETHROUGH
@@ -84,6 +87,12 @@ impl Structure {
                 Event::Start(Tag::Link { .. } | Tag::Image { .. }) => link_depth += 1,
                 Event::End(TagEnd::Link | TagEnd::Image) => link_depth -= 1,
                 _ => {}
+            }
+            if let Some(depth) = hidden_target {
+                if link_depth < depth {
+                    hidden_target = None;
+                }
+                continue;
             }
             match event {
                 Event::Start(Tag::CodeBlock(_)) => {
@@ -147,8 +156,7 @@ impl Structure {
                     link_type,
                     dest_url,
                     ..
-                }) if !comment => {
-                    visible_block = true;
+                }) => {
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
                     // In table cells the separator in ![[map.png\|200]] is
                     // escaped. The parser includes the escape in the target.
@@ -159,14 +167,31 @@ impl Structure {
                         _ => &dest_url,
                     }
                     .trim();
-                    if !target.is_empty() && (!wiki || wiki_image(target)) {
-                        if wiki || link_type == LinkType::Inline {
-                            result
-                                .data_urls
-                                .extend(data_url(text, span.clone(), target));
+                    // Comments suppress analysis, but the raw note still participates
+                    // in text search. Redact image payloads there as well.
+                    if (wiki || link_type == LinkType::Inline)
+                        && let Some(range) = data_url(text, span.clone(), target)
+                    {
+                        result.data_urls.push(range);
+                        if matches!(link_type, LinkType::WikiLink { has_pothole: false }) {
+                            // The parser repeats a bare wiki target as its display text.
+                            hidden_target = Some(link_depth);
                         }
+                    }
+                    if comment {
+                        continue;
+                    }
+                    visible_block = true;
+                    if !target.is_empty() && (!wiki || wiki_image(target)) {
+                        let target = if let Some(old) = destinations.get(target) {
+                            old.clone()
+                        } else {
+                            let new = Arc::<str>::from(target);
+                            destinations.insert(new.clone());
+                            new
+                        };
                         result.images.push(Image {
-                            target: target.to_owned(),
+                            target,
                             wiki,
                             lines: Lines {
                                 start: result.line_at(span.start),

@@ -56,16 +56,16 @@ impl Picture {
 #[derive(Clone, PartialEq, Eq)]
 pub enum Source {
     Local(String, FileStamp),
-    Data(String),
+    Data(std::sync::Arc<str>),
     Remote(String),
 }
 
 impl Source {
     pub fn resolve(note: &str, image: &Image, files: &BTreeMap<String, FileStamp>) -> Option<Self> {
-        let target = image.target.as_str();
+        let target = image.target.as_ref();
         if let Some((scheme, rest)) = target.split_once(':') {
             if scheme.eq_ignore_ascii_case("data") {
-                return Some(Self::Data(rest.into()));
+                return Some(Self::Data(image.target.clone()));
             }
             // Pass the URL through as image_url. Never issue an HTTP request to it here.
             if !rest.starts_with("//") || target.len() > 8192 {
@@ -128,7 +128,7 @@ impl Source {
     pub fn picture(&self, vault: &Vault) -> Option<Picture> {
         match self {
             Self::Local(path, _) => Picture::read(vault, path),
-            Self::Data(data) => Picture::inline(data),
+            Self::Data(url) => Picture::inline(url.split_once(':')?.1),
             Self::Remote(_) => None,
         }
     }

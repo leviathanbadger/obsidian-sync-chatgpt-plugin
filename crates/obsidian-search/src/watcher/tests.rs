@@ -244,12 +244,15 @@ fn structure_follows_the_indexed_revision_and_never_masks_a_live_edit() {
     fs::write(&path, before).unwrap();
     watcher.refresh(&vaults);
     let original = search.structure(&id, before);
-    assert_eq!(original.images[0].target, "old.png");
+    assert_eq!(original.images[0].target.as_ref(), "old.png");
     watcher.last_audit -= AUDIT_INTERVAL;
     watcher.refresh(&vaults);
     assert!(Arc::ptr_eq(&original, &search.structure(&id, before)));
     fs::write(&path, after).unwrap();
-    assert_eq!(search.structure(&id, after).images[0].target, "new.jpg");
+    assert_eq!(
+        search.structure(&id, after).images[0].target.as_ref(),
+        "new.jpg"
+    );
     assert_eq!(
         search.search("Plan", None, 1).unwrap()[0].revision,
         content_revision(before)

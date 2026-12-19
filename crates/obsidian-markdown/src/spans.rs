@@ -33,7 +33,7 @@ pub struct Block {
 #[derive(Debug)]
 pub struct Image {
     /// Untrusted reference, without a Wiki alias or display dimensions.
-    pub target: String,
+    pub target: std::sync::Arc<str>,
     pub wiki: bool,
     pub lines: Lines,
     /// Half-open byte range of the markup, even for two images on one line.
