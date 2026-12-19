@@ -165,6 +165,18 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertEqual(tool["annotations"]["openWorldHint"], tool["name"] == "read_image")
 
+        # Clients may show just the individual status variants of a daily result.
+        schemas = {t["name"]: t.get("outputSchema") for t in tools}
+        for name in ("list_daily_notes", "read_daily_notes"):
+            with self.subTest(tool=name):
+                variants = schemas[name]["properties"]["days"]["items"]["oneOf"]
+                self.assertCountEqual([v["properties"]["status"]["const"] for v in variants],
+                                      ["found", "missing", "error"])
+                for variant in variants:
+                    self.assertLessEqual({"date", "path", "status"}, set(variant["required"]))
+                    for field in ("date", "path"):
+                        self.assertEqual(variant["properties"][field]["type"], "string")
+
         def call(name, **arguments):
             return rpc("tools/call", {"name": name, "arguments": arguments})["result"]
 
@@ -587,6 +599,9 @@ class LocalMcp(unittest.TestCase):
         (folder / "2024-03-08.md").write_bytes(b"")
         days = read("read_daily_notes", start_date="2024-03-01", end_date="2024-03-16")["days"]
         self.assertEqual(len(days), 16)
+        for number, day in enumerate(days, 1):
+            date = f"2024-03-{number:02d}"
+            self.assertEqual((day["date"], day["path"]), (date, f"Daily Notes/{date}.md"))
         self.assertEqual(sum(len(d.get("content", "")) for d in days), 1024 * 1024)
         self.assertIn("1 MiB", days[4]["error"])
         self.assertIn("UTF-8", days[5]["error"])

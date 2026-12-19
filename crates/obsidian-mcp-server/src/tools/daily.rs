@@ -41,25 +41,34 @@ pub(crate) struct Days {
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
-struct Day {
+struct DayLocation {
+    /// Calendar date in YYYY-MM-DD format.
     date: String,
     /// Expected vault-relative path, including for a missing day.
     path: String,
-    #[serde(flatten)]
-    result: Outcome,
 }
 
+// Some MCP clients display only the oneOf variants, ignoring sibling properties.
+// Keep each status self-contained in the advertised array item schema.
 #[derive(Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
 #[serde(tag = "status", rename_all = "snake_case")]
-enum Outcome {
+enum Day {
     Found {
+        #[serde(flatten)]
+        location: DayLocation,
         revision: String,
         /// Only returned by read_daily_notes.
         #[serde(skip_serializing_if = "Option::is_none")]
         content: Option<String>,
     },
-    Missing,
+    Missing {
+        #[serde(flatten)]
+        location: DayLocation,
+    },
     Error {
+        #[serde(flatten)]
+        location: DayLocation,
         error: String,
     },
 }
@@ -69,26 +78,31 @@ impl Days {
         let mut budget = BatchBudget::new();
         let mut days = Vec::with_capacity(dates.len());
         for date in dates {
-            let path = vault.daily_path_for(date).map_err(|e| e.to_string())?;
-            let result = match vault.read_file(&path) {
-                Ok(text) if read && !budget.reserve(text.len()) => Outcome::Error {
+            let location = DayLocation {
+                date: date.to_string(),
+                path: vault.daily_path_for(date).map_err(|e| e.to_string())?,
+            };
+            let day = match vault.read_file(&location.path) {
+                Ok(text) if read && !budget.reserve(text.len()) => Day::Error {
+                    location,
                     error: BATCH_FULL.into(),
                 },
                 Ok(text) => {
                     let revision = content_revision(&text);
                     let content = read.then_some(text);
-                    Outcome::Found { revision, content }
+                    Day::Found {
+                        location,
+                        revision,
+                        content,
+                    }
                 }
-                Err(VaultError::Missing) => Outcome::Missing,
-                Err(e) => Outcome::Error {
+                Err(VaultError::Missing) => Day::Missing { location },
+                Err(e) => Day::Error {
+                    location,
                     error: e.to_string(),
                 },
             };
-            days.push(Day {
-                date: date.to_string(),
-                path,
-                result,
-            });
+            days.push(day);
         }
         Ok(Self {
             vault: name,
