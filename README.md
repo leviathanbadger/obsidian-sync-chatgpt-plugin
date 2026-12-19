@@ -239,10 +239,26 @@ kubectl --context=docker-desktop -n default delete rolebinding chatgpt-deploymen
 ```
 
 The manifest disables automatic token mounting and contains no credentials.
-It leaves Docker MCP Toolkit and the tunnel unchanged. Before connecting,
-configure the Kubernetes server with a dedicated single-context kubeconfig
-using this account and a short-lived token. Keep the admin kubeconfig out
-of the server.
+It leaves Docker MCP Toolkit and the tunnel unchanged. Give the Kubernetes
+server a dedicated single-context kubeconfig such as
+`~/.kube/config-chatgpt-mcp`. Keep the main kubeconfig out of the server
+even if it also contains a restricted context.
+
+Prefer short-lived tokens when renewal is available. A manually created
+[service account token Secret](https://kubernetes.io/docs/tasks/configure-pod-container/configure-service-account/#manually-create-a-long-lived-api-token-for-a-serviceaccount)
+has no scheduled expiry. Protect every kubeconfig containing the token.
+Deleting the backing Secret revokes all copies of that token.
+
+After installing the dedicated file and adding a `chatgpt-mcp` context to
+the main file, test both without changing the active context. Both identity
+checks should report `system:serviceaccount:default:chatgpt-mcp`.
+
+```powershell
+kubectl --kubeconfig="$HOME\.kube\config-chatgpt-mcp" auth whoami
+kubectl --context=chatgpt-mcp auth whoami
+kubectl --context=chatgpt-mcp get deployments -A
+kubectl --context=chatgpt-mcp auth can-i list secrets -A  # no
+```
 
 ## Secure MCP Tunnel probe
 
