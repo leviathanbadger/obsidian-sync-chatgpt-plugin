@@ -104,29 +104,47 @@ class WorkerTest(ShutdownTest):
                    "-v", f"{self.root / 'export'}:/export", "-v", f"{self.root / 'status'}:/status",
                    "--entrypoint", "node", self.image, "/opt/worker.mjs")
         deadline = time.monotonic() + 15
-        while not (self.root / marker).exists():
+
+        def reached():
+            if marker:
+                return (self.root / marker).exists()
+            path = self.root / "status/First.json"
+            return path.exists() and json.loads(path.read_text())["state"] == "synced"
+
+        while not reached():
             if time.monotonic() > deadline:
-                self.fail("Synthetic worker did not reach " + marker)
+                self.fail("Synthetic worker did not reach " + (marker or "synced"))
             time.sleep(0.05)
+        docker("exec", self.container, "node", "/opt/probe.mjs", "live")
+        if marker:
+            with self.assertRaises(subprocess.CalledProcessError):
+                docker("exec", self.container, "node", "/opt/probe.mjs", "ready")
+        else:
+            docker("exec", self.container, "node", "/opt/probe.mjs", "ready")
+            docker("exec", self.container, "node", "-e", "require('fs').writeFileSync('/tmp/worker-progress','1')")
+            with self.assertRaises(subprocess.CalledProcessError):
+                docker("exec", self.container, "node", "/opt/probe.mjs", "live")
         self.terminate()
         self.check_exit(5)
         return json.loads((self.root / "status/First.json").read_text())
 
     def test_idle_timer_cancelled(self):
-        status = self.worker("", "export/.ready")
-        self.assertEqual(status["state"], "synced")
+        status = self.worker("", None)
+        self.assertEqual(status["state"], "unknown")
+        self.assertIsNotNone(status["last_success_at"])
+        self.assertIsNone(status["export_revision"])
 
     def test_waits_for_child_cleanup(self):
         status = self.worker("cooperative", "status/active")
         self.assertTrue((self.root / "status/cleaned").exists())
-        self.assertFalse((self.root / "export/.ready").exists())
+        self.assertIsNone(status["export_revision"])
         self.assertEqual(status["state"], "unknown")
         self.assertIsNone(status["last_success_at"])
 
     def test_unresponsive_child_has_deadline(self):
         status = self.worker("stuck", "status/active")
         self.assertTrue((self.root / "status/received").exists())
-        self.assertFalse((self.root / "export/.ready").exists())
+        self.assertIsNone(status["export_revision"])
         self.assertEqual(status["state"], "unknown")
 
 

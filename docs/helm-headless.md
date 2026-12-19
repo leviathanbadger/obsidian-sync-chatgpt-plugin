@@ -159,6 +159,47 @@ The deployment helper requests rollback if the release fails. To revert
 manually, restore the original desktop `hostPath` entries and redeploy.
 Neither path uploads edits. The reader cannot trigger a pull.
 
+## Health checks
+
+On cold start each native sidecar must complete a pull, see the exact
+`Fully synced` line from a successful `ob sync`, and finish exporting before
+Kubernetes starts the next container. Each startup probe allows about six
+minutes. The reader builds the first index before opening its listener.
+This confirms what the [Headless client](https://obsidian.md/help/sync/headless)
+reported for that pull. It cannot prove that another device has uploaded
+its latest edits. A confirmed empty export and matching empty index are valid.
+
+| Check | Success condition | Failure behavior |
+| --- | --- | --- |
+| Sidecar readiness | Latest attempt succeeded or a normal poll is in progress with the previous confirmed export intact. Both observation and success are under 120 seconds old. | A failed pull, missing confirmation or export change withdraws readiness. A retry must succeed before serving resumes. |
+| Reader readiness, `GET /readyz` | Every vault has a complete recent scan and every configured Headless export matches its index. | HTTP 503 until the next matching successful scan and fresh report. Desktop mounts need only the local scan. |
+| Sidecar liveness | Worker made progress within 150 seconds, allowing for the CLI deadline and retry delay. | Restart a stalled worker. A retrying worker stays live during an outage. |
+| Reader liveness, `GET /livez` | HTTP responds and the watcher finished a scan for each vault within 60 seconds. | Restart a stalled reader. A scan reporting file errors still counts as progress. |
+
+Kubernetes checks readiness every five seconds and liveness every ten
+seconds. The first successful readiness check is required at startup.
+After that, two consecutive readiness failures mark a container unready,
+so a brief export and index refresh can finish between probes. Three
+consecutive liveness failures trigger a restart. The probes run inside the
+containers to keep the listener on loopback. Both HTTP checks return empty
+responses with status 200 or 503.
+
+The worker withdraws confirmation before its first visible export change.
+Both processes hash each relative UTF-8 path, a zero byte and the exact file
+contents with SHA-256, then hash the sorted binary digests together. This
+catches renames and same-size edits. Unchanged polls keep the previous
+confirmation while the worker checks the remote. Failures take effect as
+soon as reported, so a network interruption can take until the next pull or
+timeout to detect.
+
+The port-forward can reach an unready pod. Data tools check their vaults
+before and after each operation and return a temporary error if a required
+export is unavailable or changed. An unscoped search requires every vault.
+Once the reader starts, discovery, `list_vaults`, `echo_probe`,
+`get_index_status` and `get_sync_status` remain available during Sync outages.
+Check `get_sync_status.ready` for a single vault. The probes cover the pod
+and its pulls. Test the Windows forward, Gateway and tunnel separately.
+
 ## Pod shutdown
 
 On SIGTERM the reader closes its listener and allows up to five seconds
@@ -189,6 +230,8 @@ test builds the local reader image and runs it with two synthetic
 clients in a temporary release with separate fake credentials and PVCs.
 It checks distinct session tokens and encryption passwords, exports, hidden
 files, symlinks, per-vault daily layouts, status and invalid chart configurations.
+It also simulates an index mismatch and an unconfirmed pull, checks that
+reads fail safely, and waits for recovery without container restarts.
 It times pod termination and removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.

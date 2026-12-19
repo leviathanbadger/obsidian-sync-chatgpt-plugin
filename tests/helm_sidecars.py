@@ -15,6 +15,95 @@ import deploy
 KUBE = ["kubectl", "--context", "docker-desktop", "-n", "mcp"]
 
 
+def verify_startup(release):
+    selector = "app.kubernetes.io/instance=" + release
+    deadline = time.monotonic() + 60
+    while True:
+        items = json.loads(smoke.kube("get", "pods", "-l", selector, "-o", "json"))["items"]
+        if items:
+            status = items[0]["status"]
+            workers = status.get("initContainerStatuses", [])
+            if workers and "running" in workers[0]["state"]:
+                break
+        assert time.monotonic() < deadline, "First worker did not start"
+        time.sleep(0.5)
+    target = "pod/" + items[0]["metadata"]["name"]
+    # Hold the first pull through more than one startup probe.
+    time.sleep(7)
+    status = json.loads(smoke.kube("get", target, "-o", "json"))["status"]
+    assert not status["initContainerStatuses"][0]["started"]
+    assert "waiting" in status["containerStatuses"][0]["state"]
+    assert any(c["type"] == "Ready" and c["status"] == "False" for c in status["conditions"])
+    print("Incomplete initial pull kept the pod unready and the reader stopped.", flush=True)
+    subprocess.run([*KUBE, "exec", target, "-c", "headless-0", "--", "touch", "/tmp/continue"], check=True)
+    subprocess.run([*KUBE, "wait", "--for=condition=Ready", target, "--timeout=90s"], check=True)
+    return target
+
+
+def verify_health(test, call, port, pod):
+    worker = [*KUBE, "exec", pod, "-c", "headless-0", "--"]
+
+    def wait_for(predicate, seconds):
+        deadline = time.monotonic() + seconds
+        while not predicate():
+            assert time.monotonic() < deadline, "Health transition timed out"
+            time.sleep(0.5)
+
+    def first():
+        return call("get_sync_status", vault="First")["structuredContent"]
+
+    def blocked():
+        test.check_health(port, ready=False)
+        path = "Notes/Example.md"
+        for tool, args in [
+            ("list_directory", {}), ("read_file", {"path": path}),
+            ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
+            ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
+        ]:
+            result = call(tool, vault="First", **args)
+            assert result["isError"] and "temporarily unavailable" in str(result["content"])
+        assert call("search_notes", query="Synthetic")["isError"]
+        assert call("search_notes", query="Synthetic", vault="Second")["structuredContent"]["results"]
+        assert call("read_file", path=path, vault="Second")["structuredContent"]["content"]
+        assert call("get_index_status", vault="First")["structuredContent"]
+
+    test.check_health(port)
+    assert first()["ready"]
+    subprocess.run([*worker, "rm", "/tmp/continue"], check=True)
+    wait_for(lambda: first()["state"] == "syncing", 45)
+    assert first()["ready"]
+    test.check_health(port)
+    assert call("read_file", vault="First", path="Notes/Example.md")["structuredContent"]["content"]
+    print("Routine pull kept the confirmed export available.", flush=True)
+    subprocess.run([*worker, "touch", "/tmp/offline"], check=True)
+    # A same-size edit leaves both file count and length intact.
+    subprocess.run([*worker, "node", "-e",
+                    "require('fs').writeFileSync('/export/Notes/Example.md','Incorrect First')"], check=True)
+    wait_for(lambda: not first()["ready"], 12)
+    assert first()["state"] == "syncing"
+    blocked()
+    subprocess.run([*worker, "touch", "/tmp/continue"], check=True)
+    wait_for(lambda: first()["state"] == "error", 45)
+    subprocess.run([*worker, "rm", "/tmp/offline"], check=True)
+    subprocess.run([*KUBE, "wait", "--for=condition=Ready=false", pod, "--timeout=15s"], check=True)
+    blocked()
+
+    def sidecar_unready():
+        status = json.loads(smoke.kube("get", pod, "-o", "json"))["status"]
+        return not next(c for c in status["initContainerStatuses"] if c["name"] == "headless-0")["ready"]
+
+    # The reader and sidecar are probed on independent schedules.
+    wait_for(sidecar_unready, 15)
+    print("Index mismatch and failed pull blocked reads while diagnostics and healthy scopes worked.", flush=True)
+    subprocess.run([*KUBE, "wait", "--for=condition=Ready", pod, "--timeout=110s"], check=True)
+    test.check_health(port)
+    assert first()["ready"]
+    status = json.loads(smoke.kube("get", pod, "-o", "json"))["status"]
+    assert all(c["restartCount"] == 0 for c in status["initContainerStatuses"] + status["containerStatuses"])
+    assert call("read_file", vault="First", path="Notes/Example.md")["structuredContent"]["content"] == "Synthetic First"
+    print("Recovered after retry with zero restarts.")
+
+
 def validate_chart(cli, vaults):
     def render(entries):
         return subprocess.run(
@@ -59,6 +148,7 @@ def main():
                     "authToken": "session-" + vault["name"],
                     "remoteVaultId": "remote-" + vault["name"],
                     "encryptionPassword": "key-" + vault["name"],
+                    **({"holdInitial": "true"} if vault["name"] == "First" else {}),
                 }}),
                 ("PersistentVolumeClaim", {"spec": {
                     "accessModes": ["ReadWriteOnce"],
@@ -69,10 +159,10 @@ def main():
                 subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(spec), text=True, check=True)
                 cleanup.callback(subprocess.run, [*KUBE, "delete", kind, resource, "--timeout=90s"], check=True)
         values = {"vaults": vaults, "headlessImage": worker, "image": reader}
-        subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait",
-                        "--timeout", "2m", "--rollback-on-failure"],
+        subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
+        target = verify_startup(release)
         deployment = "deployment/" + release
         pod = json.loads(smoke.kube("get", deployment, "-o", "json"))["spec"]["template"]["spec"]
         mounts = pod["containers"][0]["volumeMounts"]
@@ -91,7 +181,7 @@ def main():
             name = vault["name"]
             def read(tool, **params):
                 return call(tool, vault=name, **params)["structuredContent"]
-            assert read("get_sync_status")["state"] == "synced"
+            assert read("get_sync_status")["ready"]
             nested = name == "Second"
             assert read("get_index_status")["eligible_files"] == (3 if nested else 2)
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name
@@ -103,13 +193,10 @@ def main():
             assert daily["content"] == ("Nested Second" if nested else "Root First")
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
+        verify_health(test, call, port, target)
         test.doCleanups()
         forward.terminate()
         # Time only this synthetic pod's shutdown, excluding image build and PVC cleanup.
-        pods = json.loads(smoke.kube("get", "pods", "-l", "app.kubernetes.io/instance=" + release,
-                                    "-o", "json"))["items"]
-        assert len(pods) == 1
-        target = "pod/" + pods[0]["metadata"]["name"]
         started = time.monotonic()
         subprocess.run([*KUBE, "scale", deployment, "--replicas=0"], check=True)
         subprocess.run([*KUBE, "wait", "--for=delete", target, "--timeout=20s"], check=True)

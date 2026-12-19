@@ -28,6 +28,13 @@ switch (args[0]) {
     break;
   case "sync":
     assert.equal(fs.readFileSync("/private/mode", "utf8"), "pull-only");
+    if (fs.existsSync("/credentials/holdInitial")) {
+      while (!fs.existsSync("/tmp/continue")) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
+      }
+    }
+    // Simulate a zero exit with no confirmation during a network outage.
+    if (fs.existsSync("/tmp/offline")) break;
     if (process.env.TEST_SHUTDOWN) {
       const pending = setInterval(() => {}, 60_000);
       process.on("SIGTERM", () => {

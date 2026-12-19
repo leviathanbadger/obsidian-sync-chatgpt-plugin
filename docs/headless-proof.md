@@ -62,8 +62,12 @@ worker writes `<configured vault name>.json` via atomic replacement. For
 Use actual observation times. The example above will expire. Accepted sources
 are `desktop` and `headless`. A worker can report `synced`, `syncing`, `paused`,
 `offline`, `error` or `unknown`. Use `null` for an unavailable last success.
-The reader returns only normalized, validated fields plus an independent
-`index` object with the last complete scan time, generation and stale flag.
+The reader returns normalized, validated fields, a `ready` decision and an
+independent `index` object with the last complete scan time, generation and stale flag.
+The optional Compose observer above is diagnostic only. For
+[Helm Headless vaults](helm-headless.md#health-checks) the worker also sends
+`export_revision`, a lowercase SHA-256 digest of the export, or `null` while
+unconfirmed. The reader compares this value internally and omits it from MCP.
 The tool accepts only the configured vault name. No request can launch a client.
 
 A missing mount or missing report returns `unconfigured`. Malformed, oversized

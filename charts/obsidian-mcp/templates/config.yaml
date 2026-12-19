@@ -6,8 +6,11 @@ data:
   config.yaml: |
     vaults:
     {{- $names := dict }}
+    {{- $headless := list }}
     {{- range .Values.vaults }}
+    {{- if .headless }}{{ $headless = append $headless .name }}{{ end }}
     {{- if or (not (trim .name)) (hasKey $names .name) }}{{ fail "Vault names must be nonblank and unique" }}{{ end }}
     {{- $_ := set $names .name true }}
       - {{ .name | quote }}
     {{- end }}
+    headless: {{ $headless | toJson }}

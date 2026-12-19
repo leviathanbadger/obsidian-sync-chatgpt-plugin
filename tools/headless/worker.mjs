@@ -9,6 +9,10 @@ if (!vault || /^[.]|[/:\\]/.test(vault)) throw new Error("Invalid alias");
 const status = "/status/" + vault + ".json";
 const configured = "/private/configured";
 let lastSuccess = null;
+let revision = null;
+function progress() {
+  writeFileSync("/tmp/worker-progress", String(Date.now()));
+}
 let loginAttempt;
 const execute = promisify(execFile);
 const shutdown = new AbortController();
@@ -18,6 +22,8 @@ let nextPull;
 function stop() {
   clearTimeout(nextPull);
   shutdown.abort();
+  revision = null;
+  report("unknown");
 }
 
 process.on("SIGTERM", stop);
@@ -28,7 +34,7 @@ function report(state) {
   if (state === "synced") lastSuccess = observed;
   atomic(status, JSON.stringify({
     version: 1, vault, source: "headless", state, observed_at: observed,
-    last_success_at: lastSuccess,
+    last_success_at: lastSuccess, export_revision: revision,
   }));
 }
 
@@ -36,6 +42,7 @@ function client(token) {
   const env = token ? { ...process.env, OBSIDIAN_AUTH_TOKEN: token } : process.env;
   return async (command, ...args) => {
     signal.throwIfAborted();
+    progress();
     const pending = execute(command, args, {
       env, cwd: replica, encoding: "utf8", maxBuffer: 8 * 1024 * 1024,
     });
@@ -114,27 +121,34 @@ async function pull() {
   if (!output.split(/\r?\n/).some(line => line.trim() === "Fully synced")) {
     throw new Error("No sync confirmation");
   }
-  await exportNotes(replica, "/export", signal);
+  progress();
+  revision = await exportNotes(replica, "/export", signal, () => {
+    // Withdraw the previous confirmation before the first visible mutation.
+    if (revision !== null) {
+      revision = null;
+      report("syncing");
+    }
+  });
+  signal.throwIfAborted();
 }
 
 let delay = 30;
 async function tick() {
   try {
+    progress();
     report("syncing");
     await pull();
     report("synced");
-    writeFileSync("/export/.ready", "");
     delay = 30;
   } catch {
-    if (signal.aborted) {
-      report("unknown");
-      return;
-    }
+    revision = null;
+    if (signal.aborted) return;
     // Raw CLI errors can contain filenames, remote IDs or account details.
     report("error");
     console.error("Headless pull failed. Check setup, direction and connectivity.");
     delay = Math.min(90, delay * 2);
   }
+  progress();
   nextPull = setTimeout(tick, delay * 1000);
 }
 // The reader loads the layout once at startup. Never copy the replica's

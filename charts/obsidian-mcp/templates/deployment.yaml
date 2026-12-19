@@ -1,3 +1,15 @@
+{{- define "obsidian-mcp.readerProbe" -}}
+exec:
+  command:
+    - /bin/bash
+    - -ec
+    - |
+      exec 3<>/dev/tcp/127.0.0.1/8765
+      printf 'GET /{{ . }} HTTP/1.0\r\nHost: localhost\r\n\r\n' >&3
+      read -r proto status rest <&3
+      test "$status" = 200
+timeoutSeconds: 3
+{{- end -}}
 {{- $claims := dict -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
@@ -63,9 +75,22 @@ spec:
               drop: ["ALL"]
           startupProbe:
             exec:
-              command: ["test", "-f", "/export/.ready"]
+              command: ["node", "/opt/probe.mjs", "ready"]
+            timeoutSeconds: 3
             periodSeconds: 3
             failureThreshold: 120
+          readinessProbe:
+            exec:
+              command: ["node", "/opt/probe.mjs", "ready"]
+            timeoutSeconds: 3
+            periodSeconds: 5
+            failureThreshold: 2
+          livenessProbe:
+            exec:
+              command: ["node", "/opt/probe.mjs", "live"]
+            timeoutSeconds: 3
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - name: credentials-{{ $i }}
               mountPath: /credentials
@@ -92,12 +117,19 @@ spec:
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
-          # The reader only listens on pod loopback. Kubelet TCP probes use the pod IP.
+          # Probe HTTP from inside the container to keep the reader on loopback.
+          startupProbe:
+            {{- include "obsidian-mcp.readerProbe" "livez" | nindent 12 }}
+            periodSeconds: 3
+            failureThreshold: 120
           readinessProbe:
-            exec:
-              command: ["/bin/bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/8765"]
+            {{- include "obsidian-mcp.readerProbe" "readyz" | nindent 12 }}
             periodSeconds: 5
-            timeoutSeconds: 2
+            failureThreshold: 2
+          livenessProbe:
+            {{- include "obsidian-mcp.readerProbe" "livez" | nindent 12 }}
+            periodSeconds: 10
+            failureThreshold: 3
           volumeMounts:
             - name: config
               mountPath: /etc/obsidian-mcp

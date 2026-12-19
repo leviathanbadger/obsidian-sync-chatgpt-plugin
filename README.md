@@ -80,7 +80,16 @@ confirm that another device has synced.
 an observer publishes a matching snapshot. This says nothing about whether
 the desktop app itself is syncing. A successful pull can precede the local
 index update. Compare `index` with the note revisions above when needed.
-Observations expire after two minutes.
+Observations expire after two minutes. Check `ready` for the decision the
+reader makes before serving data. A desktop vault needs a healthy local
+scan. A Helm Headless vault also needs a recent successful pull whose
+export matches the index.
+
+The reader exposes empty HTTP responses on `GET /livez` and `GET /readyz`
+on the same listener as MCP. A 503 on readiness blocks data tools for the
+affected vault and searches spanning all vaults. Use `get_sync_status`
+and `get_index_status` to investigate, or scope a request to a healthy vault.
+See [probe timing and recovery](docs/helm-headless.md#health-checks).
 
 The [optional Helm sidecar](docs/helm-headless.md) uses one private claim
 and one [Secret](secrets.example.yaml) per remote vault. Its Markdown export
