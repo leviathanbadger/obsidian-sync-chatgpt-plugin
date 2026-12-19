@@ -65,11 +65,29 @@ pages default to 100 entries and allow 1 to 500. Pass `next_offset` as
 
 Text reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 1 to 16 paths from one vault with a 1 MiB total content limit. Oversized
-files return errors without truncation. The tools exclude dot-prefixed entries,
-symlinks, absolute paths and parent traversal. Paths must be at most 4,096
-UTF-8 bytes and free of control characters. The Linux reader and Headless
-exporter also skip files with multiple hard links. The server logs only a timestamp
+files return errors without truncation. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Vault path rules
+
+Pass exact vault-relative paths from the tools, using `/` separators and at
+most 4,096 UTF-8 bytes. Direct tool paths are literal. Markdown destinations
+are URL-decoded once. Within a note, `/` starts at the vault root and `../`
+can reach a parent inside that vault. Neither can reach the host filesystem.
+
+The reader and Headless exporter skip dot-prefixed entries, links, files with
+multiple hard links, control characters, Windows device names such as `NUL.md`,
+DOS short-name patterns such as `OBSIDI~1`, trailing dots or spaces and
+Windows-reserved characters (`< > : " \ | ? *`). These rules apply even on
+Linux. A legitimate file with such a name will be invisible until renamed.
+The reader opens each component relative to a directory handle, checks the
+opened file before reading, and uses only the fixed `.obsidian/daily-notes.json`
+lookup for daily settings.
+
+Deployment configuration is trusted. Mount only dedicated vault directories.
+Keep credentials, unrelated files and nested mounts outside them. Each approved
+remote image origin is a separate trust boundary as described
+[below](#remote-image-reads).
 
 ### Note discovery
 
@@ -538,6 +556,7 @@ HTTP dependency.
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
+| [crates/obsidian-fs](crates/obsidian-fs/src) | Check portable paths and open files relative to directory handles for vaults, Sync reports and the remote image cache. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
 | [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs and image locations with no file or network access. |
 | [crates/obsidian-images](crates/obsidian-images/src) | Resolve images and cache optional Chat Completions descriptions. |

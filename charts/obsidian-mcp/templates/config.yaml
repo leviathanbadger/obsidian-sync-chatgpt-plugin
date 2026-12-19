@@ -12,10 +12,25 @@ data:
     {{- $analysis := dict }}
     {{- $remote := dict }}
     {{- range .Values.vaults }}
-    {{- if regexMatch "\\p{Cc}" .name }}{{ fail "Vault names must not contain control characters" }}{{ end }}
+    {{- $namesToCheck := list .name }}
+    {{- with .hostPath }}
+    {{- if or (eq (clean .) "/") (ne (clean .) (trimSuffix "/" .)) (regexMatch `[\\\p{Cc}]` .) }}
+    {{- fail "Use a normalized absolute hostPath to a dedicated vault directory" }}
+    {{- end }}
+    {{- end }}
     {{- with .headless }}
     {{- with .dailyNotes }}
-    {{- if regexMatch "\\p{Cc}" (default "" .folder) }}{{ fail "Daily folders must not contain control characters" }}{{ end }}
+    {{- range $field := list .folder .format }}
+    {{- with $field }}
+    {{- $namesToCheck = concat $namesToCheck (splitList "/" .) }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- end }}
+    {{- range $namesToCheck }}
+    {{- $stem := regexReplaceAll ` +$` (first (splitList "." .)) "" }}
+    {{- if or (regexMatch `^\.|[. ]$|[/:\\*?"<>|\p{Cc}]` .) (regexMatch `(?i)^(con|prn|aux|nul|conin\$|conout\$|clock\$|(com|lpt)[0-9¹²³])$` $stem) (and (le (len $stem) 8) (regexMatch `^.+~[0-9]+$` $stem)) }}
+    {{- fail "Use portable vault names and daily note path components" }}
     {{- end }}
     {{- end }}
     {{- with .imageAnalysis }}

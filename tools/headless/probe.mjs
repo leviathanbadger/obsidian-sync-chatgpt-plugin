@@ -1,4 +1,5 @@
 import { readFileSync } from "node:fs";
+import { visibleName } from "./export.mjs";
 
 function fresh(timestamp, limit) {
   const age = Date.now() - timestamp;
@@ -12,6 +13,7 @@ function check(mode) {
   }
   if (mode !== "ready") return false;
   const vault = process.env.VAULT;
+  if (!visibleName(vault)) return false;
   const status = JSON.parse(readFileSync("/status/" + vault + ".json", "utf8"));
   const observed = Date.parse(status.observed_at);
   const success = Date.parse(status.last_success_at);

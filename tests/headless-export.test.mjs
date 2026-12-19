@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import {
   existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync,
-  rmSync, statSync, unlinkSync, utimesSync, writeFileSync,
+  rmSync, statSync, symlinkSync, unlinkSync, utimesSync, writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { atomic, exportNotes } from "../tools/headless/export.mjs";
+import { atomic, exportNotes, visibleName } from "../tools/headless/export.mjs";
 
 test("single-link files at the size limit survive export and comparison", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-bounds-"));
@@ -157,3 +157,40 @@ test("export only bounded visible Markdown and reconcile edits, moves and remova
   await exportNotes(source, dest);
   assert.deepEqual(readdirSync(join(dest, "Folder")), []);
 });
+
+test("export and status names match the portable reader policy", () => {
+  for (const name of ["", "../other", "C:stream", ".env", "AUX.md", "Folder.", "Folder ",
+    "a\\b", "a?b", "a|b", "A\u0085B", "lpt².png", "con .md", "OBSIDI~1"]) {
+    assert.equal(visibleName(name), false, name);
+  }
+  for (const name of ["Résumé.md", "Contents", "COM10", "100% complete.md"]) {
+    assert.equal(visibleName(name), true, name);
+  }
+});
+
+test("Linux export pins directories across yields and skips special names",
+  { skip: process.platform !== "linux" }, async t => {
+    const root = mkdtempSync(join(tmpdir(), "headless-pinned-"));
+    t.after(() => rmSync(root, { recursive: true }));
+    const source = join(root, "source");
+    const target = join(root, "target");
+    const outside = join(root, "outside");
+    for (const dir of [source, target, outside]) mkdirSync(dir);
+    writeFileSync(join(source, "Note.md"), "inside");
+    writeFileSync(join(source, "NUL.md"), "ignored");
+    writeFileSync(join(outside, "Note.md"), "outside");
+    let swapped = false;
+    await exportNotes(source, target, undefined, undefined, () => {
+      if (swapped) return;
+      swapped = true;
+      for (const dir of [source, target]) {
+        renameSync(dir, dir + "-old");
+        symlinkSync(outside, dir);
+      }
+    });
+    assert.deepEqual(readdirSync(target + "-old"), ["Note.md"]);
+    assert.equal(readFileSync(join(target + "-old", "Note.md"), "utf8"), "inside");
+    assert.equal(readFileSync(join(outside, "Note.md"), "utf8"), "outside");
+    await assert.rejects(exportNotes(source, target + "-old"));
+    await assert.rejects(exportNotes(source + "-old", target));
+  });

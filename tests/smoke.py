@@ -336,6 +336,11 @@ class LocalMcp(unittest.TestCase):
             self.assertIn("error", item)
             self.assertNotIn("content", item)
         self.assertEqual(files[4]["content"], "second")
+        special = [r"\\?\C:\private.md", "//server/share/a.md", "OBSIDI~1/a.md",
+                   "file:///etc/passwd", "other.txt:stream", "../other.txt", "NUL.md"]
+        for item in read("read_files", paths=special)["files"]:
+            self.assertIn("error", item)
+            self.assertNotIn("content", item)
         batch = read("read_files", paths=["large.txt"] * 5)["files"]
         self.assertIn("content", batch[3])
         self.assertIn("error", batch[4])

@@ -1,11 +1,11 @@
 import { execFile } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readlinkSync, writeFileSync } from "node:fs";
 import { promisify, stripVTControlCharacters } from "node:util";
-import { atomic, exportNotes } from "./export.mjs";
+import { atomic, ensureDirectory, exportNotes, visibleName } from "./export.mjs";
 
 const replica = "/private/replica";
 const vault = process.env.VAULT;
-if (!vault || /^[.]|[/:\\]/.test(vault)) throw new Error("Invalid alias");
+if (!visibleName(vault)) throw new Error("Invalid alias");
 const status = "/status/" + vault + ".json";
 const configured = "/private/configured-images-v1";
 let lastSuccess = null;
@@ -93,7 +93,7 @@ async function pull() {
     if (!existsSync(tokenMode)) writeFileSync(tokenMode, "");
   }
   const run = client(token);
-  mkdirSync(replica, { recursive: true });
+  ensureDirectory(replica);
   if (!existsSync(configured)) {
     // Never reconfigure an existing client to point at a different remote.
     const binding = "/private/binding";
@@ -161,7 +161,7 @@ async function tick() {
 }
 // The reader loads the layout once at startup. Never copy the replica's
 // settings, plugins or templates into the shared volume.
-mkdirSync("/export/.obsidian", { recursive: true });
+ensureDirectory("/export/.obsidian");
 if (process.env.DAILY_NOTES) {
   const { folder, format } = JSON.parse(process.env.DAILY_NOTES);
   atomic("/export/.obsidian/daily-notes.json", JSON.stringify({ folder, format }));

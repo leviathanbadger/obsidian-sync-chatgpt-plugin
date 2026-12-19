@@ -7,6 +7,19 @@ import { createHash, randomUUID } from "node:crypto";
 import { isUtf8 } from "node:buffer";
 import { setImmediate } from "node:timers/promises";
 
+// Match obsidian-fs so the published revision includes only reader-visible files.
+export function visibleName(name) {
+  if (!name || name.startsWith(".") || /[. ]$|[/:\\*?"<>|\p{Cc}]/u.test(name)) return false;
+  const stem = name.split(".", 1)[0].replace(/ +$/, "");
+  if (/^(?:con|prn|aux|nul|conin\$|conout\$|clock\$|(?:com|lpt)[0-9¹²³])$/i.test(stem)) return false;
+  return Buffer.byteLength(stem) > 8 || !/^.+~[0-9]+$/.test(stem);
+}
+
+export function ensureDirectory(path) {
+  mkdirSync(path, { recursive: true });
+  if (!lstatSync(path).isDirectory()) throw new Error("Expected a directory");
+}
+
 export function atomic(path, data, modified) {
   const tmp = join(dirname(path), ".writing-" + randomUUID());
   let written = false;
@@ -68,7 +81,28 @@ export async function exportNotes(source, target, signal, beforeChange = () => {
   return hash.digest("hex");
 }
 
-async function reconcile(source, target, prefix, checkpoint, beforeChange, entries) {
+// The Linux worker yields between entries. Anchor both sides of every
+// recursion to open directory descriptors across those yields.
+async function withDirectory(path, visit) {
+  if (process.platform !== "linux") {
+    // Standalone tests can also run on the developer's Windows host.
+    if (!lstatSync(path).isDirectory()) throw new Error("Expected a directory");
+    return visit(path);
+  }
+  const fd = openSync(path, constants.O_RDONLY | constants.O_DIRECTORY | constants.O_NOFOLLOW);
+  try {
+    return await visit("/proc/self/fd/" + fd);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+function reconcile(source, target, ...args) {
+  return withDirectory(source, from =>
+    withDirectory(target, to => reconcileDirectory(from, to, ...args)));
+}
+
+async function reconcileDirectory(source, target, prefix, checkpoint, beforeChange, entries) {
   const keep = new Set();
   let processed = 0;
   for (const entry of readdirSync(source, { withFileTypes: true, encoding: "buffer" })) {
@@ -76,7 +110,7 @@ async function reconcile(source, target, prefix, checkpoint, beforeChange, entri
     if (processed++ % 64 === 0) await checkpoint();
     if (!isUtf8(entry.name)) continue;
     const name = entry.name.toString();
-    if (name.startsWith(".") || /[:\\\p{Cc}]/u.test(name) ||
+    if (!visibleName(name) ||
         Buffer.byteLength(prefix) + entry.name.length > 4096) continue;
     const from = join(source, name);
     const to = join(target, name);

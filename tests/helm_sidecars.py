@@ -181,6 +181,9 @@ def validate_chart(cli, vaults):
     for invalid in [
           [], [dict(first, hostPath="/tmp")], [dict(first, name="../unsafe")],
           [dict(first, name=".hidden")], [dict(first, name="a\nb")], [dict(first, name="a\u0085b")],
+        [dict(first, name="CON.txt")], [dict(first, name="LPT²")], [dict(first, name="Notes.")],
+        [dict(first, name="OBSIDI~1")], [dict(first, name="A?B")],
+        [dict(desktop[0], hostPath="/vaults/../etc")],
         [first, dict(second, name=first["name"])],
         [dict(first, password="test")],
     ]:
@@ -189,7 +192,7 @@ def validate_chart(cli, vaults):
         duplicate = {**second["headless"], key: first["headless"][key]}
         assert render([first, dict(second, headless=duplicate)]) != 0
     for layout in ({"folder": "../outside"}, {"folder": ".obsidian"}, {"folder": "/absolute"},
-                   {"folder": "a\u007fb"},
+                   {"folder": "a\u007fb"}, {"folder": "Daily/AUX"}, {"folder": "Daily /Notes"},
                    {"format": "YYYY-MM"}, {"format": "DD MMM YYYY"}, {"template": "private"}):
         assert render([dict(first, headless={**first["headless"], "dailyNotes": layout})]) != 0
 
