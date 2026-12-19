@@ -2,14 +2,18 @@
 from copy import deepcopy
 import csv
 import json
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
+
+import openai
 
 from report import evaluate, frontier, paired_interval, report
-from run import Ledger, Runner, caption_request, charge, credentials, keys, load, matrix, parse, review_request
+from run import Ledger, Runner, caption_request, charge, credentials, keys, load, matrix, parse, reserve, review_request
 
 
 def response(text, finish="stop"):
@@ -88,6 +92,52 @@ class BenchmarkTests(unittest.TestCase):
             self.assertAlmostEqual(ledger.spent, .75)
             self.assertIsNone(ledger.start("other", "caption", "fixture", .3))
             ledger.db.close()
+
+    def test_budget_waiter_stops_before_reserving_after_pause(self):
+        with TemporaryDirectory() as folder:
+            ledger = Ledger(Path(folder) / "calls.sqlite", 1)
+            row = ledger.start("first", "caption", "fixture", 1)
+            paused, waiting = threading.Event(), threading.Event()
+            wait = ledger.changed.wait
+
+            def while_pending():
+                waiting.set()
+                wait(timeout=2)
+
+            with patch.object(ledger.changed, "wait", while_pending), ThreadPoolExecutor(1) as pool:
+                future = pool.submit(ledger.start, "second", "caption", "fixture", 1, paused)
+                try:
+                    self.assertTrue(waiting.wait(2))
+                finally:
+                    paused.set()
+                    ledger.finish(row, "first", 1, 0, "http_401", None, None, None, 0)
+                self.assertIsNone(future.result(timeout=2))
+            self.assertEqual(ledger.spent, 0)
+            self.assertEqual(ledger.pending, 0)
+            ledger.db.close()
+
+    def test_quota_exhaustion_pauses_immediately(self):
+        class QuotaError(Exception):
+            status_code = 429
+            code = "insufficient_quota"
+
+        ledger = Ledger(":memory:", 10)
+        self.addCleanup(ledger.db.close)
+        client = Mock()
+        api = client.chat.completions.create
+        api.side_effect = QuotaError()
+        runner = Runner(self.cfg, ledger, {self.cell[0]["id"]: "image"}, client)
+        with patch.object(openai, "APIStatusError", QuotaError):
+            runner.pair(self.cell)
+            runner.pair(self.cell)
+        self.assertTrue(runner.pause.is_set())
+        self.assertEqual(api.call_count, 1)
+        self.assertEqual(ledger.spent, 0)
+
+    def test_reservation_covers_the_highest_configured_input_rate(self):
+        rate = {"input": 1, "cached": 3, "write": 2, "output": 4}
+        cost = reserve(rate, {"messages": [], "max_completion_tokens": 10})
+        self.assertEqual(cost, (9216 * 3 + 40) / 1e6)
 
     def test_resume_and_report(self):
         with TemporaryDirectory() as folder:

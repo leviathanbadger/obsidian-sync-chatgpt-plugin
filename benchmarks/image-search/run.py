@@ -153,7 +153,7 @@ def reserve(rate, body):
     # Allow 8192 image tokens, UTF-8 bytes for text, and framing/JSON schema.
     text = sum(len((p["content"] if isinstance(p["content"], str) else p["content"][0]["text"]).encode())
                for p in body["messages"])
-    return ((9216 + text) * max(rate["input"], rate.get("write", 0))
+    return ((9216 + text) * max(rate["input"], rate["cached"], rate.get("write", 0))
             + body["max_completion_tokens"] * rate["output"]) / 1e6
 
 
@@ -192,12 +192,16 @@ class Ledger:
         self.pending = 0
         self.changed = threading.Condition(self.lock)
 
-    def start(self, key, kind, model, ceiling):
+    def start(self, key, kind, model, ceiling, pause=None):
         with self.changed:
             while self.spent + ceiling > self.budget:
-                if not self.pending:
+                if not self.pending or (pause is not None and pause.is_set()):
                     return None
                 self.changed.wait()
+            # A pending call can both release budget and trigger a global
+            # stop. Check again before recording or sending a new request.
+            if pause is not None and pause.is_set():
+                return None
             with self.db:
                 row = self.db.execute("INSERT INTO calls(key,kind,model,status,usd) VALUES(?,?,?,'pending',?)",
                                       (key, kind, model, ceiling)).lastrowid
@@ -258,10 +262,11 @@ class Runner:
         for attempt in range(5):
             if self.pause.wait(max(0, self.cooldown.get(model, 0) - time.monotonic())):
                 return
-            row = self.ledger.start(key, kind, model, ceiling)
+            row = self.ledger.start(key, kind, model, ceiling, self.pause)
             if row is None:
-                self.pause.set()
-                print("Paused for budget", flush=True)
+                if not self.pause.is_set():
+                    self.pause.set()
+                    print("Paused for budget", flush=True)
                 return
             started = time.monotonic()
             usd, result, usage, snapshot = ceiling, None, None, None
@@ -277,20 +282,24 @@ class Runner:
                 status = f"http_{exc.status_code}"
                 if exc.status_code < 500:
                     usd = 0
-                if exc.status_code == 429 and exc.code not in ("insufficient_quota", "credit_balance_exhausted"):
+                if exc.status_code == 429 and exc.code in ("insufficient_quota", "credit_balance_exhausted"):
+                    self.pause.set()
+                elif exc.status_code == 429:
                     retry = True
                     delay = exc.response.headers.get("retry-after", "")
                     self.cooldown[model] = time.monotonic() + (int(delay) if delay.isdigit() else 2 ** (attempt + 1))
             except Exception as exc:
                 status = type(exc).__name__
             finally:
+                if status in ("http_401", "http_403") or usd > ceiling:
+                    self.pause.set()
                 self.ledger.finish(row, key, ceiling, usd, status, result, usage, snapshot, time.monotonic() - started)
             if retry and attempt < 4:
                 continue
             if not usage or usd > ceiling:
                 self.errors += 1
                 print("Request issue:", kind, model, status, flush=True)
-                if self.errors >= 5 or status in ("http_401", "http_403") or usd > ceiling:
+                if self.errors >= 5:
                     self.pause.set()
                 return
             return status, result, usd
