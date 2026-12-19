@@ -139,6 +139,20 @@ impl WatchedIndex {
             .search_filtered(query, vault, limit, filters)
     }
 
+    pub fn tasks(
+        &self,
+        vault: &str,
+        query: crate::tasks::Query,
+        offset: usize,
+        limit: usize,
+    ) -> Result<(Vec<crate::tasks::Item>, bool), &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        if state.status.get(vault).ok_or("Unknown vault")?.stale() {
+            return Err("Tasks unavailable during an incomplete scan");
+        }
+        state.index.tasks(vault, query, offset, limit)
+    }
+
     pub fn inventory(
         &self,
         vault: &str,

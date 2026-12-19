@@ -1,3 +1,4 @@
+pub(crate) mod changes;
 pub(crate) mod daily;
 pub(crate) mod directory;
 pub(crate) mod discovery;
@@ -12,4 +13,5 @@ pub(crate) mod search;
 pub(crate) mod section;
 pub(crate) mod status;
 pub(crate) mod sync;
+pub(crate) mod tasks;
 pub(crate) mod vaults;

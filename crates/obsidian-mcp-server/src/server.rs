@@ -16,6 +16,7 @@ use rmcp::{
 };
 
 use crate::tools::{
+    changes::{Changes, ListChanges},
     daily::{Days, ListDailyNotes, ReadDailyNotes},
     directory::{DirectoryPage, ListDirectory},
     discovery::{FindNotes, ListRecentNotes, Notes},
@@ -28,6 +29,7 @@ use crate::tools::{
     section::{ReadSection, Section},
     status::{GetIndexStatus, IndexStatus, NoteInfo},
     sync::SyncStatus,
+    tasks::{ListTasks, Tasks},
     vaults::VaultList,
 };
 
@@ -100,6 +102,38 @@ impl Server {
 
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "List Markdown checkbox tasks in path and line order. Filter by status, exact \
+                       marker, path, folder, tags or explicit task dates. For a daily review use \
+                       the daily note path without date filters to include undated tasks. Follow \
+                       next_cursor for more. Use line and revision with read_section.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_tasks(
+        &self,
+        Parameters(request): Parameters<ListTasks>,
+    ) -> Result<Json<Tasks>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.run(&index))
+            .await
+    }
+
+    #[tool(
+        description = "Track observed Markdown changes in one vault. Omit cursor to start now. \
+                       Pass next_cursor until has_more is false, then save it for the next review. \
+                       Cursors expire on restart or history eviction. For older edits use \
+                       list_recent_notes. Renames appear as removal and creation.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_changes(
+        &self,
+        Parameters(request): Parameters<ListChanges>,
+    ) -> Result<Json<Changes>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.run(&index))
+            .await
+    }
+
     #[tool(
         description = "Resolve one Wiki or Markdown link, embed, alias or bare target inside one \
                        vault. Supply source_path for relative or same-note links. Returns a path \

@@ -19,7 +19,7 @@ pub struct Filters {
     pub exclude_folders: Vec<String>,
 }
 
-fn in_folder(path: &str, folder: &str) -> bool {
+pub(crate) fn in_folder(path: &str, folder: &str) -> bool {
     path.strip_prefix(folder)
         .is_some_and(|rest| rest.starts_with('/'))
 }

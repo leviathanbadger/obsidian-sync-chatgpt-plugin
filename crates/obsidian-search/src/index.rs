@@ -82,6 +82,7 @@ impl Metadata {
 #[derive(Default)]
 pub(crate) struct Corpus {
     pub inventory: crate::inventory::Inventories,
+    pub task_files: std::collections::BTreeSet<Arc<FileId>>,
     pub files: usize,
     pub words: usize,
     pub notes: usize,
@@ -149,6 +150,9 @@ impl Index {
         corpus.words += len;
         if let Some(note) = &doc.metadata.structure {
             corpus.inventory = Default::default();
+            if !note.tasks.is_empty() {
+                corpus.task_files.insert(file.clone());
+            }
             corpus.notes += 1;
             corpus.images += note.images.len();
             corpus.captions += doc.metadata.captions.len();
@@ -194,6 +198,9 @@ impl Index {
         corpus.words -= doc.len;
         if let Some(note) = &doc.metadata.structure {
             corpus.inventory = Default::default();
+            if !note.tasks.is_empty() {
+                corpus.task_files.remove(file);
+            }
             corpus.notes -= 1;
             corpus.images -= note.images.len();
             corpus.captions -= doc.metadata.captions.len();

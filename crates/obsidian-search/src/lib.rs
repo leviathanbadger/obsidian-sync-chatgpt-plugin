@@ -9,6 +9,7 @@ pub mod links;
 mod ranking;
 mod spelling;
 mod status;
+pub mod tasks;
 mod watcher;
 
 pub use discovery::{Discovery, NoteMatch};

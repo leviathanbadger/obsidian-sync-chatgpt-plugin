@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image",
+            "get_outline", "read_section", "read_image", "list_tasks", "list_changes",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -356,8 +356,75 @@ class LocalMcp(unittest.TestCase):
         self.check_discovery(call, vault)
         self.check_metadata(call, vault)
         self.check_links(call, vault)
+        self.check_weekly_review(call, vault)
         if container:
             self.assertEqual(docker("logs", container), "")
+
+    def check_weekly_review(self, call, vault):
+        def read(tool, **args):
+            return call(tool, vault="Example", **args)["structuredContent"]
+
+        start = read("list_changes")
+        self.assertTrue(start["baseline"])
+        self.assertEqual(start["changes"], [])
+        token = start["next_cursor"]
+        daily = "Daily Notes/2024-04-02.md"
+        project = "Release.md"
+        (vault / daily).write_text(
+            "---\ntags: [team]\n---\n# Sprint\n## Next\n- [ ] Draft #work/api 📅 2024-04-03\n"
+            "  - [/] Ask for feedback\n- [ ] Follow up\n~~~\n- [ ] code\n~~~\n", encoding="utf-8")
+        (vault / project).write_text("- [X] Publish ✅ 2024-04-07\n- [ ] Later 📅 2024-04-08\n", encoding="utf-8")
+
+        def wait_for_changes(cursor, expected):
+            deadline = time.monotonic() + 15
+            found = {}
+            while True:
+                page = read("list_changes", cursor=cursor, limit=1)
+                self.assertFalse(page["baseline"])
+                cursor = page["next_cursor"]
+                for event in page["changes"]:
+                    found[event["path"]] = event
+                if expected <= found.keys() and not page["has_more"]:
+                    return cursor, found
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+
+        checkpoint, changed = wait_for_changes(token, {daily, project})
+        self.assertEqual(changed[daily]["kind"], "created")
+        week = dict(start_date="2024-04-01", end_date="2024-04-07")
+        days = read("read_daily_notes", **week)["days"]
+        self.assertEqual(sum(d["status"] == "missing" for d in days), 6)
+        self.assertEqual(days[1]["revision"], changed[daily]["revision"])
+        first = read("list_tasks", path=days[1]["path"], limit=1)
+        tail = read("list_tasks", path=daily, cursor=first["next_cursor"])
+        tasks = first["tasks"] + tail["tasks"]
+        self.assertEqual([t["marker"] for t in tasks], [" ", "/", " "])
+        self.assertEqual(tasks[1]["status"], "custom")
+        self.assertIsNone(tasks[2]["due"])
+        self.assertEqual(tasks[0]["heading_path"], ["Sprint", "Next"])
+        due, = read("list_tasks", status="open", folder="Daily Notes", tags=["TEAM", "#work"], **week)["tasks"]
+        self.assertEqual(due, tasks[0])
+        self.assertEqual(read("list_tasks", tags=["work"], include_subtags=False)["tasks"], [])
+        self.assertEqual(read("list_tasks", marker="/")["tasks"], [tasks[1]])
+        completed, = read("list_tasks", status="completed", date_field="done", **week)["tasks"]
+        self.assertEqual((completed["path"], completed["done"]), (project, "2024-04-07"))
+        section = read("read_section", path=daily, revision=due["revision"], start_line=due["line"])
+        self.assertIn("Draft", section["content"])
+        for args in [dict(path="../X.md"), dict(folder=".hidden"), dict(limit=0),
+                     dict(status="custom", marker="X"), dict(start_date="2024-02-30"),
+                     dict(start_date="2024-01-02", end_date="2024-01-01"),
+                     dict(cursor=first["next_cursor"]), dict(update=True)]:
+            self.assertTrue(call("list_tasks", vault="Example", **args)["isError"])
+        for args in [dict(cursor="invalid"), dict(cursor=first["next_cursor"]), dict(limit=51)]:
+            self.assertTrue(call("list_changes", vault="Example", **args)["isError"])
+        (vault / daily).write_text("- [x] Draft\n", encoding="utf-8")
+        (vault / project).unlink()
+        _, changed = wait_for_changes(checkpoint, {daily, project})
+        self.assertEqual(changed[daily]["kind"], "modified")
+        self.assertEqual(changed[daily]["previous_revision"], due["revision"])
+        self.assertEqual(changed[project]["kind"], "removed")
+        self.assertFalse(read("list_tasks", path=daily, status="open")["tasks"])
+        self.assertTrue(call("list_tasks", vault="Example", path=daily, cursor=first["next_cursor"])["isError"])
 
     def check_links(self, call, vault):
         def read(tool, **args):
