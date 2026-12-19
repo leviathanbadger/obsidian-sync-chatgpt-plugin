@@ -536,8 +536,9 @@ health_url=$(tr -d '\r\n' < target/tunnel-probe/toolkit-health.url)
 curl -fsS "$health_url/readyz"
 ```
 
-After tool changes, open the connection in [ChatGPT Plugins](https://chatgpt.com/plugins),
-select **Refresh** and start a new chat. Test `list_vaults` and ask
+After [tool or schema changes](#adding-obsidian-tools), restart the Toolkit
+launcher **before** selecting **Refresh** in [ChatGPT Plugins](https://chatgpt.com/plugins).
+Start a new chat. Test `list_vaults` and ask
 `kubectl_get` to list Deployments in `kube-system`.
 
 Stop with **Ctrl+C**. To roll back, start the saved echo profile with
@@ -586,10 +587,20 @@ over profile tool selections. The wildcard exposes **every** tool on the
 Obsidian server. The smoke tests check read-only annotations, but the Gateway
 does not enforce them. Review the wildcard before adding any write tools.
 
-After adding read-only tools, run `python tools/deploy.py` and
-`python tests/toolkit_gateway.py`. Restart the Toolkit launcher and refresh
-the connection in ChatGPT so both discover the new tools. The tunnel ID,
-profile and Kubernetes allowlist stay the same.
+The Gateway starts with `--watch=false` and can keep advertising old tool
+definitions across reader upgrades. ChatGPT's **Refresh** queries that same
+Gateway. Follow these steps for new tools and changes to existing schemas.
+
+1. Run `python tools/deploy.py`, then `python tests/toolkit_gateway.py`.
+   The test compares names, descriptions and input/output schemas against
+   the reader using a **fresh** Gateway. The tunnel's Gateway runs separately.
+2. Stop the Toolkit launcher with **Ctrl+C** and
+   [start it again](#restart-an-existing-setup) once the reader is ready.
+3. Refresh the existing connection in ChatGPT and start a new chat. Check
+   that `get_outline` and `read_section` are available and that a
+   `search_notes` result includes `revision`.
+
+The tunnel ID, profile and Kubernetes allowlist stay the same.
 
 Dynamic management tools and call logging are off
 for this process. Docker's local HTTP exception applies to every remote

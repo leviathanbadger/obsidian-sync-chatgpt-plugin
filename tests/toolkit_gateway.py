@@ -14,7 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "nt", "Docker Desktop on Windows")
 class ToolkitTest(unittest.TestCase):
-    def obsidian_tool_names(self):
+    def obsidian_tools(self):
         # Compare against the forwarded reader, independently of --tools.
         connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=10)
         self.addCleanup(connection.close)
@@ -31,7 +31,7 @@ class ToolkitTest(unittest.TestCase):
         self.assertTrue(tools)
         for tool in tools:
             self.assertIs(tool.get("annotations", {}).get("readOnlyHint"), True, tool["name"])
-        return [tool["name"] for tool in tools]
+        return {tool["name"]: tool for tool in tools}
 
     def test_gateway_in_tunnel_environment(self):
         # Match the tunnel launcher's minimal environment, including the
@@ -39,7 +39,8 @@ class ToolkitTest(unittest.TestCase):
         env = {k: os.environ[k] for k in (
             "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "TEMP", "TMP",
         ) if k in os.environ}
-        expected = self.obsidian_tool_names() + [
+        reader = self.obsidian_tools()
+        expected = list(reader) + [
             "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
             "kubectl_scale", "list_api_resources", "ping",
         ]
@@ -78,6 +79,11 @@ class ToolkitTest(unittest.TestCase):
                 self.assertFalse(result.get("isError", False))
                 if request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
+                    gateway = {tool["name"]: tool for tool in result["tools"]}
+                    for name, tool in reader.items():
+                        for field in ("description", "inputSchema", "outputSchema"):
+                            with self.subTest(tool=name, field=field):
+                                self.assertEqual(gateway[name].get(field), tool.get(field))
                 elif request_id == 3:
                     self.assertTrue(nonce in str(result))
                 elif request_id == 4:
