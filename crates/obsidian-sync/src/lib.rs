@@ -40,6 +40,7 @@ struct Snapshot {
     state: State,
     observed_at: String,
     last_success_at: Option<String>,
+    export_revision: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -48,6 +49,7 @@ pub struct Observation {
     pub state: &'static str,
     pub observed_at: Option<Timestamp>,
     pub last_success_at: Option<Timestamp>,
+    pub export_revision: Option<String>,
 }
 
 impl Observation {
@@ -57,6 +59,7 @@ impl Observation {
             state,
             observed_at: None,
             last_success_at: None,
+            export_revision: None,
         }
     }
 }
@@ -87,7 +90,18 @@ impl Snapshot {
                 State::Unknown => "unknown",
             }
         };
+        // A fresh attempt cannot extend the life of an older successful pull.
+        let export_revision = self.export_revision.filter(|digest| {
+            matches!(self.source, Source::Headless)
+                && matches!(state, "synced" | "syncing")
+                && success.is_some_and(|t| now.as_second() - t.as_second() < MAX_AGE_SECONDS)
+                && digest.len() == 64
+                && digest
+                    .bytes()
+                    .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        });
         Some(Observation {
+            export_revision,
             source: Some(match self.source {
                 Source::Headless => "headless",
                 Source::Desktop => "desktop",

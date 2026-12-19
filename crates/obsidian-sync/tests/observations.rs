@@ -44,6 +44,38 @@ fn reports_only_valid_recent_observations_for_the_requested_vault() {
 }
 
 #[test]
+fn only_a_recent_confirmed_headless_export_can_be_served() {
+    let tmp = tempfile::tempdir().unwrap();
+    let reader = StatusReader::open(tmp.path()).unwrap();
+    let revision = "a".repeat(64);
+    let mut good = snapshot();
+    good["last_success_at"] = good["observed_at"].clone();
+    good["export_revision"] = json!(revision);
+    let observe = |report: &Value| {
+        fs::write(tmp.path().join("Example.json"), report.to_string()).unwrap();
+        reader.observe("Example").export_revision
+    };
+    assert_eq!(observe(&good).as_ref(), Some(&revision));
+    good["state"] = json!("syncing");
+    assert_eq!(observe(&good).as_ref(), Some(&revision));
+    for (key, value) in [
+        ("source", json!("desktop")),
+        ("state", json!("offline")),
+        ("state", json!("paused")),
+        ("state", json!("error")),
+        ("state", json!("unknown")),
+        ("last_success_at", Value::Null),
+        ("last_success_at", json!("2020-01-01T00:00:00Z")),
+        ("export_revision", Value::Null),
+        ("export_revision", json!("x".repeat(64))),
+    ] {
+        let mut report = good.clone();
+        report[key] = value;
+        assert!(observe(&report).is_none(), "{key}");
+    }
+}
+
+#[test]
 fn rejects_unsafe_or_ambiguous_reports_without_echoing_their_values() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("Example.json");

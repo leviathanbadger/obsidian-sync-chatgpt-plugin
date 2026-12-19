@@ -9,6 +9,8 @@ pub struct IndexStatus {
     pub generation: u64,
     pub eligible_files: usize,
     pub failures: usize,
+    /// Digest of the indexed paths and bytes, for comparison with a Headless export.
+    pub revision: String,
     finished: Instant,
 }
 
@@ -19,6 +21,7 @@ impl IndexStatus {
         failures: usize,
         audit: bool,
         changed: bool,
+        revision: String,
     ) -> Self {
         let now = SystemTime::now();
         let mut status = Self {
@@ -28,6 +31,7 @@ impl IndexStatus {
             generation: previous.map_or(0, |s| s.generation),
             eligible_files,
             failures,
+            revision,
             finished: Instant::now(),
         };
         if failures == 0 {
@@ -43,8 +47,12 @@ impl IndexStatus {
     }
 
     /// Use a monotonic clock so a wall clock adjustment cannot hide a stalled scan.
+    pub fn stalled(&self) -> bool {
+        self.finished.elapsed() >= Duration::from_secs(60)
+    }
+
     pub fn stale(&self) -> bool {
-        self.failures > 0 || self.finished.elapsed() >= Duration::from_secs(60)
+        self.failures > 0 || self.stalled()
     }
 }
 
@@ -54,9 +62,14 @@ mod tests {
 
     #[test]
     fn a_stalled_watcher_cannot_report_fresh_forever() {
-        let mut status = IndexStatus::after_scan(None, 0, 0, true, false);
+        let mut status = IndexStatus::after_scan(None, 0, 0, true, false, String::new());
         assert!(!status.stale());
+        status.failures = 1;
+        assert!(status.stale());
+        assert!(!status.stalled());
+        status.failures = 0;
         status.finished -= Duration::from_secs(61);
         assert!(status.stale());
+        assert!(status.stalled());
     }
 }

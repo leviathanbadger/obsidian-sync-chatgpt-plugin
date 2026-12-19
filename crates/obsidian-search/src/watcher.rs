@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    fmt::Write,
     io,
     sync::{Arc, RwLock, mpsc},
     thread,
@@ -7,6 +8,8 @@ use std::{
 };
 
 use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError, content_revision};
+
+use sha2::{Digest, Sha256};
 
 use crate::{FileId, Hit, Index, IndexStatus};
 
@@ -108,7 +111,7 @@ impl WatchedIndex {
 #[derive(Clone, Copy)]
 struct Observed {
     stamp: FileStamp,
-    indexed: bool,
+    digest: Option<[u8; 32]>,
 }
 
 struct Watcher {
@@ -156,8 +159,15 @@ impl Watcher {
                 continue;
             }
             // Stage only changed text. Never hold the index lock across filesystem I/O.
-            let indexed = match vault.read_file(&path) {
+            let digest = match vault.read_file(&path) {
                 Ok(text) => {
+                    // Same framing as tools/headless/export.mjs. Cache each leaf
+                    // alongside its stamp so idle polls never reread the note.
+                    let digest = Sha256::new()
+                        .chain_update(path.as_bytes())
+                        .chain_update([0])
+                        .chain_update(text.as_bytes())
+                        .finalize();
                     let id = file(&path);
                     let unchanged = self
                         .state
@@ -170,24 +180,41 @@ impl Watcher {
                     if !unchanged {
                         changes.push((id, text));
                     }
-                    true
+                    Some(digest.into())
                 }
-                Err(VaultError::NotText) => false,
+                Err(VaultError::NotText) => None,
                 Err(_) => {
                     failures += 1;
                     continue; // No cached stamp, so the next poll retries the read.
                 }
             };
-            current.insert(path, Observed { stamp, indexed });
+            current.insert(path, Observed { stamp, digest });
         }
 
         // Publish the vault and its status together. Unconfirmed paths disappear
         // from search immediately, but an incomplete scan never advances generation.
-        let eligible = current.values().filter(|item| item.indexed).count();
+        let eligible = current
+            .values()
+            .filter(|item| item.digest.is_some())
+            .count();
+        let revision = if changes.is_empty()
+            && let Some(last) = self.state.read().unwrap().status.get(name)
+            && last.eligible_files == eligible
+        {
+            last.revision.clone()
+        } else {
+            let mut leaves: Vec<_> = current.values().filter_map(|item| item.digest).collect();
+            leaves.sort_unstable();
+            let mut hex = String::with_capacity(64);
+            for byte in Sha256::digest(leaves.as_flattened()) {
+                write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+            }
+            hex
+        };
         let mut changed = !changes.is_empty();
         let mut state = self.state.write().unwrap();
         for (path, old) in previous.iter() {
-            if old.indexed && !current.get(path).is_some_and(|item| item.indexed) {
+            if old.digest.is_some() && current.get(path).and_then(|item| item.digest).is_none() {
                 state.index.remove(&file(path));
                 changed = true;
             }
@@ -195,8 +222,14 @@ impl Watcher {
         for (id, text) in changes {
             state.index.insert(id, text);
         }
-        let status =
-            IndexStatus::after_scan(state.status.get(name), eligible, failures, audit, changed);
+        let status = IndexStatus::after_scan(
+            state.status.get(name),
+            eligible,
+            failures,
+            audit,
+            changed,
+            revision,
+        );
         state.status.insert(name.to_owned(), status);
         *previous = current;
     }

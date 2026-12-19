@@ -1,4 +1,8 @@
-use std::{future::IntoFuture, io, net::Ipv4Addr, path::Path, time::Duration};
+use std::{
+    collections::BTreeSet, future::IntoFuture, io, net::Ipv4Addr, path::Path, time::Duration,
+};
+
+use axum::{http::StatusCode, routing::get};
 
 use obsidian_mcp_server::Server;
 use obsidian_sync::StatusReader;
@@ -8,9 +12,21 @@ use rmcp::transport::streamable_http_server::{
 };
 use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
+async fn health(server: Server, check: fn(&Server) -> bool) -> StatusCode {
+    if tokio::task::spawn_blocking(move || check(&server))
+        .await
+        .unwrap_or(false)
+    {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 pub(super) async fn serve(
     ip: Ipv4Addr,
     vaults: MountedVaults,
+    headless: BTreeSet<String>,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let status = StatusReader::open(Path::new("/sync-status"))?;
@@ -19,7 +35,9 @@ pub(super) async fn serve(
         () = &mut shutdown => return Ok(()),
         result = tokio::task::spawn_blocking(move || Server::new(vaults)) => result??,
     }
-    .with_sync_status(status);
+    .with_sync_status(status, headless);
+    let live = server.clone();
+    let ready = server.clone();
     let http = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
@@ -29,7 +47,10 @@ pub(super) async fn serve(
     let _sessions = http.cancellation_token.clone().drop_guard();
     let mcp: StreamableHttpService<Server, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), http);
-    let app = axum::Router::new().route_service("/mcp", mcp);
+    let app = axum::Router::new()
+        .route_service("/mcp", mcp)
+        .route("/livez", get(move || health(live, Server::live)))
+        .route("/readyz", get(move || health(ready, Server::ready)));
     let listener = TcpListener::bind((ip, 8765)).await?;
     let (stop, stopped) = oneshot::channel();
     let serving = axum::serve(listener, app)

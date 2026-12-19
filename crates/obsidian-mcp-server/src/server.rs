@@ -1,4 +1,6 @@
-use std::sync::Arc;
+mod health;
+
+use std::{collections::BTreeSet, sync::Arc};
 
 use mcp_probe::{Probe, Receipt};
 use obsidian_search::{FileId, WatchedIndex};
@@ -26,6 +28,7 @@ pub struct Server {
     vaults: Arc<MountedVaults>,
     search: WatchedIndex,
     sync_status: StatusReader,
+    headless: Arc<BTreeSet<String>>,
 }
 
 impl Server {
@@ -36,11 +39,13 @@ impl Server {
             vaults,
             search,
             sync_status: StatusReader::default(),
+            headless: Arc::default(),
         })
     }
 
-    pub fn with_sync_status(mut self, reader: StatusReader) -> Self {
+    pub fn with_sync_status(mut self, reader: StatusReader, headless: BTreeSet<String>) -> Self {
         self.sync_status = reader;
+        self.headless = Arc::new(headless);
         self
     }
 
@@ -50,12 +55,13 @@ impl Server {
         name: String,
         run: impl FnOnce(&Vault) -> Result<T, String> + Send + 'static,
     ) -> Result<Json<T>, String> {
-        let vaults = Arc::clone(&self.vaults);
+        let server = self.clone();
         tokio::task::spawn_blocking(move || {
-            let vault = vaults
+            let vault = server
+                .vaults
                 .get(&name)
                 .ok_or_else(|| VaultError::UnknownVault.to_string())?;
-            run(vault).map(Json)
+            server.guard(Some(&name), || run(vault)).map(Json)
         })
         .await
         .map_err(|_| "Vault operation failed".to_string())?
@@ -79,10 +85,15 @@ impl Server {
         {
             return Err(VaultError::UnknownVault.to_string());
         }
-        let search = self.search.clone();
-        tokio::task::spawn_blocking(move || request.run(&search).map(Json))
-            .await
-            .map_err(|_| "Search failed".to_string())?
+        let server = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let scope = request.vault.clone();
+            server
+                .guard(scope.as_deref(), || request.run(&server.search))
+                .map(Json)
+        })
+        .await
+        .map_err(|_| "Search failed".to_string())?
     }
 
     #[tool(
@@ -117,11 +128,14 @@ impl Server {
         &self,
         Parameters(GetIndexStatus { vault }): Parameters<GetIndexStatus>,
     ) -> Result<Json<SyncStatus>, String> {
+        let required = self.headless.contains(&vault);
         let reader = self.sync_status.clone();
         let search = self.search.clone();
-        tokio::task::spawn_blocking(move || SyncStatus::read(vault, &reader, &search).map(Json))
-            .await
-            .map_err(|_| "Sync status unavailable".to_string())?
+        tokio::task::spawn_blocking(move || {
+            SyncStatus::read(vault, &reader, &search, required).map(Json)
+        })
+        .await
+        .map_err(|_| "Sync status unavailable".to_string())?
     }
 
     #[tool(

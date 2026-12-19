@@ -34,6 +34,20 @@ def docker(*args):
 
 
 class LocalMcp(unittest.TestCase):
+    def check_health(self, port=8765, ready=True):
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            for path, expected in [("/livez", 200), ("/readyz", 200 if ready else 503)]:
+                connection.request("GET", path)
+                response = connection.getresponse()
+                self.assertEqual(response.status, expected)
+                self.assertEqual(response.read(), b"")
+        finally:
+            connection.close()
+
+    def test_health(self):
+        self.check_health()
+
     def test_read_only_mounts(self):
         self.assertFalse(deployment()["automountServiceAccountToken"])
         container = reader()
@@ -191,6 +205,8 @@ class LocalMcp(unittest.TestCase):
             return call(name, vault="Example", **parameters)["structuredContent"]
 
         sync = read("get_sync_status")
+        self.assertTrue(sync["ready"])
+        self.check_health(port)
         self.assertEqual(sync["state"], "unconfigured")
         self.assertIsNone(sync["source"])
         self.assertIsNone(sync["observed_at"])

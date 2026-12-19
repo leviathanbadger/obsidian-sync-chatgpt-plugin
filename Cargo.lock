@@ -671,6 +671,7 @@ version = "0.1.0"
 dependencies = [
  "moult",
  "obsidian-vaults",
+ "sha2",
  "strsim",
  "tempfile",
  "unicode-normalization",

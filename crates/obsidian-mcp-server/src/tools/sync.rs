@@ -8,6 +8,8 @@ use super::status::timestamp;
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct SyncStatus {
     vault: String,
+    /// Whether the reader can serve data for this vault now.
+    ready: bool,
     /// The configured observer, or null if no valid observation exists.
     source: Option<String>,
     /// Last observation, never inferred from local file timestamps.
@@ -30,10 +32,12 @@ impl SyncStatus {
         vault: String,
         reader: &StatusReader,
         search: &WatchedIndex,
+        required: bool,
     ) -> Result<Self, String> {
         let status = search.status(&vault)?;
         let observed = reader.observe(&vault);
         Ok(Self {
+            ready: crate::Server::data_ready(&status, required, &observed),
             vault,
             source: observed.source.map(str::to_owned),
             state: observed.state.to_owned(),
