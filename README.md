@@ -369,10 +369,20 @@ $gateway = (Resolve-Path .\tools\toolkit_gateway.py).Path.Replace('\', '/')
 & $client init --profile-dir .\target\tunnel-probe --profile chatgpt-toolkit --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' --mcp-command "$python $gateway" --health-listen-addr '127.0.0.1:0'
 ```
 
-The [Gateway launcher](tools/toolkit_gateway.py) passes a server-qualified
-allowlist of seven tools per server. Docker's `--tools` takes precedence
-over profile tool selections. Update the launcher and smoke test together
-when changing access. Dynamic management tools and call logging are off
+### Adding Obsidian tools
+
+The [Gateway launcher](tools/toolkit_gateway.py) uses `obsidian-mcp:*` and
+an explicit list of seven Kubernetes tools. Docker's `--tools` takes precedence
+over profile tool selections. The wildcard exposes **every** tool on the
+Obsidian server. The smoke tests check read-only annotations, but the Gateway
+does not enforce them. Review the wildcard before adding any write tools.
+
+After adding read-only tools, run `docker compose up -d --build` and
+`python tests/toolkit_gateway.py`. Restart the Toolkit launcher and refresh
+the connection in ChatGPT so both discover the new tools. The tunnel ID,
+profile and Kubernetes allowlist stay the same.
+
+Dynamic management tools and call logging are off
 for this process. Docker's local HTTP exception applies to every remote
 endpoint in this Gateway. Keep the profile dedicated to these two servers.
 To retire the integration, stop the client and remove the Toolkit copy with

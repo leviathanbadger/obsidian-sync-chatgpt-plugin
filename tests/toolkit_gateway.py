@@ -1,4 +1,5 @@
 """Local Docker Desktop smoke test. No hosted tunnel or runtime key needed."""
+import http.client
 import json
 import os
 from pathlib import Path
@@ -13,12 +14,35 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(os.name == "nt", "Docker Desktop on Windows")
 class ToolkitTest(unittest.TestCase):
+    def obsidian_tool_names(self):
+        # Compare against the running Compose service, independently of --tools.
+        connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=10)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/mcp", json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+        }), {
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-11-25",
+        })
+        response = connection.getresponse()
+        self.assertEqual(response.status, 200)
+        tools = json.load(response)["result"]["tools"]
+        self.assertTrue(tools)
+        for tool in tools:
+            self.assertIs(tool.get("annotations", {}).get("readOnlyHint"), True, tool["name"])
+        return [tool["name"] for tool in tools]
+
     def test_gateway_in_tunnel_environment(self):
         # Match the tunnel launcher's minimal environment, including the
         # absence of ProgramFiles and ProgramData that broke live discovery.
         env = {k: os.environ[k] for k in (
             "SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "TEMP", "TMP",
         ) if k in os.environ}
+        expected = self.obsidian_tool_names() + [
+            "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
+            "kubectl_scale", "list_api_resources", "ping",
+        ]
         nonce = secrets.token_hex(8)
         messages = [
             (1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -53,12 +77,7 @@ class ToolkitTest(unittest.TestCase):
                 result = reply["result"]
                 self.assertFalse(result.get("isError", False))
                 if request_id == 2:
-                    self.assertCountEqual([tool["name"] for tool in result["tools"]], [
-                        "echo_probe", "list_directory", "list_vaults", "read_daily_note",
-                        "read_file", "read_files", "search_notes", "explain_resource",
-                        "kubectl_describe", "kubectl_get", "kubectl_rollout",
-                        "kubectl_scale", "list_api_resources", "ping",
-                    ])
+                    self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                 elif request_id == 3:
                     self.assertTrue(nonce in str(result))
                 elif request_id == 4:

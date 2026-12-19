@@ -84,10 +84,10 @@ class LocalMcp(unittest.TestCase):
         headers["MCP-Protocol-Version"] = version
         rpc("notifications/initialized", {})
         tools = rpc("tools/list", {})["result"]["tools"]
-        self.assertEqual({tool["name"] for tool in tools}, {
+        self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes",
-        })
+        }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
             self.assertFalse(tool["annotations"]["openWorldHint"])

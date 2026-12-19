@@ -8,10 +8,7 @@ import winreg
 
 
 TOOLS = {
-    "obsidian-mcp": (
-        "echo_probe", "list_vaults", "list_directory", "read_file", "read_files",
-        "read_daily_note", "search_notes",
-    ),
+    "obsidian-mcp": ("*",),
     "kubernetes": (
         "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
         "kubectl_scale", "list_api_resources", "ping",
