@@ -88,7 +88,7 @@ class LocalMcp(unittest.TestCase):
         tools = rpc("tools/list", {})["result"]["tools"]
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
-            "read_files", "search_notes", "get_index_status", "get_note_info",
+            "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -173,6 +173,15 @@ class LocalMcp(unittest.TestCase):
 
         def read(name, **parameters):
             return call(name, vault="Example", **parameters)["structuredContent"]
+
+        sync = read("get_sync_status")
+        self.assertEqual(sync["state"], "unconfigured")
+        self.assertIsNone(sync["source"])
+        self.assertIsNone(sync["observed_at"])
+        self.assertIsNone(sync["last_success_at"])
+        self.assertEqual(sync["index"]["generation"], 1)
+        self.assertTrue(call("get_sync_status", vault="Other")["isError"])
+        self.assertTrue(call("get_sync_status", vault="Example", command="sync")["isError"])
 
         status = read("get_index_status")
         self.assertEqual(status["vault"], "Example")

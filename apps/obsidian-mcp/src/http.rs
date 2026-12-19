@@ -1,6 +1,7 @@
-use std::{io, net::Ipv4Addr};
+use std::{io, net::Ipv4Addr, path::Path};
 
 use obsidian_mcp_server::Server;
+use obsidian_sync::StatusReader;
 use obsidian_vaults::MountedVaults;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
@@ -8,7 +9,8 @@ use rmcp::transport::streamable_http_server::{
 use tokio::net::TcpListener;
 
 pub(super) async fn serve(ip: Ipv4Addr, vaults: MountedVaults) -> io::Result<()> {
-    let server = Server::new(vaults)?;
+    let status = StatusReader::open(Path::new("/sync-status"))?;
+    let server = Server::new(vaults)?.with_sync_status(status);
     let http = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

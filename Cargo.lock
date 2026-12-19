@@ -643,6 +643,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "obsidian-mcp-server",
+ "obsidian-sync",
  "obsidian-vaults",
  "rmcp",
  "serde",
@@ -657,6 +658,7 @@ dependencies = [
  "jiff",
  "mcp-probe",
  "obsidian-search",
+ "obsidian-sync",
  "obsidian-vaults",
  "rmcp",
  "serde",
@@ -672,6 +674,19 @@ dependencies = [
  "strsim",
  "tempfile",
  "unicode-normalization",
+]
+
+[[package]]
+name = "obsidian-sync"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "jiff",
+ "libc",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

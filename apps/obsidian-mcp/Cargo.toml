@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 obsidian-mcp-server.workspace = true
+obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
 
 axum.workspace = true

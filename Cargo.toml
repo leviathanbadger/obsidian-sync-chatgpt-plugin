@@ -11,6 +11,7 @@ publish = false
 mcp-probe = { path = "crates/mcp-probe" }
 obsidian-mcp-server = { path = "crates/obsidian-mcp-server" }
 obsidian-search = { path = "crates/obsidian-search" }
+obsidian-sync = { path = "crates/obsidian-sync" }
 obsidian-vaults = { path = "crates/obsidian-vaults" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

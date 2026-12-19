@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use mcp_probe::{Probe, Receipt};
 use obsidian_search::{FileId, WatchedIndex};
+use obsidian_sync::StatusReader;
 use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
@@ -15,6 +16,7 @@ use crate::tools::{
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
     search::{SearchNotes, SearchResults},
     status::{GetIndexStatus, IndexStatus, NoteInfo},
+    sync::SyncStatus,
     vaults::VaultList,
 };
 
@@ -23,13 +25,23 @@ use crate::tools::{
 pub struct Server {
     vaults: Arc<MountedVaults>,
     search: WatchedIndex,
+    sync_status: StatusReader,
 }
 
 impl Server {
     pub fn new(vaults: MountedVaults) -> std::io::Result<Self> {
         let vaults = Arc::new(vaults);
         let search = WatchedIndex::start(Arc::clone(&vaults))?;
-        Ok(Self { vaults, search })
+        Ok(Self {
+            vaults,
+            search,
+            sync_status: StatusReader::default(),
+        })
+    }
+
+    pub fn with_sync_status(mut self, reader: StatusReader) -> Self {
+        self.sync_status = reader;
+        self
     }
 
     // Offload filesystem operations from the HTTP runtime's single async thread.
@@ -95,6 +107,21 @@ impl Server {
         tokio::task::spawn_blocking(move || request.run(&search).map(Json))
             .await
             .map_err(|_| "Index status unavailable".to_string())?
+    }
+
+    #[tool(
+        description = "Read the last reported Obsidian Sync state and independent local index progress for one vault. Unconfigured means no observer. Stale means the observation expired. Never starts or changes Sync.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_sync_status(
+        &self,
+        Parameters(GetIndexStatus { vault }): Parameters<GetIndexStatus>,
+    ) -> Result<Json<SyncStatus>, String> {
+        let reader = self.sync_status.clone();
+        let search = self.search.clone();
+        tokio::task::spawn_blocking(move || SyncStatus::read(vault, &reader, &search).map(Json))
+            .await
+            .map_err(|_| "Sync status unavailable".to_string())?
     }
 
     #[tool(

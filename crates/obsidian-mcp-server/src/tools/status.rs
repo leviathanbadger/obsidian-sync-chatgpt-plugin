@@ -5,7 +5,7 @@ use obsidian_vaults::Vault;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-fn timestamp(value: SystemTime) -> Result<String, String> {
+pub(super) fn timestamp(value: SystemTime) -> Result<String, String> {
     jiff::Timestamp::try_from(value)
         .map(|time| time.to_string())
         .map_err(|_| "Timestamp out of range".to_owned())

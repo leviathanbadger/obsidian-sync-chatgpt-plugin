@@ -8,6 +8,7 @@ publish.workspace = true
 jiff.workspace = true
 mcp-probe.workspace = true
 obsidian-search.workspace = true
+obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
 rmcp = { workspace = true, features = ["macros"] }
 serde.workspace = true
