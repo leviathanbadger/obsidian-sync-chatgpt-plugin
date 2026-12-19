@@ -1,3 +1,7 @@
+# Enable the metrics-only ClusterIP on port 9091. Prometheus is separate.
+metrics:
+  enabled: false
+
 # Supply vaults in a file outside the chart. The list replaces this example.
 vaults:
   - name: Example

@@ -40,7 +40,7 @@ def verify_startup(release):
     return target
 
 
-def verify_health(test, call, port, pod):
+def verify_health(test, call, port, pod, metrics_port):
     worker = [*KUBE, "exec", pod, "-c", "headless-0", "--"]
 
     def wait_for(predicate, seconds):
@@ -76,6 +76,12 @@ def verify_health(test, call, port, pod):
         assert call("resolve_link", vault="Second", link="[[Example]]")["structuredContent"]["path"] == path
         assert call("get_note_context", vault="Second", path=path)["structuredContent"]["excerpt"]
         assert call("get_index_status", vault="First")["structuredContent"]
+        metrics = smoke.scrape(metrics_port)
+        assert 'obsidian_mcp_vault_ready{vault="1"} 0' in metrics
+        assert 'obsidian_mcp_vault_ready{vault="2"} 1' in metrics
+        assert 'obsidian_mcp_tool_calls_total{result="error",tool="read_file",vault="1"}' in metrics
+        assert 'obsidian_mcp_tool_calls_total{result="success",tool="read_file",vault="2"}' in metrics
+        assert not any(s in metrics for s in ["First", "Second", "Notes/Example", "Synthetic"])
 
     test.check_health(port)
     assert first()["ready"]
@@ -154,6 +160,9 @@ def validate_chart(cli, vaults):
     assert 'claimName: "true"' in numeric
     assert 'app.kubernetes.io/instance: "123"' in numeric
     assert 'name: "123"' in numeric
+    assert 'kind: Service\n' not in numeric and 'containerPort: 9091' not in numeric
+    assert render(desktop, metrics={"enabled": "true"}) != 0
+    assert render(desktop, metrics={"enabled": True}, redis={"enabled": False}) == 0
     manifest = subprocess.check_output(
         [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
         input=json.dumps({"vaults": [dict(first, name="Cash$$ $(HOME)")]}),
@@ -207,7 +216,7 @@ def main():
                 spec = {"kind": kind, "apiVersion": "v1", "metadata": {"name": resource}, **data}
                 subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(spec), text=True, check=True)
                 cleanup.callback(subprocess.run, [*KUBE, "delete", kind, resource, "--timeout=90s"], check=True)
-        values = {"vaults": vaults, "headlessImage": worker, "image": reader,
+        values = {"vaults": vaults, "headlessImage": worker, "image": reader, "metrics": {"enabled": True},
                   "redis": {"storage": "128Mi", "maxMemoryMiB": 32}}
         # Helm keeps this claim on uninstall. Delete only this test's disposable cache.
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
@@ -227,10 +236,11 @@ def main():
         assert redis["args"][:2] == ["--port", "0"]
         assert len(pod["initContainers"]) == 2
         forward = cleanup.enter_context(subprocess.Popen(
-            [*KUBE, "port-forward", "--address=127.0.0.1", deployment, ":8765"],
+            [*KUBE, "port-forward", "--address=127.0.0.1", deployment, ":8765", ":9091"],
             stdout=subprocess.PIPE, text=True))
         cleanup.callback(forward.terminate)
         port = int(forward.stdout.readline().split()[2].split(":")[1])
+        metrics_port = int(forward.stdout.readline().split()[2].split(":")[1])
         test = smoke.LocalMcp()
         cleanup.callback(test.doCleanups)
         call = test.connect_mcp(port)
@@ -272,7 +282,7 @@ def main():
             assert match["path"] == "Notes/Example.md" and match["vault"] == name
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
-        verify_health(test, call, port, target)
+        verify_health(test, call, port, target, metrics_port)
 
         def redis_cli(pod_name, *args):
             return smoke.kube("exec", pod_name, "-c", "redis", "--", "redis-cli",

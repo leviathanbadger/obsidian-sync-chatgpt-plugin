@@ -4,6 +4,8 @@ metadata:
   name: {{ .Release.Name | quote }}
 data:
   config.yaml: |
+    metrics:
+      enabled: {{ .Values.metrics.enabled }}
     vaults:
     {{- $names := dict }}
     {{- $headless := list }}

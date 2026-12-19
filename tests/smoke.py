@@ -19,6 +19,22 @@ def kube(*args):
     )
 
 
+def scrape(port):
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=8)
+    try:
+        for path in ("/mcp", "/readyz", "/cachez"):
+            connection.request("GET", path)
+            response = connection.getresponse()
+            assert response.status == 404
+            response.read()
+        connection.request("GET", "/metrics")
+        response = connection.getresponse()
+        assert response.status == 200 and response.getheader("Content-Type").startswith("text/plain; version=0.0.4")
+        return response.read().decode()
+    finally:
+        connection.close()
+
+
 def deployment():
     return json.loads(kube("get", "deployment/obsidian-mcp", "-o", "json"))["spec"]["template"]["spec"]
 
@@ -73,8 +89,11 @@ class LocalMcp(unittest.TestCase):
         for mount in mounts:
             self.assertTrue(mount["readOnly"])
         tcp = kube("exec", "deployment/obsidian-mcp", "-c", "reader", "--", "cat", "/proc/net/tcp")
-        self.assertEqual([row.split()[1] for row in tcp.splitlines()[1:]
-                          if row.split()[3] == "0A"], ["0100007F:223D"])
+        expected = ["0100007F:223D"]
+        if any(p["name"] == "metrics" for p in container.get("ports", [])):
+            expected.append("00000000:2383")
+        self.assertCountEqual([row.split()[1] for row in tcp.splitlines()[1:]
+                               if row.split()[3] == "0A"], expected)
 
     def test_rejects_browser_origins(self):
         connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=5)
@@ -216,6 +235,8 @@ class LocalMcp(unittest.TestCase):
         self.addCleanup(docker, "stop", "-t", "1", container)
         port = int(docker("port", container, "8765/tcp").rsplit(":", 1)[1])
         call = self.connect_mcp(port)
+        tcp = docker("exec", container, "cat", "/proc/net/tcp")
+        self.assertFalse(any(row.split()[1].endswith(":2383") for row in tcp.splitlines()[1:]))
         self.assertEqual(call("list_vaults")["structuredContent"]["vaults"], ["Example"])
         self.assertTrue(call("list_directory", vault="Other")["isError"])
 

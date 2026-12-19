@@ -25,13 +25,14 @@ def fixture_png():
             + chunk(b"IEND", b""))
 
 
-def check(release, png):
+def check(release, png, live=False):
     with ExitStack() as cleanup:
         forward = cleanup.enter_context(subprocess.Popen(
-            [*KUBE, "port-forward", "--address=127.0.0.1", "deployment/" + release, ":8765"],
+            [*KUBE, "port-forward", "--address=127.0.0.1", "deployment/" + release, ":8765", ":9091"],
             stdout=subprocess.PIPE, text=True))
         cleanup.callback(forward.terminate)
         port = int(forward.stdout.readline().split()[2].split(":")[1])
+        metrics_port = int(forward.stdout.readline().split()[2].split(":")[1])
         test = smoke.LocalMcp()
         cleanup.callback(test.doCleanups)
         call = test.connect_mcp(port)
@@ -51,6 +52,11 @@ def check(release, png):
             time.sleep(1)
         progress = call("get_sync_status", vault="Fixture")["structuredContent"]["image_analysis"]
         assert progress["enabled"] and progress["completed"] == 1 and not progress["failed"]
+        metrics = smoke.scrape(metrics_port)
+        assert 'obsidian_mcp_image_analysis_embeds{state="completed",vault="1"} 1\n' in metrics
+        assert f'obsidian_mcp_image_cache_hits_total{{vault="1"}} {int(not live)}\n' in metrics
+        assert f'obsidian_mcp_image_provider_attempts_total{{vault="1"}} {int(live)}\n' in metrics
+        assert 'obsidian_mcp_redis_up 1\n' in metrics and 'Fixture' not in metrics
         hit, = call("search_notes", vault="Fixture", query="red")["structuredContent"]["results"]
         assert hit["line"] == 2 and hit["image_index"] == 0 and "red" in hit["snippet"].lower()
         combined, = call("search_notes", vault="Fixture", query="fixture palette red")["structuredContent"]["results"]
@@ -107,6 +113,7 @@ def main():
                       "maxCompletionTokens": 32}}]}
         subprocess.run([*KUBE, "create", "secret", "generic", release, "--from-literal=apiKey=invalid"], check=True)
         cleanup.callback(subprocess.run, [*KUBE, "delete", "secret", release], check=True)
+        values["metrics"] = {"enabled": True}
         if args.reuse_across_settings:
             values["invalidateImageCacheOnSettingsChange"] = False
         if not args.live:
@@ -121,7 +128,7 @@ def main():
         if not args.live:
             seed(release, png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
         note.write_text('Fixture\n![](a.png "Palette")\n')
-        check(release, png)
+        check(release, png, args.live)
         print(("Live" if args.live else "Seeded") + " description found at original image line.", flush=True)
 
         # Ensure a cache miss cannot incur another charge on restart.

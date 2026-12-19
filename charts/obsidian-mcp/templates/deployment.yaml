@@ -128,6 +128,11 @@ spec:
         - name: reader
           image: {{ .Values.image | quote }}
           imagePullPolicy: Never
+          {{- if .Values.metrics.enabled }}
+          ports:
+            - name: metrics
+              containerPort: 9091
+          {{- end }}
           {{- if $redis.enabled }}
           env:
             - name: OBSIDIAN_CACHE_SOCKET

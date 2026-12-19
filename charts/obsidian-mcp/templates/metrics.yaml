@@ -1,0 +1,17 @@
+{{- if .Values.metrics.enabled }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ printf "%s-metrics" .Release.Name | quote }}
+spec:
+  type: ClusterIP
+  # Keep collecting diagnostic gauges on a failed pull or partial index scan.
+  publishNotReadyAddresses: true
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+    app.kubernetes.io/name: obsidian-mcp
+  ports:
+    - name: metrics
+      port: 9091
+      targetPort: metrics
+{{- end }}
