@@ -70,6 +70,7 @@ impl Graph {
             let mut resolved = HashMap::new();
             let mut omitted = structure.data_urls.clone();
             omitted.extend_from_slice(&structure.reference_definitions);
+            omitted.extend_from_slice(&structure.dataview);
             for (link, raw) in structure.links.iter().enumerate() {
                 let key = (Arc::as_ptr(&raw.target), raw.wiki);
                 let Some(destination) = resolved

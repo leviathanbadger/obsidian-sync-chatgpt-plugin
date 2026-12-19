@@ -442,6 +442,15 @@ class LocalMcp(unittest.TestCase):
                                     encoding="utf-8")
         (vault / source).write_text("# Start\n[[Map#Route|Trip]]\n![[Atlas#^arrival]]\n"
                                     "[Future](Updated.md)\n![[Guide.pdf]]\n", encoding="utf-8")
+        intro = "é " * 150 + "Works with"
+        expression = "`= this.summary`"
+        (vault / "Excerpt.md").write_text(
+            f"{expression}\n{intro} [[Another project]]", encoding="utf-8")
+        wait_for("Excerpt", "resolved")
+        excerpt = read("get_note_context", path="Excerpt.md")
+        self.assertEqual((excerpt["line"], excerpt["excerpt"]), (2, intro))
+        original = read("read_section", path="Excerpt.md", revision=excerpt["revision"], start_line=1)
+        self.assertEqual(original["content"].strip(), expression)
         wait_for("Index", "resolved")
         wait_for("Atlas", "resolved")
         first = read("get_links", path=source, limit=1)

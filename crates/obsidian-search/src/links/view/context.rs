@@ -1,5 +1,42 @@
 use super::*;
 
+const EXCERPT_LIMIT: usize = 320;
+
+/// Keep original byte positions even after removing markup. A gap between
+/// visible passages costs one separator, regardless of the query size.
+fn visible_chars<'a>(
+    note: &'a Note,
+    text: &'a str,
+    start: usize,
+) -> impl Iterator<Item = (usize, char)> + 'a {
+    let mut previous = None;
+    crate::index::Metadata::parts(text, note.omitted.iter()).flat_map(move |(base, part)| {
+        let end = base + part.len();
+        let part = text[start.max(base).min(end)..end].trim_start();
+        let base = end - part.len();
+        let part = if end < text.len() {
+            part.trim_end()
+        } else {
+            part
+        };
+        let separator = if part.is_empty() {
+            None
+        } else {
+            previous.replace(base + part.len()).map(|last| {
+                let ch = if text[last..base].contains(['\r', '\n']) {
+                    '\n'
+                } else {
+                    ' '
+                };
+                (last, ch)
+            })
+        };
+        separator
+            .into_iter()
+            .chain(part.char_indices().map(move |(pos, ch)| (base + pos, ch)))
+    })
+}
+
 #[derive(Default)]
 struct Connection<'a> {
     outgoing: Option<&'a Destination>,
@@ -22,33 +59,35 @@ impl View<'_> {
             .map_or(note.structure.body_start, |range| range.start);
         let mut excerpt = String::new();
         let mut line = note.structure.line_at(start).max(1);
-        let mut remaining = 320;
-        for (base, part) in crate::index::Metadata::parts(&doc.text, note.omitted.iter()) {
-            if base + part.len() <= start {
-                continue;
+        let mut links = note.structure.links.iter().peekable();
+        let mut link_end = 0;
+        let mut boundary = None;
+        for (count, (pos, ch)) in visible_chars(note, &doc.text, start).enumerate() {
+            if count == 0 {
+                line = note.structure.line_at(pos);
             }
-            let part = &part[start.saturating_sub(base)..];
-            let part = if excerpt.is_empty() {
-                let trimmed = part.trim_start();
-                if trimmed.is_empty() {
-                    continue;
+            // Whitespace inside a link target or label is not a safe break.
+            // Link spans arrive in source order and can be nested.
+            while let Some(link) = links.next_if(|link| link.source.start <= pos) {
+                if link.source.start == pos && pos >= link_end {
+                    boundary = Some(excerpt.len());
                 }
-                line = note
-                    .structure
-                    .line_at(base.max(start) + part.len() - trimmed.len());
-                trimmed
-            } else {
-                excerpt.push(' ');
-                remaining -= 1;
-                part
-            };
-            for c in part.chars().take(remaining) {
-                excerpt.push(c);
-                remaining -= 1;
+                link_end = link_end.max(link.source.end);
             }
-            if remaining == 0 {
+            if (pos >= link_end && ch.is_whitespace()) || (link_end != 0 && pos == link_end) {
+                boundary = Some(excerpt.len());
+            }
+            // Look one character ahead to keep a word that fits exactly.
+            if count == EXCERPT_LIMIT {
+                match boundary {
+                    // Never emit the opening markup of an oversized first link.
+                    Some(0) => return (line, "…".into()),
+                    Some(end) => excerpt.truncate(excerpt[..end].trim_end().len()),
+                    None => {} // One unbroken run of plain text.
+                }
                 break;
             }
+            excerpt.push(ch);
         }
         (line, excerpt)
     }

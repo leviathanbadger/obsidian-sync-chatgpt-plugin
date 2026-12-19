@@ -252,3 +252,88 @@ fn bounded_ambiguity_and_excerpts_keep_page_offsets_and_unicode_intact() {
         "ambiguous"
     );
 }
+
+#[test]
+fn context_ends_before_partial_words_and_whole_link_spans() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    let intro = "é".repeat(310);
+    for (path, tail) in [
+        ("Prose.md", "internationalization"),
+        ("Wiki.md", "[[New York City|A long label]]"),
+        ("Embed.md", "![[A big diagram.png|200]]"),
+        ("Markdown.md", "[Map of the world](Atlas.md)"),
+    ] {
+        fs::write(root.join(path), format!("{intro} {tail}")).unwrap();
+    }
+    // The next character after the limit is whitespace inside the target.
+    fs::write(
+        root.join("Neighbor.md"),
+        format!("Ignored\n{intro} [[Central Station]]"),
+    )
+    .unwrap();
+    fs::write(root.join("Central Station.md"), "Home").unwrap();
+    fs::write(
+        root.join("Oversized.md"),
+        format!("[[{}]]", "long name ".repeat(40)),
+    )
+    .unwrap();
+    let exact = format!("{intro} [[Atlas]]");
+    fs::write(root.join("Exact.md"), format!("{exact} more")).unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |view| {
+            for path in ["Prose.md", "Wiki.md", "Embed.md", "Markdown.md"] {
+                assert_eq!(view.context(path, None, 1)?.excerpt, intro, "{path}");
+            }
+            let context = view.context("Central Station.md", None, 1)?;
+            let neighbor = &context.neighbors[0];
+            assert_eq!(neighbor.line, Some(2));
+            assert_eq!(neighbor.excerpt.as_deref(), Some(intro.as_str()));
+            assert_eq!(view.context("Exact.md", None, 1)?.excerpt, exact);
+            assert_eq!(view.context("Oversized.md", None, 1)?.excerpt, "…");
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn context_skips_dataview_before_budgeting_and_preserves_source_lines() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    let text = format!(
+        concat!(
+            "---\r\ntitle: Example\r\n---\r\n",
+            "```dataview\r\nTABLE {}\r\n```\r\n",
+            "`= this.title`\r\n",
+            "~~~dataviewjs\r\ndv.table([])\r\n~~~\r\n",
+            "First `$= dv.current().file.name` paragraph, `=this.value` then [[Next]].\r\n",
+            "Keep `x = 1` and `cost`.\r\n```rust\r\nlet code = 2;\r\n```"
+        ),
+        "field, ".repeat(90)
+    );
+    fs::write(root.join("Example.md"), &text).unwrap();
+    fs::write(root.join("Next.md"), "Next").unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |view| {
+            let context = view.context("Example.md", None, 1)?;
+            assert_eq!(context.line, 11);
+            assert_eq!(
+                context.excerpt,
+                concat!(
+                    "First paragraph, then [[Next]].\r\n",
+                    "Keep `x = 1` and `cost`.\r\n```rust\r\nlet code = 2;\r\n```"
+                )
+            );
+            assert_eq!(context.revision, content_revision(&text));
+            let reverse = view.context("Next.md", None, 1)?;
+            assert_eq!(reverse.neighbors[0].line, Some(11));
+            assert_eq!(
+                reverse.neighbors[0].excerpt.as_ref(),
+                Some(&context.excerpt)
+            );
+            Ok(())
+        })
+        .unwrap();
+}

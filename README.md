@@ -233,8 +233,14 @@ note for the other three tools. All four use the last published scan.
   and stop at 50 or 256 KiB of serialized entries. Restart after an index change.
 - `get_note_context` groups direct neighbors by exact path, skips self-links
   and returns up to eight neighbors by default (1–20). Excerpts have up to
-  320 characters. Incoming excerpts start at the first referring line.
-  Outgoing excerpts use the first link's unique section when available.
+  320 characters and stop at whole words and complete Wiki or Markdown links.
+  A single oversized word can still be cut. An oversized first link yields `…`.
+  Incoming excerpts start at the first referring line. Outgoing excerpts use
+  the first link's unique section when available.
+  Excerpts skip fenced `dataview` and `dataviewjs` blocks and inline code with
+  the [default Dataview prefixes](https://blacksmithgu.github.io/obsidian-dataview/queries/dql-js-inline/)
+  (`=` and `$=`). Queries are never executed. Use the returned line and
+  revision with `read_section` to see the original Markdown.
   `unresolved_count` counts missing and ambiguous file destinations.
   If `more_neighbors` is true, use the two paged tools for the rest.
 - Attachment resolution uses visible filenames only. Headless can resolve

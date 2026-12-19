@@ -71,6 +71,8 @@ pub struct Structure {
     pub data_urls: Vec<Range<usize>>,
     /// Markdown reference definitions are destinations, not prose.
     pub reference_definitions: Vec<Range<usize>>,
+    /// Inert Dataview queries to omit from context excerpts only.
+    pub dataview: Vec<Range<usize>>,
     pub(crate) starts: Vec<usize>,
 }
 

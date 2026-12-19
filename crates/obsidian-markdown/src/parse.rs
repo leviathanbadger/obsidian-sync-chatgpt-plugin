@@ -1,7 +1,22 @@
-use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::{Block, Heading, Image, Lines, Link, Structure};
 use std::{collections::HashSet, ops::Range, sync::Arc};
+
+fn dataview(event: &Event<'_>) -> bool {
+    match event {
+        Event::Code(code) => {
+            let code = code.trim_start();
+            code.starts_with('=') || code.starts_with("$=")
+        }
+        Event::Start(Tag::CodeBlock(CodeBlockKind::Fenced(info))) => {
+            info.split_whitespace().next().is_some_and(|lang| {
+                lang.eq_ignore_ascii_case("dataview") || lang.eq_ignore_ascii_case("dataviewjs")
+            })
+        }
+        _ => false,
+    }
+}
 
 fn data_url(text: &str, span: Range<usize>, target: &str) -> Option<Range<usize>> {
     if !target.get(..5)?.eq_ignore_ascii_case("data:") {
@@ -89,6 +104,9 @@ impl Structure {
         }
         for (event, range) in parser.into_offset_iter() {
             let span = range.start + offset..range.end + offset;
+            if dataview(&event) {
+                result.dataview.push(span.clone());
+            }
             let embed = matches!(event, Event::Start(Tag::Image { .. }));
             match &event {
                 Event::Start(Tag::Link { .. } | Tag::Image { .. }) => {
