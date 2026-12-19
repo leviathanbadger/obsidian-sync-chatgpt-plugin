@@ -372,7 +372,7 @@ class LocalMcp(unittest.TestCase):
         project = "Release.md"
         (vault / daily).write_text(
             "---\ntags: [team]\n---\n# Sprint\n## Next\n- [ ] Draft #work/api 📅 2024-04-03\n"
-            "  - [/] Ask for feedback\n- [ ] Follow up\n~~~\n- [ ] code\n~~~\n", encoding="utf-8")
+            "\t- [/] Ask for feedback\n\t\t- [ ] Follow up\n~~~\n- [ ] code\n~~~\n", encoding="utf-8")
         (vault / project).write_text("- [X] Publish ✅ 2024-04-07\n- [ ] Later 📅 2024-04-08\n", encoding="utf-8")
 
         def wait_for_changes(cursor, expected):
@@ -399,6 +399,7 @@ class LocalMcp(unittest.TestCase):
         tail = read("list_tasks", path=daily, cursor=first["next_cursor"])
         tasks = first["tasks"] + tail["tasks"]
         self.assertEqual([t["marker"] for t in tasks], [" ", "/", " "])
+        self.assertEqual([t["line"] for t in tasks], [6, 7, 8])
         self.assertEqual(tasks[1]["status"], "custom")
         self.assertIsNone(tasks[2]["due"])
         self.assertEqual(tasks[0]["heading_path"], ["Sprint", "Next"])

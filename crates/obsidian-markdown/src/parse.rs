@@ -180,9 +180,20 @@ impl Structure {
                     if blocks.is_empty() {
                         visible_block = false;
                     }
-                    let line = result.line_at(span.start);
+                    // pulldown-cmark subtracts indentation columns from byte offsets.
+                    // With tabs a list span can include a quote prefix or even the
+                    // previous newline. Locate the marker before resolving its line.
+                    let start = if matches!(event, Event::Start(Tag::List(_) | Tag::Item)) {
+                        span.end
+                            - text[span]
+                                .trim_start_matches([' ', '\t', '\r', '\n', '>'])
+                                .len()
+                    } else {
+                        span.start
+                    };
+                    let line = result.line_at(start);
                     if matches!(event, Event::Start(Tag::Item)) && !comment {
-                        result.collect_task(text, span.start, line);
+                        result.collect_task(text, start, line);
                     }
                     blocks.push(line);
                 }

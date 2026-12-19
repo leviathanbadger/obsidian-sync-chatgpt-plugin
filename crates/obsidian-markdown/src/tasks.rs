@@ -111,6 +111,51 @@ mod tests {
     use super::*;
 
     #[test]
+    fn nested_tasks_keep_their_own_lines_bodies_tags_and_dates() {
+        for newline in ["\n", "\r\n"] {
+            let text = [
+                "# Sprint",
+                "- [ ] Parent",
+                "\t- [/] Child #team",
+                "\t- [ ] Another child",
+                "\t\t* [x] Résumé [completion:: 2024-04-07]",
+                "    - [ ] Four spaces",
+                "  - [ ] Two spaces",
+                "",
+                ">\t1. [X] Quoted",
+                "",
+                "~~~md",
+                "- [ ] Example",
+                "\t- [ ] Hidden",
+                "~~~",
+            ]
+            .join(newline);
+            let note = Structure::parse(&text);
+            let tasks = &note.tasks;
+            assert_eq!(
+                tasks
+                    .iter()
+                    .map(|t| (t.line, t.marker, &text[t.body.clone()]))
+                    .collect::<Vec<_>>(),
+                [
+                    (2, ' ', "Parent"),
+                    (3, '/', "Child #team"),
+                    (4, ' ', "Another child"),
+                    (5, 'x', "Résumé [completion:: 2024-04-07]"),
+                    (6, ' ', "Four spaces"),
+                    (7, ' ', "Two spaces"),
+                    (9, 'X', "Quoted"),
+                ]
+            );
+            assert!(tasks[1].tags.contains("team"));
+            assert!(tasks[0].tags.is_empty());
+            assert!(tasks[2].dates.done.is_none());
+            assert_eq!(tasks[3].dates.done.unwrap().to_string(), "2024-04-07");
+            assert_eq!(note.heading_path(tasks[3].line), ["Sprint"]);
+        }
+    }
+
+    #[test]
     fn markers_spans_and_dates_are_only_from_visible_list_items() {
         let text = concat!(
             "\u{feff}---\r\ntags: [Work]\r\n---\r\n# Café\r\n## Sprint\r\n",
@@ -118,7 +163,8 @@ mod tests {
             "  + [/] Check [scheduled:: 2024-02-27]\r\n",
             "> 1. [X] Done ✅ 2024-03-01\r\n",
             "* [⭐] Later 📅 2023-02-29\r\n",
-            "\r\n    - [ ] code\r\n\r\n",
+            // Indented code is four spaces relative to its containing block.
+            "\r\n      - [ ] list code\r\n\r\nProse\r\n\r\n    - [ ] code\r\n\r\n",
             "~~~md\r\n- [ ] example\r\n~~~\r\n",
             "<!--\n- [ ] hidden\n-->\n\n%%\n- [ ] hidden\n%%\n",
             "\x60- [ ] inline\x60\n- [ok] no\n- [x](url)\n- \\[ ] no\n"
