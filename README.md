@@ -35,13 +35,15 @@ of `python` so the hidden prompt can read from the console.
 | `list_vaults` | `{}` | Configured vault names in sorted order. |
 | `get_index_status` | `{"vault":"Example"}` | Local scans, searchable counts, image coverage, failures and stale flag. |
 | `get_sync_status` | `{"vault":"Example"}` | Last reported Obsidian Sync state and independent local index progress. Never triggers a sync. |
-| `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Byte size, modification time and revisions on disk and in search, without note text. |
+| `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Live aliases, tags, typed properties, warnings, byte size, modification time and revisions on disk and in search. |
+| `list_tags` | `{"vault":"Example","limit":50}` | Exact tags and distinct note counts, including nested tags. |
+| `list_properties` | `{"vault":"Example","limit":50}` | Top-level property names, distinct note counts and counts per JSON type. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
 | `find_notes` | `{"vault":"Example","query":"launch plan"}` | Markdown notes matching a title, filename, alias or path fragment. |
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
 | `read_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Daily note contents, missing days and individual errors in date order. |
-| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
+| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content. For a direct attachment use the image path and omit `image_index`. |
@@ -293,8 +295,76 @@ specified, only that vault influences spelling corrections and scores.
 Queries accept up to 512 characters and 24 distinct search terms. The default
 is 10 results and the maximum is 50. Scores are relative to the query. The
 line number points to the matching passage, starts at 1 and is null for a
-filename-only match. Use the
-returned `vault` and `path` with `read_file` to read the full text.
+filename-only match. Use the returned `vault` and `path` with `read_file` to
+read the full text.
+
+### Properties, tags and filtered search
+
+Use `get_note_info` to inspect a note's current `aliases`, `tags` and
+`properties`. Check `warning` for skipped or incomplete metadata. The reader
+preserves YAML strings (including dates), numbers, booleans, nulls, arrays
+and objects. Property names are case-sensitive. The parser limits nesting
+to eight levels, 512 nodes and 32 KiB of expanded strings and keys.
+
+Tags combine inline hashtags and the YAML `tags` (or `tag`) field. Use a
+string or list in YAML. The reader ignores code, Obsidian comments and
+escaped hashes, folds tags to lowercase and keeps up to 256 distinct tags
+per note, each up to 256 bytes.
+
+For an indexed overview, call `list_tags` or `list_properties` with a vault.
+Both return alphabetical pages of 50 entries by default, up to 100. Pass
+`next_cursor` as `cursor` to the same tool and vault until it is null.
+Restart paging if the index changes. Each note counts once per exact tag or
+property. For example, `work/client` has its own count and doesn't increment
+`work`. A property entry such as `{"name":"priority","count":3,"types":{"number":2,"string":1}}`
+can help explain why a typed filter misses a note.
+
+For example, to find launch plans modified in January, use `search_notes`
+with these arguments.
+
+```json
+{
+  "vault": "Example",
+  "query": "launch schedule",
+  "folder": "Projects",
+  "tags": ["work"],
+  "properties": {"approved": true, "priority": 2},
+  "has_properties": ["owner"],
+  "since": "2026-01-01T00:00:00Z",
+  "before": "2026-02-01T00:00:00Z",
+  "phrase": "design review",
+  "exclude": ["obsolete"],
+  "exclude_tags": ["archive"],
+  "exclude_folders": ["Projects/Old"],
+  "limit": 5
+}
+```
+
+All positive filters must match. Any exclusion removes a note. Only eligible
+notes influence spelling corrections, ranking and the result limit. Omit
+`query` to browse by filters alone, for example
+`{"vault":"Example","tags":["work"],"has_properties":["owner"]}`. These results
+sort by vault and path with score zero. Supply a nonblank query or at least
+one active filter.
+
+- `folder` and `exclude_folders` cover a vault-relative directory and its
+  descendants. Use forward slashes and match the path's case.
+- `tags` requires every listed tag. Both `tags` and `exclude_tags` accept an
+  optional leading `#`. By default `work` matches `work/client` but skips
+  `workshop`. Set `include_subtags` to `false` for exact tags in both lists.
+- `properties` compares each supplied top-level value exactly, including
+  complete arrays and objects. A numeric `2` differs from `"2"`.
+  `has_properties` requires the keys to exist, even when their values are null.
+- `since` includes its starting instant and `before` excludes its ending
+  instant. Both use RFC 3339 timestamps and the same file modification times
+  as `list_recent_notes`.
+- `phrase` and each `exclude` entry match a case-sensitive literal substring
+  in the note text or an individual image description. A required phrase
+  anchors the snippet. With filters alone, the line is null unless a phrase
+  matched.
+
+Each filter list or map accepts up to 16 entries. The `properties` filter
+allows 32 KiB of JSON. Each literal accepts up to 512 characters.
 
 ### Daily notes
 
@@ -740,9 +810,9 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
 2. Stop the Toolkit launcher with **Ctrl+C** and
    [start it again](#restart-an-existing-setup) once the reader is ready.
 3. Refresh the existing connection in ChatGPT and start a new chat. Check
-   that `find_notes`, `list_recent_notes`, `list_daily_notes` and
-   `read_daily_notes` are available. Try listing one recent note and
-   finding it again by its exact path.
+   that `list_tags`, `list_properties` and the expanded `search_notes` are
+   available. Try listing tags and searching for one with
+   `include_subtags: false`. Check the tag on a result with `get_note_info`.
 
 The tunnel ID, profile and Kubernetes allowlist stay the same.
 
