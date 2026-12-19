@@ -443,6 +443,10 @@ cache and MCP tool use provider-independent IDs and records.
 
 ### Optional Gemini video analysis
 
+The [standalone video benchmark](benchmarks/video-search/README.md) compares
+descriptions and retrieval on 15 public examples without using your vaults.
+Its API submissions are independent of the reader's configuration.
+
 The reader can index a generated description of a public YouTube recording
 alongside its metadata. The default prompt covers spoken content, visible
 details, techniques, terms and timestamped steps. Generated text can contain

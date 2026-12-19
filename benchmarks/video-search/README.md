@@ -1,0 +1,157 @@
+# Video search benchmark
+
+Use this standalone experiment to ask whether a description makes a video
+easier to find when the searcher remembers only part of the scene. It reads
+no vaults, runs no Kubernetes workloads, and ignores the reader's settings.
+The local Rust example supplies the search engine. No model output is checked in.
+
+## Fixed design
+
+[Cases](cases.json) pairs 15 public YouTube URLs with notes and 60 prewritten
+queries. Five notes condense the author's linked public Houdini practice logs.
+Ten are simulated notes written for these videos. The selected videos total
+2 h 7 min 9 s, including the [English Houdini FLIP masterclass](https://www.youtube.com/watch?v=OXBms4cpc6A)
+(1:00:12) and [raccoon clip](https://www.youtube.com/watch?v=Iu0XA53WQeM)
+(1:17). The MPM walkthrough and non-English recipe were excluded.
+
+[Matrix](matrix.json) freezes four prompts (reader default, evidence, recall
+and timeline), two output limits (2,048 and 8,192), and four models. The
+32 configurations generate 480 candidates. Each generation request receives
+only the URL and prompt. No queries, notes, editorial labels or separately
+fetched metadata are included. The platform may expose publisher information
+when reading a YouTube URL.
+
+Use [automatic video processing](https://ai.google.dev/gemini-api/docs/video-understanding#agentic-video-understanding)
+on Gemini 3.8 Flash, Hydrogen and Carbon. The payload sets
+`mediaProcessing: AUTO` on the video part through the
+[generateContent API](https://ai.google.dev/api/generate-content).
+Gemini 3.1 Flash-Lite is the static control. It does not support AUTO,
+so its video part omits that setting. No clips, custom sampling or routing
+heuristics are used. This difference can affect the model comparison.
+
+## Independent evaluation
+
+* A separate 4,096-token Flash 3.8 observation pass per video supplies
+  a reusable viewing sheet. This saves 480 repeated video viewings.
+  It can miss details and may favor Flash. Treat it as supporting evidence.
+* The blind GPT-5.4 mini judge sees the candidate, note, viewing sheet,
+  channel, title and full publisher description. It receives no configuration
+  labels or retrieval queries. It scores alignment (25%), grounding (25%),
+  added search value (25%), coverage and sequence (15%) and conciseness (10%).
+  Each score runs from 0 to 4. The weighted total runs from 0 to 100.
+* The separate humor score measures emphasis, from absent (0) through a
+  label (1), a specific comic beat (2), or the central focus (3). It never
+  changes utility. Inspect `raccoon.json` for every variant, cue and complete
+  candidate text. No generation prompt singles out the raccoon or a joke.
+* The four query types are precise, vague, wrong detail and wrong order.
+  The last two are intentionally unreliable recollections, never ground truth.
+  All queries were fixed before model generation. Do not tune against this
+  set and then treat the same scores as independent validation.
+
+The [Rust adapter](../../crates/obsidian-search/examples/rank_notes.rs)
+feeds each corpus to `obsidian_search::Index` with neutral filenames.
+It ranks the notes alone, then notes plus title/channel/description/tags,
+then the same metadata plus each configuration's accepted analysis.
+The 128-space gap approximates separate passages. This tests search ranking
+on flattened text, without watching a vault or testing MCP transport.
+Each target competes with the other 14 notes. A missing hit scores zero.
+MRR is the mean reciprocal rank (1 for first, 0.5 for second, and so on).
+Look at changes relative to the metadata baseline for each query type.
+
+### Offline baseline
+
+These are measured results using the public metadata snapshot retrieved on
+2026-12-19. Publisher edits or search engine changes can alter these scores.
+
+| Query group | First with notes | First with metadata | Top three with metadata |
+|---|---:|---:|---:|
+| Precise | 11/15 | 15/15 | 15/15 |
+| Vague | 6/15 | 7/15 | 11/15 |
+| Wrong detail | 7/15 | 11/15 | 11/15 |
+| Wrong order | 3/15 | 7/15 | 12/15 |
+| All | 27/60 | 40/60 | 49/60 |
+
+Notes alone achieved MRR 0.560 and metadata achieved 0.740. Precise queries
+are already at ceiling for first place. The three harder groups have room
+for improvement. No generated analysis was used in this baseline.
+
+## Reproduce without paid calls
+
+Run from this directory with Python 3.11+ and the repository's Rust toolchain.
+Install dependencies with `python -m pip install -r requirements.txt` for
+the optional local secrets file. The Rust adapter needs the dependencies
+from the root Cargo.lock cached locally. Run `cargo fetch --locked` if needed.
+
+```bash
+python run.py plan
+python -m unittest -v
+```
+
+The tests simulate all submissions, results and grades in memory, then use
+the real local search engine. They never contact a model or read credentials.
+
+On a fresh checkout only, `python run.py metadata` uses one YouTube Data
+API `videos.list` request for all 15 videos. This consumes YouTube quota.
+It checks that the public videos still match their expected durations.
+Use `YOUTUBE_API_KEY` or the corresponding Kubernetes Secret document in
+the ignored root `secrets.yaml`. Skip this step if `.work/metadata.json`
+already exists and you want to retain the original snapshot.
+
+```bash
+python run.py prepare
+python run.py baseline
+```
+
+Preparation stages four single-request pilots and four remaining batches
+under ignored `.work/requests/`. It freezes the notes, queries, metadata,
+settings, rubric and requests. Baseline writes `baseline.csv` and
+`baseline-summary.csv`. Neither step submits anything.
+
+## Later execution and cost
+
+Using [Gemini Batch pricing](https://ai.google.dev/gemini-api/docs/pricing)
+and [GPT-5.4 mini pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini),
+the planning estimate is **$38.25 USD** before credits or retries. It uses
+the doubled January 2027 Flash 3.8 price throughout. Generation costs
+about $33.59, observation sheets $0.80, and up to 480 grades about $3.85.
+Estimates use 75 video/metadata tokens and 25 audio tokens per second,
+150 prompt tokens, full output caps and 2,500 extra input tokens per grade.
+Actual AUTO use, thinking and grading lengths can vary. The previous three
+limits would cost about $46.52 under these same assumptions.
+
+**Paid steps are disabled unless explicitly requested.** For a later run
+supply `GEMINI_API_KEY` and `OPENAI_API_KEY` or use the matching
+`obsidian-mcp-gemini` and `obsidian-mcp-openai` documents in `secrets.yaml`.
+Each of `pilot`, `main` and `grade` requires both `--allow-paid` and
+`--budget USD`. That amount is cumulative for this experiment. No budget
+is inherited from the separate image benchmark or the reader.
+
+1. Run the `pilot` step first. Each model receives the raccoon video with
+   the default prompt at 2,048 tokens. This checks batch compatibility,
+   including AUTO and public YouTube inputs. Those four rows count toward
+   the matrix. No automatic fallback to a different mode or service occurs.
+2. Run `python run.py collect` to poll submitted jobs once. Repeat later
+   if pending. The [Batch API](https://ai.google.dev/gemini-api/docs/batch-api)
+   targets 24 hours per wave. Inspect `python run.py status` and check for
+   provider errors before proceeding.
+3. After pilots succeed, `main` submits the remaining 476 candidates and
+   15 references. Collect again until complete. Then `grade` evaluates
+   complete candidates with a complete reference. Repeating these steps
+   skips previously reserved work.
+4. Run `python run.py report` locally. Inspect `.work/measurements.csv`,
+   `summary.csv`, `retrieval.csv`, `ranking.csv` and `raccoon.json`.
+   Truncated responses are recorded but never indexed. Text over the
+   reader's 16 KiB limit is marked unusable even if the judge accepts it.
+   Unusable responses fall back to metadata for retrieval and score zero
+   in adjusted utility. Missing grades leave adjusted utility blank.
+   Only configurations with all 15 generation outcomes enter retrieval.
+
+The SQLite ledger reserves each batch estimate plus 20% before submission.
+This is a planning guard, not a guaranteed invoice ceiling. It reserves
+each grade separately. Actual token counts are repriced at the matrix rates
+with no cache discounts. Missing usage retains an estimate. The ledger
+preserves unconfirmed reservations after ambiguous network failures to
+prevent accidental duplicate charges. Check provider job history against
+the staged display name before reconciling a failure. Keep the ledger and
+metadata together. Archive the entire `.work/` directory before intentionally
+starting a separate experiment.

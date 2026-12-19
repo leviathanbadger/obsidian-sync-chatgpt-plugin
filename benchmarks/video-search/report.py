@@ -1,0 +1,122 @@
+"""Offline utility, measured retrieval, costs and humor. Never calls a provider."""
+import csv
+import json
+import statistics
+import subprocess
+
+from experiment import KINDS, ROOT, WEIGHTS, WORK, identifier, save, settings
+
+
+def rank(corpora, queries):
+    # Neutral filenames keep answer keys out of the search engine.
+    payload = "".join(json.dumps({"notes": notes, "queries": queries}) + "\n" for notes in corpora)
+    result = subprocess.run(["cargo", "run", "--locked", "--offline", "--quiet", "-p", "obsidian-search",
+                             "--example", "rank_notes"], cwd=ROOT.parents[1], text=True,
+                            input=payload, stdout=subprocess.PIPE, check=True)
+    ranks = [json.loads(line) for line in result.stdout.splitlines()]
+    if len(ranks) != len(corpora) or any(len(row) != len(queries) for row in ranks):
+        raise ValueError("Incomplete rankings")
+    return ranks
+
+
+def accepted(result):
+    return result.get("status") == "STOP" and 0 < len(result["text"].encode()) <= 16384 and "\0" not in result["text"]
+
+
+def retrieval(cases, cfg, meta, results, ranker=rank):
+    labels = [("notes", "", 0), ("metadata", "", 0)]
+    notes = [c["note"] for c in cases]
+    published = []
+    for c in cases:
+        m = meta[c["id"]]
+        published.append(c["note"] + " "*128 + "\n".join([m["title"], m["channel"], m["description"],
+                                                         " ".join(m["tags"])]))
+    corpora = [notes, published]
+    for config in settings(cfg):
+        answers = [results.get(identifier(c, *config)) for c in cases]
+        if None in answers:
+            continue
+        labels.append(config)
+        corpora.append([text + ("\n" + a["text"] if accepted(a) else "")
+                        for text, a in zip(published, answers)])
+    queries = [(i, k, c["queries"][k]) for i, c in enumerate(cases) for k in KINDS]
+    groups = ranker(corpora, [q for _, _, q in queries])
+    records = []
+    for (model, prompt, limit), rankings in zip(labels, groups):
+        for (i, kind, query), hits in zip(queries, rankings):
+            target = f"n{i:04}.md"
+            pos = hits.index(target) + 1 if target in hits else 0
+            records.append(dict(model=model, prompt=prompt, limit=limit, case=cases[i]["id"], kind=kind,
+                                query=query, rank=pos or None, rr=1/pos if pos else 0,
+                                top1=int(pos == 1), top3=int(0 < pos <= 3)))
+    return records
+
+
+def summarize(records):
+    buckets = {}
+    for row in records:
+        for kind in (row["kind"], "all"):
+            buckets.setdefault((row["model"], row["prompt"], row["limit"], kind), []).append(row)
+    for (model, prompt, limit, kind), rows in buckets.items():
+        yield dict(model=model, prompt=prompt, limit=limit, kind=kind, queries=len(rows),
+                   **{k: round(statistics.mean(r[k] for r in rows), 5) for k in ("rr", "top1", "top3")})
+
+
+def rows_for(cases, cfg, results):
+    for config in settings(cfg):
+        for c in cases:
+            key = identifier(c, *config)
+            answer = results.get(key)
+            if not answer:
+                continue
+            judge = results.get("grade-" + key, {})
+            grade = judge.get("grade", {})
+            utility = sum(grade[k]*w/4 for k, w in cfg["weights"].items()) if grade else None
+            usage = answer["usage"]
+            yield dict(model=config[0], prompt=config[1], limit=config[2], case=c["id"],
+                       group="practice" if c["practice"] else "generated", seconds=c["seconds"],
+                       status=answer["status"], usable=accepted(answer), usd=answer["usd"],
+                       cost_estimated=answer["estimated"], grade_usd=judge.get("usd"),
+                       input_tokens=usage.get("promptTokenCount"), output_tokens=usage.get("candidatesTokenCount"),
+                       thought_tokens=usage.get("thoughtsTokenCount"), tool_tokens=usage.get("toolUsePromptTokenCount"),
+                       total_tokens=usage.get("totalTokenCount"), utility=utility,
+                       **{k: grade.get(k) for k in (*WEIGHTS, "humor", "cue", "reason")})
+
+
+def table(path, rows):
+    if not rows:
+        return
+    with path.open("w", encoding="utf8", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=list(rows[0]))
+        writer.writeheader()
+        for row in rows:
+            # Model-generated strings must not become spreadsheet formulas.
+            writer.writerow({k: ("'" + v if isinstance(v, str) and v.lstrip().startswith(("=", "+", "-", "@"))
+                                  else v) for k, v in row.items()})
+
+
+def report(cases, cfg, meta, results, directory=WORK, ranker=rank):
+    records = retrieval(cases, cfg, meta, results, ranker)
+    summary = list(summarize(records))
+    details = list(rows_for(cases, cfg, results))
+    table(directory / "retrieval.csv", records)
+    table(directory / "ranking.csv", summary)
+    table(directory / "measurements.csv", details)
+    save(directory / "raccoon.json", [
+        {**row, "analysis": results[identifier({"id": "raccoon"}, row["model"], row["prompt"], row["limit"])]["text"]}
+        for row in details if row["case"] == "raccoon"])
+    baseline = next(x for x in summary if x["kind"] == "all" and x["model"] == "metadata")
+    scores = []
+    for s in summary:
+        if not s["limit"] or s["kind"] != "all":
+            continue
+        group = [r for r in details if all(r[k] == s[k] for k in ("model", "prompt", "limit"))]
+        graded = [r["utility"] for r in group if r["utility"] is not None and r["usable"]]
+        usable = sum(r["usable"] for r in group)
+        scores.append({**s, "mrr_lift": s["rr"] - baseline["rr"], "usable": usable, "graded": len(graded),
+                       "utility": statistics.mean(graded) if graded else None,
+                       "adjusted": sum(graded)/len(group) if len(graded) == usable else None,
+                       "generation_usd": sum(r["usd"] for r in group),
+                       "grade_usd": sum(r["grade_usd"] or 0 for r in group)})
+    table(directory / "summary.csv", scores)
+    print(f"{len(scores)} complete retrieval configurations. Metadata baseline MRR {baseline['rr']:.3f}.")

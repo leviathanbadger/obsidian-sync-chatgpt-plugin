@@ -1,0 +1,197 @@
+[
+  {
+    "id": "river",
+    "url": "https://www.youtube.com/watch?v=207EphE-4s4",
+    "seconds": 10,
+    "practice": "https://brandonslade.me/houdini-practice/293",
+    "note": "Mardini 2026 - Volumetric\nThe river Lethe idea needed more landscape work than I could finish. I switched to a stylized terrain, a glowing stream and a moving volume. I was trying to sell the light through the mist.",
+    "queries": {
+      "precise": "luminous river in fog over abstract terrain",
+      "vague": "the dreamy one with light winding through darkness",
+      "wrong_detail": "blue lava pouring through a forest of trees",
+      "wrong_order": "the mist clears before a new channel is carved into the hills"
+    }
+  },
+  {
+    "id": "orrery",
+    "url": "https://www.youtube.com/watch?v=ib0aG64qp9E",
+    "seconds": 11,
+    "practice": "https://brandonslade.me/houdini-practice/287",
+    "note": "Mardini 2026 - Orbit\nI can scrub the little solar system to any time. The circular paths are for composition. For the gravity map, the Poisson solver helped, though the contours still break up when I zoom in.",
+    "queries": {
+      "precise": "orrery with topographic gravity contours",
+      "vague": "the one with rings and dips moving together",
+      "wrong_detail": "a realistic elliptical moon system with contour lines",
+      "wrong_order": "gravity wells appear first and the planets drop into them afterward"
+    }
+  },
+  {
+    "id": "letters",
+    "url": "https://www.youtube.com/watch?v=_SSrQ6nmODA",
+    "seconds": 11,
+    "practice": "https://brandonslade.me/houdini-practice/286",
+    "note": "Mardini 2026 - Transformer\nFor the alphabet wall I recorded keyboard input and played it back with CHOPs. Lag softened the transitions and noise gave the bulbs a little electrical jitter. The wallpaper was a COPs experiment.",
+    "queries": {
+      "precise": "alphabet wall with flickering string lights",
+      "vague": "something spelling out a message in the dark",
+      "wrong_detail": "neon letters flashing on a keyboard instead of a wall",
+      "wrong_order": "the lights come on all at once before the letters flash individually"
+    }
+  },
+  {
+    "id": "fracture",
+    "url": "https://www.youtube.com/watch?v=NTMfFya21_M",
+    "seconds": 11,
+    "practice": "https://brandonslade.me/houdini-practice/271",
+    "note": "Mardini 2026 - Explode\nI tried custom forces for the MPM explosion. I wanted stable pieces after the fracture and considered a second particle pass for debris. Time left very little room to tune the result.",
+    "queries": {
+      "precise": "fractured simulation blowing into debris",
+      "vague": "that render where everything flies apart",
+      "wrong_detail": "rigid body shatter driven by an animated collider",
+      "wrong_order": "the fragments reassemble before the impact"
+    }
+  },
+  {
+    "id": "sparks",
+    "url": "https://www.youtube.com/watch?v=gvsfOZJbyhk",
+    "seconds": 31,
+    "practice": "https://brandonslade.me/houdini-practice/256",
+    "note": "Fireworks\nI used a POP network for the fireworks. Spawning particles from particles let me stage a sequence of bursts. I experimented with gravity, noisy wind and limiting the time spent per practice.",
+    "queries": {
+      "precise": "fireworks branching into smaller bursts",
+      "vague": "little bright trails spreading across the dark",
+      "wrong_detail": "meteor shower scattering sparks over a stadium",
+      "wrong_order": "small starbursts fall first and then the rocket launches"
+    }
+  },
+  {
+    "id": "backyard",
+    "url": "https://www.youtube.com/watch?v=lg5wznn3IBE",
+    "seconds": 1395,
+    "practice": null,
+    "note": "For the science club opener I want a ridiculous sports broadcast with a real engineering problem hiding inside. Watch how the backyard course turns failed attempts into a reason to explain the next event.",
+    "queries": {
+      "precise": "Mark Rober backyard squirrel summer games",
+      "vague": "tiny athletes trying a homemade course",
+      "wrong_detail": "chipmunks racing through a winter obstacle course",
+      "wrong_order": "the awards come before the animals try the obstacles"
+    }
+  },
+  {
+    "id": "solver",
+    "url": "https://www.youtube.com/watch?v=OXBms4cpc6A",
+    "seconds": 3612,
+    "practice": null,
+    "note": "Workshop plan for Friday. Try the old FLIP tools on the river shot and figure out why the waves keep bouncing off the edge. Save the small splash demonstration for a separate experiment with surface tension.",
+    "queries": {
+      "precise": "Houdini FLIP waterline boundary layer crown splash",
+      "vague": "the long lesson on keeping water from bouncing back",
+      "wrong_detail": "ocean foam tutorial in Blender about sticky liquid and a splash crown",
+      "wrong_order": "the character fills with liquid before the instructor covers river boundaries"
+    }
+  },
+  {
+    "id": "ocean",
+    "url": "https://www.youtube.com/watch?v=Jpy55EgMQgY",
+    "seconds": 210,
+    "practice": null,
+    "note": "Draft for the essay on estimating big changes. A hole in the deepest part of the Pacific sounded like pulling a bath plug until I thought about how much water has to move. Sketch the changing map for class.",
+    "queries": {
+      "precise": "xkcd ocean draining portal Challenger Deep",
+      "vague": "the stick figure one about making the map different",
+      "wrong_detail": "a giant drain under the Atlantic Ocean",
+      "wrong_order": "new land connects continents before the hole opens"
+    }
+  },
+  {
+    "id": "school",
+    "url": "https://www.youtube.com/watch?v=ssjokgx0pUQ",
+    "seconds": 75,
+    "practice": null,
+    "note": "Opening for a media literacy session. The presenter keeps a straight face while treating an infant milestone as an education policy problem. Ask the class when they realized the report was satire.",
+    "queries": {
+      "precise": "Onion high school students object permanence",
+      "vague": "deadpan news about something disappearing",
+      "wrong_detail": "college graduates failing a test about invisible objects",
+      "wrong_order": "first the reporter demonstrates the trick then introduces the study"
+    }
+  },
+  {
+    "id": "speedrun",
+    "url": "https://www.youtube.com/watch?v=P7sYuRAiAbg",
+    "seconds": 1014,
+    "practice": null,
+    "note": "Game night notes. I want to follow the route to the End in a timed survival run. Track what has to be collected and how little time the player spends preparing for the last fight.",
+    "queries": {
+      "precise": "Minecraft speedrun Nether portal dragon fight",
+      "vague": "the block game with the timer in the corner",
+      "wrong_detail": "record run through the Nether on a preset map with two players",
+      "wrong_order": "the stronghold is found before entering the Nether"
+    }
+  },
+  {
+    "id": "raccoon",
+    "url": "https://www.youtube.com/watch?v=Iu0XA53WQeM",
+    "seconds": 77,
+    "practice": null,
+    "note": "Saving this for the pet sitter. We may have another visitor on the porch. Watch the getaway at the end before deciding where the bowls should go.",
+    "queries": {
+      "precise": "raccoon takes cat food and runs upright",
+      "vague": "the funny little thief making a hasty exit",
+      "wrong_detail": "a possum running off with dog biscuits on two legs",
+      "wrong_order": "it walks upright to the bowls then crawls away after taking food"
+    }
+  },
+  {
+    "id": "eggs",
+    "url": "https://www.youtube.com/watch?v=iCb8AJ6uNhY",
+    "seconds": 74,
+    "practice": null,
+    "note": "Dorm breakfast experiment. I have a bowl and a microwave but no stove. Save the scramble method for days with early lectures.",
+    "queries": {
+      "precise": "microwave scrambled eggs in one minute",
+      "vague": "quick breakfast without a pan",
+      "wrong_detail": "stirring an omelette in a toaster oven",
+      "wrong_order": "cook the eggs first then crack them into the bowl"
+    }
+  },
+  {
+    "id": "treadmills",
+    "url": "https://www.youtube.com/watch?v=dTAAsCNK7RA",
+    "seconds": 186,
+    "practice": null,
+    "note": "Choreography reference for the spring show. Think about a fixed camera and a set that moves under the performers. Map out the crossings on paper before rehearsal.",
+    "queries": {
+      "precise": "OK Go synchronized treadmill choreography",
+      "vague": "the music video with people sliding sideways",
+      "wrong_detail": "five dancers moving across airport conveyor belts",
+      "wrong_order": "the group bows before starting the routine on the moving belts"
+    }
+  },
+  {
+    "id": "canal",
+    "url": "https://www.youtube.com/watch?v=AMZTLqa_4fE",
+    "seconds": 144,
+    "practice": null,
+    "note": "Venice itinerary. Take the water bus to see the palaces from the canal and leave time for the domed church near the mouth. Compare the waterfront view with the walk back.",
+    "queries": {
+      "precise": "Rick Steves Venice Grand Canal La Salute church",
+      "vague": "the boat ride past grand old buildings",
+      "wrong_detail": "Florence canal cruise past the big white dome",
+      "wrong_order": "tour of the church interior before boarding the water bus"
+    }
+  },
+  {
+    "id": "foldable",
+    "url": "https://www.youtube.com/watch?v=O8FJSjy3bXA",
+    "seconds": 768,
+    "practice": null,
+    "note": "For the consumer protection column I want a concrete example of a bargain that should raise questions. Compare the phone behind the gold covering with the product the marketing promised.",
+    "queries": {
+      "precise": "Escobar folding phone gold covering Samsung",
+      "vague": "the gadget that turned out to be something else",
+      "wrong_detail": "a cheap gold flip phone hiding an iPhone",
+      "wrong_order": "the gold skin comes off before the reviewer shows the advertised device"
+    }
+  }
+]
