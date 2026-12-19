@@ -48,13 +48,15 @@ can briefly reflect the previous version until a scan finishes.
 Ask a question or supply keywords. Search folds case and accents, groups
 English word forms such as `children` and `child`, and considers synonyms.
 For unfamiliar words it also checks spelling, including transposed letters.
-Ranking rewards matching more query terms, filename matches and less common
-words. It discounts synonyms and spelling corrections. Ambiguous words may
-match several meanings.
+Ranking rewards matching more query terms, nearby words in query order,
+filename matches and less common words. It discounts synonyms and spelling
+corrections. Ambiguous words may match several meanings. When a vault is
+specified, only that vault influences spelling corrections and scores.
 
 Queries accept up to 512 characters and 24 distinct search terms. The default
 is 10 results and the maximum is 50. Scores are relative to the query. The
-line number starts at 1 and is null for a filename-only match. Use the
+line number points to the matching passage, starts at 1 and is null for a
+filename-only match. Use the
 returned `vault` and `path` with `read_file` to read the full text.
 
 ### Daily notes

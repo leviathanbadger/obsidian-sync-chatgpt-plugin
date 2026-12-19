@@ -23,7 +23,10 @@ struct Score {
 }
 
 impl Index {
-    fn variants(&self, word: &str) -> BTreeMap<String, f64> {
+    fn variants(&self, word: &str, vault: Option<&str>) -> BTreeMap<String, f64> {
+        let in_scope = |form: &str| {
+            vault.is_none_or(|name| self.postings[form].keys().any(|file| file.vault == name))
+        };
         let mut weights = BTreeMap::<String, f64>::new();
         let mut expand = |root: &str, weight: f64| {
             if let Some(forms) = self.forms.get(root) {
@@ -47,14 +50,16 @@ impl Index {
         let len = word.chars().count();
         if (4..=32).contains(&len)
             && word.chars().all(char::is_alphabetic)
-            && !weights.values().any(|&weight| weight >= 0.88)
+            && !weights
+                .iter()
+                .any(|(form, &weight)| weight >= 0.88 && in_scope(form))
         {
             let max_edits = if len >= 8 { 2 } else { 1 };
             let mut nearby = Vec::new();
-            for candidate in self.forms.keys() {
+            for (candidate, forms) in &self.forms {
                 if len.abs_diff(candidate.chars().count()) <= max_edits {
                     let edits = strsim::osa_distance(word, candidate);
-                    if edits <= max_edits {
+                    if edits <= max_edits && forms.iter().any(|form| in_scope(form)) {
                         nearby.push((edits, candidate));
                     }
                 }
@@ -70,6 +75,41 @@ impl Index {
         weights
     }
 
+    /// Use all occurrences, not just the first mention of a common word.
+    /// A close pair in query order also gives a useful anchor for the excerpt.
+    fn boost_passage(&self, file: &FileId, score: &mut Score) {
+        let mut strongest = 0.0;
+        let mut total = 0.0;
+        for pair in score.matched.windows(2) {
+            if pair[0] == pair[1] {
+                continue;
+            }
+            let left = &self.postings[&pair[0]][file].offsets;
+            let right = &self.postings[&pair[1]][file].offsets;
+            let mut before = left.iter().copied().peekable();
+            let mut start = None;
+            let mut best = 0.0_f64;
+            for &end in right {
+                while before.peek().is_some_and(|&pos| pos < end) {
+                    start = before.next();
+                }
+                let Some(pos) = start else { continue };
+                let gap = (end - pos).saturating_sub(pair[0].len());
+                if gap > 96 {
+                    continue;
+                }
+                let weight = 1.0 / (1.0 + gap as f64 / 12.0);
+                best = best.max(weight);
+                if weight > strongest {
+                    strongest = weight;
+                    score.offset = Some(pos);
+                }
+            }
+            total += best;
+        }
+        score.value *= 1.0 + total / score.matched.len() as f64;
+    }
+
     /// Score each query concept once per file. BM25 frequency saturation and
     /// length normalization prevent large, repetitive files dominating results.
     pub fn search(
@@ -82,17 +122,25 @@ impl Index {
             return Err("Use a result limit between 1 and 50");
         }
         let terms = query_words(query)?;
-        let n = self.docs.len() as f64;
-        let average = (self.total_len as f64 / n.max(1.0)).max(1.0);
+        let (count, length) = match vault {
+            None => (self.docs.len(), self.total_len),
+            Some(name) => self
+                .docs
+                .iter()
+                .filter(|(file, _)| file.vault == name)
+                .fold((0, 0), |(count, len), (_, doc)| (count + 1, len + doc.len)),
+        };
+        let n = count as f64;
+        let average = (length as f64 / n.max(1.0)).max(1.0);
         let mut scores = HashMap::<&FileId, Score>::new();
         for word in &terms {
             let mut best = HashMap::new();
-            for (form, weight) in self.variants(word) {
+            for (form, weight) in self.variants(word, vault) {
                 for (file, posting) in &self.postings[&form] {
                     if vault.is_some_and(|name| file.vault != name) {
                         continue;
                     }
-                    let tf = posting.count as f64;
+                    let tf = posting.offsets.len() as f64;
                     let norm = 0.4 + 0.6 * self.docs[file].len as f64 / average;
                     let title = if posting.title { 2.0 } else { 0.0 };
                     let value = weight * (title + tf * 2.2 / (tf + 1.2 * norm));
@@ -100,7 +148,7 @@ impl Index {
                         .entry(file.as_ref())
                         .or_insert((0.0, None, String::new()));
                     if value > current.0 {
-                        *current = (value, posting.first, form.clone());
+                        *current = (value, posting.offsets.first().copied(), form.clone());
                     }
                 }
             }
@@ -117,7 +165,8 @@ impl Index {
             }
         }
         let mut ranked: Vec<_> = scores.into_iter().collect();
-        for (_, score) in &mut ranked {
+        for (file, score) in &mut ranked {
+            self.boost_passage(file, score);
             score.value *= score.matched.len() as f64 / terms.len() as f64;
         }
         ranked.sort_unstable_by(|(a, x), (b, y)| y.value.total_cmp(&x.value).then(a.cmp(b)));

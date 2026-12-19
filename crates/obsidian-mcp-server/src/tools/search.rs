@@ -27,7 +27,7 @@ struct Match {
     /// Relative relevance for this query, highest first.
     score: f64,
     matched_terms: Vec<String>,
-    /// One-based line of the strongest text match, null for title-only hits.
+    /// One-based line of the matching passage, null for title-only hits.
     line: Option<usize>,
     snippet: String,
 }

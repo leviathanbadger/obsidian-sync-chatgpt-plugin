@@ -58,3 +58,34 @@ fn replacement_and_deletion_remove_old_postings() {
     assert!(index.search("   ", None, 5).is_err());
     assert!(index.search("query", None, 0).is_err());
 }
+
+#[test]
+fn a_different_vault_cannot_suppress_typo_correction_or_change_scores() {
+    let mut index = Index::default();
+    index.insert(file("One", "A.md"), "bicycle".into());
+    let before = index.search("bicycel", Some("One"), 5).unwrap();
+    assert_eq!(before.len(), 1);
+    index.insert(file("Two", "B.md"), "bicycel was misspelled".into());
+    let after = index.search("bicycel", Some("One"), 5).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(before[0].score, after[0].score);
+}
+
+#[test]
+fn prefers_nearby_terms_and_shows_the_relevant_passage() {
+    let mut index = Index::default();
+    let intro = "flowers ".repeat(80);
+    index.insert(
+        file("One", "A.md"),
+        format!("garden lights garden\n{intro}party"),
+    );
+    index.insert(
+        file("One", "B.md"),
+        format!("garden {intro}lights\ngarden party"),
+    );
+    let hits = index.search("garden party", None, 2).unwrap();
+    assert_eq!(hits[0].file.path, "B.md");
+    assert_eq!(hits[0].line, Some(2));
+    assert!(hits[0].snippet.contains("garden party"));
+    assert!(hits[0].score > hits[1].score);
+}

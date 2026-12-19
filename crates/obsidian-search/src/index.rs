@@ -13,8 +13,7 @@ pub struct FileId {
 
 #[derive(Default)]
 pub(crate) struct Posting {
-    pub count: usize,
-    pub first: Option<usize>,
+    pub offsets: Vec<usize>,
     pub title: bool,
 }
 
@@ -50,8 +49,7 @@ impl Index {
         let mut len = 0;
         for (offset, word) in words(&text) {
             let posting = terms.entry(word).or_default();
-            posting.count += 1;
-            posting.first.get_or_insert(offset);
+            posting.offsets.push(offset);
             len += 1;
         }
         let mut doc = Document {
