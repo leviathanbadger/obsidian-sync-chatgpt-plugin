@@ -6,7 +6,32 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { exportNotes } from "../tools/headless/export.mjs";
+import { atomic, exportNotes } from "../tools/headless/export.mjs";
+
+test("a failed atomic replacement leaves no abandoned copy", t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-atomic-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const target = join(root, "occupied");
+  mkdirSync(target);
+  assert.throws(() => atomic(target, "private"));
+  assert.deepEqual(readdirSync(root), ["occupied"]);
+});
+
+test("a long unchanged export still reports progress while scanning nested notes", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-progress-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "private");
+  const dest = join(root, "output");
+  mkdirSync(join(source, "nested"), { recursive: true });
+  mkdirSync(dest);
+  for (let i = 0; i < 130; i++) writeFileSync(join(source, "nested", i + ".md"), "note");
+  const original = await exportNotes(source, dest);
+  let progress = 0;
+  const same = await exportNotes(source, dest, undefined, () => assert.fail("unexpected write"),
+    () => progress++);
+  assert.equal(original, same);
+  assert.ok(progress >= 3);
+});
 
 test("cancelled export leaves the previous file intact", async t => {
   const root = mkdtempSync(join(tmpdir(), "headless-stop-"));

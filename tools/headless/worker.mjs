@@ -11,7 +11,7 @@ const configured = "/private/configured";
 let lastSuccess = null;
 let revision = null;
 function progress() {
-  writeFileSync("/tmp/worker-progress", String(Date.now()));
+  atomic("/tmp/worker-progress", String(Date.now()));
 }
 let loginAttempt;
 const execute = promisify(execFile);
@@ -122,11 +122,18 @@ async function pull() {
     throw new Error("No sync confirmation");
   }
   progress();
+  let lastProgress = performance.now();
   revision = await exportNotes(replica, "/export", signal, () => {
     // Withdraw the previous confirmation before the first visible mutation.
     if (revision !== null) {
       revision = null;
       report("syncing");
+    }
+  }, () => {
+    // Only actual traversal progress should keep a long export alive.
+    if (performance.now() - lastProgress >= 15_000) {
+      progress();
+      lastProgress = performance.now();
     }
   });
   signal.throwIfAborted();

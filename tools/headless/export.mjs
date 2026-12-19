@@ -9,28 +9,39 @@ import { setImmediate } from "node:timers/promises";
 
 export function atomic(path, data) {
   const tmp = join(dirname(path), ".writing-" + randomUUID());
-  writeFileSync(tmp, data, { flag: "wx", mode: 0o644 });
-  renameSync(tmp, path);
+  let written = false;
+  try {
+    writeFileSync(tmp, data, { flag: "wx", mode: 0o644 });
+    written = true;
+    renameSync(tmp, path);
+  } catch (error) {
+    if (written || error.code !== "EEXIST") rmSync(tmp, { force: true });
+    throw error;
+  }
 }
 
 // Only the worker writes the export. Walk the private replica after ob exits.
 // Ignore all dot directories (including .obsidian), symlinks and non-note files.
 // Match the watcher independently of filesystem ordering or modification times.
 // Hash each relative UTF-8 path, NUL and exact bytes, then hash sorted digests.
-export async function exportNotes(source, target, signal, beforeChange = () => {}) {
+export async function exportNotes(source, target, signal, beforeChange = () => {}, progress = () => {}) {
   const entries = [];
-  await reconcile(source, target, "", signal, beforeChange, entries);
+  const checkpoint = async () => {
+    await setImmediate(undefined, { signal });
+    progress();
+  };
+  await reconcile(source, target, "", checkpoint, beforeChange, entries);
   const hash = createHash("sha256");
   for (const entry of entries.sort(Buffer.compare)) hash.update(entry);
   return hash.digest("hex");
 }
 
-async function reconcile(source, target, prefix, signal, beforeChange, entries) {
+async function reconcile(source, target, prefix, checkpoint, beforeChange, entries) {
   const keep = new Set();
   let processed = 0;
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     // Let Node dispatch termination between atomic writes, even on large exports.
-    if (processed++ % 64 === 0) await setImmediate(undefined, { signal });
+    if (processed++ % 64 === 0) await checkpoint();
     const name = entry.name;
     if (name.startsWith(".") || /[:\\]/.test(name)) continue;
     const from = join(source, name);
@@ -42,7 +53,7 @@ async function reconcile(source, target, prefix, signal, beforeChange, entries) 
         if (old) unlinkSync(to);
         mkdirSync(to);
       }
-      await reconcile(from, to, prefix + name + "/", signal, beforeChange, entries);
+      await reconcile(from, to, prefix + name + "/", checkpoint, beforeChange, entries);
     } else {
       if (!entry.isFile() || !/\.md$/i.test(name)) continue;
       const stat = lstatSync(from);
@@ -60,7 +71,7 @@ async function reconcile(source, target, prefix, signal, beforeChange, entries) 
     keep.add(name);
   }
   for (const name of readdirSync(target)) {
-    if (processed++ % 64 === 0) await setImmediate(undefined, { signal });
+    if (processed++ % 64 === 0) await checkpoint();
     if (!name.startsWith(".") && !keep.has(name)) {
       beforeChange();
       rmSync(join(target, name), { recursive: true });

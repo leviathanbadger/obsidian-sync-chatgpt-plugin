@@ -90,11 +90,13 @@ class WorkerTest(ShutdownTest):
         deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
         cls.image = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
 
-    def worker(self, mode, marker):
+    def worker(self, mode, marker, encrypted=True):
         credentials = self.root / "credentials"
         credentials.mkdir()
         for field, value in (("remoteVaultId", "remote-First"), ("authToken", "session-First"),
                              ("encryptionPassword", "key-First")):
+            if not encrypted and field == "encryptionPassword":
+                continue
             (credentials / field).write_text(value)
         for name in ("export", "status"):
             (self.root / name).mkdir()
@@ -133,6 +135,10 @@ class WorkerTest(ShutdownTest):
         self.assertEqual(status["state"], "unknown")
         self.assertIsNotNone(status["last_success_at"])
         self.assertIsNone(status["export_revision"])
+
+    def test_standard_encryption_without_optional_password(self):
+        status = self.worker("", None, encrypted=False)
+        self.assertIsNotNone(status["last_success_at"])
 
     def test_waits_for_child_cleanup(self):
         status = self.worker("cooperative", "status/active")

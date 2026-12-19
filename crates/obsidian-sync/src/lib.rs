@@ -11,7 +11,7 @@ use jiff::Timestamp;
 use serde::Deserialize;
 
 const MAX_BYTES: u64 = 4096;
-const MAX_AGE_SECONDS: i64 = 120;
+const MAX_AGE_NANOS: i128 = 120_000_000_000;
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -78,7 +78,10 @@ impl Snapshot {
         if observed > now || success.is_some_and(|time| time > observed) {
             return None;
         }
-        let state = if now.as_second() - observed.as_second() >= MAX_AGE_SECONDS {
+        // Compare exact ages. Rounding both timestamps to seconds could reject
+        // a still-fresh worker report almost a second before the sidecar does.
+        let fresh = |time: Timestamp| now.as_nanosecond() - time.as_nanosecond() < MAX_AGE_NANOS;
+        let state = if !fresh(observed) {
             "stale"
         } else {
             match self.state {
@@ -94,7 +97,7 @@ impl Snapshot {
         let export_revision = self.export_revision.filter(|digest| {
             matches!(self.source, Source::Headless)
                 && matches!(state, "synced" | "syncing")
-                && success.is_some_and(|t| now.as_second() - t.as_second() < MAX_AGE_SECONDS)
+                && success.is_some_and(fresh)
                 && digest.len() == 64
                 && digest
                     .bytes()
@@ -167,4 +170,30 @@ fn read_snapshot(dir: &Dir, vault: &str) -> io::Result<Snapshot> {
         return Err(io::ErrorKind::InvalidData.into());
     }
     Ok(serde_json::from_slice(&bytes)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn success_and_observation_expire_at_their_own_exact_deadlines() {
+        let report = |now: &str| {
+            Snapshot {
+                version: 1,
+                vault: "Example".into(),
+                source: Source::Headless,
+                state: State::Syncing,
+                observed_at: "2026-01-01T00:00:01.900Z".into(),
+                last_success_at: Some("2026-01-01T00:00:00.900Z".into()),
+                export_revision: Some("a".repeat(64)),
+            }
+            .validate("Example", now.parse().unwrap())
+            .unwrap()
+        };
+        assert!(report("2026-01-01T00:02:00.899Z").export_revision.is_some());
+        assert!(report("2026-01-01T00:02:00.900Z").export_revision.is_none());
+        assert_eq!(report("2026-01-01T00:02:01.899Z").state, "syncing");
+        assert_eq!(report("2026-01-01T00:02:01.900Z").state, "stale");
+    }
 }

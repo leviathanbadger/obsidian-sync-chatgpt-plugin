@@ -12,7 +12,11 @@ assert.equal(process.env.OBSIDIAN_AUTH_TOKEN, "session-" + name);
 switch (args[0]) {
   case "sync-setup":
     assert.equal(arg("--vault"), id);
-    assert.equal(arg("--password"), "key-" + name);
+    if (fs.existsSync("/credentials/encryptionPassword")) {
+      assert.equal(arg("--password"), "key-" + name);
+    } else {
+      assert.ok(!args.includes("--password"));
+    }
     assert.equal(arg("--device-name"), "mcp-" + name);
     assert.equal(arg("--path"), process.cwd());
     break;
