@@ -484,6 +484,31 @@ cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
 ```
 
+### GitLab CI
+
+[The pipeline](.gitlab-ci.yml) checks application changes on branch pushes
+and merge requests. An open merge request takes precedence over a duplicate
+branch pipeline. Tool-only and benchmark-only changes skip these checks.
+Tags and manual runs from the GitLab UI always run the pipeline.
+
+Use a Linux container runner with the standard image user, network access
+to the package registries, and GitLab 17.2 or later for the
+[new-branch comparison](https://docs.gitlab.com/ci/yaml/#ruleschangescompare_to).
+The jobs require no privileged runner, Docker socket, cluster, vault mounts
+or API credentials.
+
+1. `lint` runs rustfmt and Clippy on the Rust workspace.
+2. In parallel, `build-and-test` runs the locked release tests, builds
+   `obsidian-mcp` and runs both opt-in cache tests against a disposable
+   loopback Redis. The Linux binary is a job artifact with a one-week expiry.
+3. `smoke` downloads that artifact and runs the HTTP and MCP fixture against
+   synthetic vaults. The CI fixture creates temporary links at `/vaults`
+   and `/etc/obsidian-mcp` inside the disposable job container. For local
+   verification use `python -B tests/smoke.py --local-fixture` after building
+   the `obsidian-mcp:local` image.
+
+Deployment remains a separate local operation.
+
 ## Set up a new checkout
 
 Use Docker Desktop with Linux containers, the single-node `docker-desktop`

@@ -1,0 +1,82 @@
+workflow:
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "web" || $CI_COMMIT_TAG'
+    - if: '$CI_PIPELINE_SOURCE == "merge_request_event"'
+      changes: &application
+        - .gitlab-ci.yml
+        - Cargo.toml
+        - Cargo.lock
+        - apps/**/*
+        - crates/**/*
+        - config.example.yaml
+        - tests/smoke.py
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH && $CI_OPEN_MERGE_REQUESTS'
+      when: never
+    # Use the previous commit for normal pushes, and the default branch
+    # when a new branch has no previous commit to compare against.
+    - if: '$CI_PIPELINE_SOURCE == "push" && ($CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH || $CI_COMMIT_BEFORE_SHA !~ /^0+$/)'
+      changes: *application
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH != $CI_DEFAULT_BRANCH && $CI_COMMIT_BEFORE_SHA =~ /^0+$/'
+      changes:
+        compare_to: 'refs/heads/$CI_DEFAULT_BRANCH'
+        paths: *application
+
+stages: [verify, smoke]
+
+.rust:
+  stage: verify
+  image: rust:1.100.1-slim-bookworm
+  interruptible: true
+  variables:
+    CARGO_HOME: "$CI_PROJECT_DIR/.cargo"
+    CARGO_TERM_COLOR: always
+  cache:
+    key:
+      prefix: "$CI_JOB_NAME"
+      files: [Cargo.lock]
+    paths:
+      - .cargo/registry/index/
+      - .cargo/registry/cache/
+
+lint:
+  extends: .rust
+  script:
+    - rustup component add rustfmt clippy
+    - cargo fmt --all --check
+    - cargo clippy --workspace --all-targets --locked -- -D warnings
+
+build-and-test:
+  extends: .rust
+  script:
+    - cargo test --workspace --release --locked
+    - cargo build --release --locked -p obsidian-mcp
+    # The second opt-in test needs the first test's data and a full cache.
+    - apt-get update -qq
+    - apt-get install -y --no-install-recommends redis-server
+    - |
+      export TEST_REDIS_PORT=16379
+      redis-server --bind 127.0.0.1 --port "$TEST_REDIS_PORT" --dir "$(mktemp -d)" \
+        --save "" --appendonly yes --appendfsync always --maxmemory-policy noeviction &
+      redis_pid=$!
+      trap 'kill "$redis_pid" 2>/dev/null || true' EXIT
+      for i in $(seq 1 30); do
+        kill -0 "$redis_pid"
+        if redis-cli -p "$TEST_REDIS_PORT" ping | grep -qx PONG; then break; fi
+        sleep 1
+      done
+      redis-cli -p "$TEST_REDIS_PORT" ping | grep -qx PONG
+      cargo test --release --locked -p obsidian-cache -- --ignored --exact tests::redis_reservations_and_results
+      redis-cli -p "$TEST_REDIS_PORT" CONFIG SET maxmemory 1 | grep -qx OK
+      cargo test --release --locked -p obsidian-cache -- --ignored --exact tests::redis_full_cache
+  artifacts:
+    name: "obsidian-mcp-$CI_COMMIT_SHORT_SHA"
+    paths: [target/release/obsidian-mcp]
+    expire_in: 1 week
+
+smoke:
+  stage: smoke
+  image: python:3.13-slim-bookworm
+  interruptible: true
+  dependencies: [build-and-test]
+  script:
+    - python -B tests/smoke.py --ci-fixture
