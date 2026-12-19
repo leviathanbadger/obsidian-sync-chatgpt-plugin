@@ -315,8 +315,11 @@ Keep credentials out of values and the chart directory.
 
 ## Persistent result cache
 
-Helm enables a private Redis sidecar by default. The reader connects over
-a Unix socket. Redis has no TCP listener, Service or access to the vaults.
+The chart requires Kubernetes 1.29 or later when Redis or Headless is
+enabled. Headless also needs native sidecars enabled. Redis runs as a
+regular container alongside the reader and is enabled by default.
+The reader connects over a Unix socket. Redis has no TCP listener,
+Service or access to the vaults.
 Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 

@@ -34,8 +34,8 @@ timeoutSeconds: 3
 {{- if and $redis.enabled (hasKey $claims $cacheClaim) }}
 {{- fail "Redis needs its own claim, separate from Headless replicas" }}
 {{- end }}
-{{- if and $claims (not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version)) }}
-{{- fail "Headless requires Kubernetes 1.29 or later with native sidecars" }}
+{{- if and (or $claims $redis.enabled) (not (semverCompare ">=1.29-0" .Capabilities.KubeVersion.Version)) }}
+{{- fail "With Redis or Headless enabled, this chart requires Kubernetes 1.29 or later. Headless also requires native sidecars." }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment

@@ -106,11 +106,20 @@ def verify_health(test, call, port, pod):
 
 
 def validate_chart(cli, vaults):
-    def render(entries, **values):
+    def render(entries, *, kube_version=None, **values):
+        version = ["--kube-version", kube_version] if kube_version else []
         return subprocess.run(
-            [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
+            [cli, "template", "fixture", deploy.CHART, *version, "-f", "-"], text=True,
             input=json.dumps({"vaults": entries, **values}), capture_output=True,
         ).returncode
+
+    desktop = [{"name": "Example", "hostPath": "/tmp/example"}]
+    for headless, entries in ((False, desktop), (True, vaults)):
+        for redis in (False, True):
+            options = {"redis": {"enabled": redis}}
+            rejected = render(entries, kube_version="1.28.0", **options) != 0
+            assert rejected == (headless or redis), (headless, redis)
+            assert render(entries, kube_version="1.29.0", **options) == 0
 
     first, second = vaults
     assert render(vaults) == 0
