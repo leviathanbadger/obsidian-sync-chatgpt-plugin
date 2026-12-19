@@ -1,0 +1,188 @@
+"""Exercise the running Compose service from the host with Python's standard library."""
+
+import http.client
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import unittest
+import uuid
+
+
+def docker(*args):
+    return subprocess.check_output(
+        ["docker", *args], cwd=Path(__file__).resolve().parents[1], text=True,
+        stderr=subprocess.STDOUT if args[0] == "logs" else None,
+    ).strip()
+
+
+class LocalMcp(unittest.TestCase):
+    def test_read_only_mounts(self):
+        container = docker("compose", "ps", "-q", "mcp")
+        self.assertTrue(container, "Start the service with docker compose up -d --build")
+        self.assertEqual(docker("port", container, "8765/tcp"), "127.0.0.1:8765")
+        mounts = json.loads(docker("inspect", "--format", "{{json .Mounts}}", container))
+        targets = [m["Destination"] for m in mounts]
+        self.assertIn("/etc/obsidian-mcp/config.yaml", targets)
+        self.assertTrue(any(path.startswith("/vaults/") for path in targets))
+        for mount in mounts:
+            self.assertEqual(mount["Type"], "bind")
+            self.assertFalse(mount["RW"], mount["Destination"])
+
+    def test_rejects_browser_origins(self):
+        connection = http.client.HTTPConnection("127.0.0.1", 8765, timeout=5)
+        self.addCleanup(connection.close)
+        connection.request("POST", "/mcp", json.dumps({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {},
+        }), {
+            "Origin": "https://example.invalid",
+            "Accept": "application/json, text/event-stream",
+            "Content-Type": "application/json",
+            "MCP-Protocol-Version": "2025-11-25",
+        })
+        self.assertEqual(connection.getresponse().status, 403)
+
+    def connect_mcp(self, port=8765):
+        version = "2025-11-25"
+        headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        self.addCleanup(connection.close)
+
+        def rpc(method, params):
+            message = {"jsonrpc": "2.0", "method": method, "params": params}
+            if not method.startswith("notifications/"):
+                message["id"] = uuid.uuid4().hex
+            connection.request("POST", "/mcp", json.dumps(message), headers)
+            response = connection.getresponse()
+            body = response.read()
+            if "id" not in message:
+                self.assertEqual(response.status, 202)
+                return
+            self.assertEqual(response.status, 200, body)
+            reply = json.loads(body)
+            self.assertEqual(reply["id"], message["id"])
+            return reply
+
+        init = rpc("initialize", {
+            "protocolVersion": version,
+            "capabilities": {},
+            "clientInfo": {"name": "local-smoke", "version": "1"},
+        })["result"]
+        self.assertEqual(init["protocolVersion"], version)
+        self.assertIn("tools", init["capabilities"])
+        headers["MCP-Protocol-Version"] = version
+        rpc("notifications/initialized", {})
+        tools = rpc("tools/list", {})["result"]["tools"]
+        self.assertEqual({tool["name"] for tool in tools}, {
+            "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note", "read_files"
+        })
+        for tool in tools:
+            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertFalse(tool["annotations"]["openWorldHint"])
+
+        def call(name, **arguments):
+            return rpc("tools/call", {"name": name, "arguments": arguments})["result"]
+
+        return call
+
+    def test_live_vaults(self):
+        call = self.connect_mcp()
+        names = call("list_vaults")["structuredContent"]["vaults"]
+        self.assertTrue(names)
+        for name in names:
+            page = call("list_directory", vault=name, limit=1)["structuredContent"]
+            self.assertLessEqual(len(page["entries"]), 1)
+            self.assertTrue(call("read_file", vault=name, path=".obsidian/app.json")["isError"])
+
+    def test_probe(self):
+        call = self.connect_mcp()
+
+        def probe(arguments):
+            return call("echo_probe", **arguments)
+
+        nonce = uuid.uuid4().hex
+        receipts = set()
+        for _ in range(2):
+            result = probe({"nonce": nonce})["structuredContent"]
+            self.assertEqual(result["nonce"], nonce)
+            self.assertEqual(uuid.UUID(result["receipt_id"]).version, 4)
+            receipts.add(result["receipt_id"])
+        self.assertEqual(len(receipts), 2)
+        for invalid in ({}, {"nonce": 1}, {"nonce": " "}, {"nonce": "x" * 65},
+                        {"nonce": nonce, "extra": True}):
+            result = probe(invalid)
+            self.assertTrue(result["isError"])
+            self.assertNotIn("structuredContent", result)
+
+        logs = docker("compose", "logs", "--no-log-prefix", "--no-color", "mcp")
+        self.assertNotIn(nonce, logs)
+        for receipt in receipts:
+            self.assertRegex(logs, rf"(?m)^timestamp=\d+ receipt_id={receipt}$")
+            print("Matched receipt", receipt)
+
+    def test_fixture_reads(self):
+        # Exercise the deployed image on synthetic data. Never create notes in a real vault.
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        config = root / "config.yaml"
+        config.write_text("vaults: [Example]\n", encoding="utf-8")
+        vault = root / "vaults" / "Example"
+        settings = vault / ".obsidian"
+        settings.mkdir(parents=True)
+        (settings / "daily-notes.json").write_text('{"folder":"Daily Notes"}', encoding="utf-8")
+        (root / "vaults" / "Other" / ".obsidian").mkdir(parents=True)
+        (vault / "Daily Notes").mkdir()
+        path = "Daily Notes/2024-02-29.md"
+        text = "Synthetic note " + uuid.uuid4().hex
+        (vault / path).write_text(text, encoding="utf-8")
+        (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
+        (vault / "other.txt").write_text("second", encoding="utf-8")
+
+        image = docker("compose", "images", "-q", "mcp")
+        container = docker(
+            "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",
+            "--mount", f"type=bind,source={config},target=/etc/obsidian-mcp/config.yaml,readonly",
+            "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly", image,
+        )
+        self.addCleanup(docker, "stop", "-t", "1", container)
+        port = int(docker("port", container, "8765/tcp").rsplit(":", 1)[1])
+        call = self.connect_mcp(port)
+        self.assertEqual(call("list_vaults")["structuredContent"]["vaults"], ["Example"])
+        self.assertTrue(call("list_directory", vault="Other")["isError"])
+
+        def read(name, **parameters):
+            return call(name, vault="Example", **parameters)["structuredContent"]
+
+        page = read("list_directory", limit=1)
+        self.assertEqual(page["entries"], [{"path": "Daily Notes", "is_directory": True}])
+        page = read("list_directory", offset=page["next_offset"])
+        self.assertEqual([e["path"] for e in page["entries"]], ["large.txt", "other.txt"])
+        self.assertIsNone(page["next_offset"])
+        self.assertEqual(read("list_directory", path="Daily Notes")["entries"][0]["path"], path)
+        expected = {"path": path, "content": text}
+        self.assertEqual(read("read_file", path=path), expected)
+        self.assertEqual(read("read_daily_note", date="2024-02-29"), expected)
+        paths = [path, "missing.md", "../config.yaml", ".obsidian/daily-notes.json", "other.txt"]
+        files = read("read_files", paths=paths)["files"]
+        self.assertEqual([item["path"] for item in files], paths)
+        self.assertEqual(files[0], expected)
+        for item in files[1:4]:
+            self.assertIn("error", item)
+            self.assertNotIn("content", item)
+        self.assertEqual(files[4]["content"], "second")
+        batch = read("read_files", paths=["large.txt"] * 5)["files"]
+        self.assertIn("content", batch[3])
+        self.assertIn("error", batch[4])
+        for name, params in [
+            ("read_files", {"paths": []}), ("read_files", {"paths": [path] * 17}),
+            ("read_daily_note", {"date": "2023-02-29"}), ("read_file", {"path": "/etc/passwd"}),
+            ("list_directory", {"path": ".."}), ("list_directory", {"limit": 0}),
+        ]:
+            self.assertTrue(call(name, vault="Example", **params)["isError"])
+        self.assertEqual(docker("logs", container), "")
+
+
+if __name__ == "__main__":
+    unittest.main(verbosity=2)

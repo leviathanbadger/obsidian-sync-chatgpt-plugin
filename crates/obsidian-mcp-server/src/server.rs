@@ -1,0 +1,129 @@
+use std::sync::Arc;
+
+use obsidian_vaults::{MountedVaults, Vault, VaultError};
+use rmcp::{
+    Json, ServerHandler,
+    handler::server::wrapper::Parameters,
+    model::{ServerCapabilities, ServerConfig},
+    tool, tool_handler, tool_router,
+};
+
+use crate::tools::{
+    directory::{DirectoryPage, ListDirectory},
+    echo_probe::{Probe, Receipt},
+    files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
+    vaults::VaultList,
+};
+
+/// The MCP service shared by all transports.
+#[derive(Clone)]
+pub struct Server {
+    vaults: Arc<MountedVaults>,
+}
+
+impl Server {
+    pub fn new(vaults: MountedVaults) -> Self {
+        Self {
+            vaults: Arc::new(vaults),
+        }
+    }
+
+    // Offload filesystem operations from the HTTP runtime's single async thread.
+    async fn in_vault<T: Send + 'static>(
+        &self,
+        name: String,
+        run: impl FnOnce(&Vault) -> Result<T, String> + Send + 'static,
+    ) -> Result<Json<T>, String> {
+        let vaults = Arc::clone(&self.vaults);
+        tokio::task::spawn_blocking(move || {
+            let vault = vaults
+                .get(&name)
+                .ok_or_else(|| VaultError::UnknownVault.to_string())?;
+            run(vault).map(Json)
+        })
+        .await
+        .map_err(|_| "Vault operation failed".to_string())?
+    }
+}
+
+#[tool_router]
+impl Server {
+    #[tool(
+        description = "List the exact names of configured Obsidian vaults.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn list_vaults(&self) -> Json<VaultList> {
+        Json(VaultList {
+            vaults: self.vaults.keys().cloned().collect(),
+        })
+    }
+
+    #[tool(
+        description = "List one folder in a vault, sorted by path. Omit path for the root. Use next_offset to continue.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_directory(
+        &self,
+        Parameters(request): Parameters<ListDirectory>,
+    ) -> Result<Json<DirectoryPage>, String> {
+        self.in_vault(request.vault.clone(), move |vault| request.run(vault))
+            .await
+    }
+
+    #[tool(
+        description = "Read a UTF-8 text file up to 256 KiB. Use a vault-relative path with / separators.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_file(
+        &self,
+        Parameters(ReadFile { vault, path }): Parameters<ReadFile>,
+    ) -> Result<Json<FileContent>, String> {
+        self.in_vault(vault, move |vault| {
+            let content = vault.read_file(&path).map_err(|e| e.to_string())?;
+            Ok(FileContent { path, content })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read an existing daily note by YYYY-MM-DD using the vault's Obsidian daily note settings.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_daily_note(
+        &self,
+        Parameters(ReadDailyNote { vault, date }): Parameters<ReadDailyNote>,
+    ) -> Result<Json<FileContent>, String> {
+        self.in_vault(vault, move |vault| {
+            let (path, content) = vault.read_daily_note(&date).map_err(|e| e.to_string())?;
+            Ok(FileContent { path, content })
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Read 1-16 UTF-8 files from one vault in input order. Returns content or an error per path. Limit 256 KiB each and 1 MiB total.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn read_files(
+        &self,
+        Parameters(request): Parameters<ReadFiles>,
+    ) -> Result<Json<Batch>, String> {
+        self.in_vault(request.vault.clone(), move |vault| request.run(vault))
+            .await
+    }
+
+    #[tool(
+        description = "Echo a non-sensitive, non-blank nonce of up to 64 characters with a fresh receipt ID.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn echo_probe(&self, Parameters(probe): Parameters<Probe>) -> Result<Json<Receipt>, String> {
+        probe.run().map(Json)
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Server {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+}

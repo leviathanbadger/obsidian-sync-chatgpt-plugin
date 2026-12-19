@@ -1,0 +1,135 @@
+use std::{fs, path::Path};
+
+use obsidian_vaults::{Vault, VaultError, Vaults};
+
+fn mount(root: &Path) -> Vault {
+    Vaults::new(vec!["Notes".into()])
+        .unwrap()
+        .mount(root)
+        .unwrap()
+        .remove("Notes")
+        .unwrap()
+}
+
+#[test]
+fn lists_only_visible_children_and_reads_utf8_verbatim() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::create_dir(root.join("Folder")).unwrap();
+    fs::write(root.join("Folder/α.md"), "title\r\nbody ☀\n").unwrap();
+    fs::write(root.join("A.txt"), "top").unwrap();
+    fs::write(root.join(".env"), "hidden").unwrap();
+    let vault = mount(tmp.path());
+    let entries = vault.list_directory("").unwrap();
+    assert_eq!(entries.len(), 2);
+    assert_eq!(entries[0].path, "A.txt");
+    assert!(!entries[0].is_directory);
+    assert_eq!(entries[1].path, "Folder");
+    assert!(entries[1].is_directory);
+    assert_eq!(
+        vault.list_directory("Folder").unwrap()[0].path,
+        "Folder/α.md"
+    );
+    assert_eq!(vault.read_file("Folder/α.md").unwrap(), "title\r\nbody ☀\n");
+}
+
+#[test]
+fn blocks_paths_outside_the_visible_vault_and_non_text_files() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::write(tmp.path().join("secret"), "outside").unwrap();
+    fs::write(root.join(".obsidian/secret"), "settings").unwrap();
+    fs::write(root.join("binary"), [0, 1]).unwrap();
+    fs::write(root.join("invalid"), [0xff]).unwrap();
+    fs::write(root.join("large"), vec![b'x'; 256 * 1024 + 1]).unwrap();
+    let vault = mount(tmp.path());
+    for path in [
+        "../secret",
+        "/secret",
+        r"C:\secret",
+        r"..\secret",
+        ".obsidian/secret",
+        "./secret",
+        "a:b",
+        "",
+        "foo\0bar",
+    ] {
+        assert_eq!(
+            vault.read_file(path),
+            Err(VaultError::InvalidPath),
+            "{path:?}"
+        );
+    }
+    for path in ["..", ".obsidian", "/etc", "a//b", r"C:\"] {
+        assert!(vault.list_directory(path).is_err());
+    }
+    for path in ["binary", "invalid"] {
+        assert_eq!(vault.read_file(path), Err(VaultError::NotText));
+    }
+    assert_eq!(vault.read_file("large"), Err(VaultError::TooLarge));
+}
+
+#[cfg(unix)]
+#[test]
+fn rejects_symlinks_in_directory_and_file_positions() {
+    use std::os::unix::fs::symlink;
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::write(root.join(".obsidian/private"), "secret").unwrap();
+    symlink(".obsidian", root.join("link")).unwrap();
+    symlink(".obsidian/private", root.join("linked.md")).unwrap();
+    symlink("..", root.join("up")).unwrap();
+    let vault = mount(tmp.path());
+    assert!(vault.list_directory("").unwrap().is_empty());
+    assert!(vault.list_directory("link").is_err());
+    assert!(vault.list_directory("up").is_err());
+    assert!(vault.read_file("link/private").is_err());
+    assert!(vault.read_file("linked.md").is_err());
+}
+
+#[test]
+fn daily_notes_use_real_dates_and_settings_from_startup() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().join("Notes");
+    fs::create_dir_all(root.join(".obsidian")).unwrap();
+    fs::write(root.join("2024-02-29.md"), "default").unwrap();
+    let vault = mount(tmp.path());
+    let settings = root.join(".obsidian/daily-notes.json");
+    fs::write(
+        &settings,
+        r#"{"folder":"Daily Notes","format":"YYYY/MM/YYYY-MM-DD"}"#,
+    )
+    .unwrap();
+    assert_eq!(vault.read_daily_note("2024-02-29").unwrap().1, "default");
+    for date in [
+        "2025-02-29",
+        "20240229",
+        "2024-2-9",
+        "2024-02-29T00:00:00",
+        "../secret",
+    ] {
+        assert_eq!(vault.read_daily_note(date), Err(VaultError::InvalidDate));
+    }
+    let path = "Daily Notes/2024/02/2024-02-29.md";
+    fs::create_dir_all(root.join("Daily Notes/2024/02")).unwrap();
+    fs::write(root.join(path), "custom").unwrap();
+    assert_eq!(
+        mount(tmp.path()).read_daily_note("2024-02-29").unwrap(),
+        (path.into(), "custom".into())
+    );
+    fs::write(&settings, r#"{"folder":"../outside"}"#).unwrap();
+    assert_eq!(
+        mount(tmp.path()).read_daily_note("2024-02-29"),
+        Err(VaultError::InvalidPath)
+    );
+    fs::write(&settings, r#"{"format":"DD MMMM YYYY"}"#).unwrap();
+    let vault = mount(tmp.path());
+    assert_eq!(
+        vault.read_daily_note("2024-02-29"),
+        Err(VaultError::DailySettings)
+    );
+    assert_eq!(vault.read_file("2024-02-29.md").unwrap(), "default");
+}

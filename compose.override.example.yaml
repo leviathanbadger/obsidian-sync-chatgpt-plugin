@@ -1,0 +1,9 @@
+services:
+  mcp:
+    volumes:
+      - type: bind
+        source: ${USERPROFILE}/Obsidian/Example
+        target: /vaults/Example
+        read_only: true
+        bind:
+          create_host_path: false

@@ -1,8 +1,113 @@
 # obsidian-sync-chatgpt-plugin
 
-MCP server for reading (and eventually writing to) Obsidian vaults.
-Not for general/public use, although people are free to host their own versions for ChatGPT to access their own vaults.
-Vaults are hardcoded, configured via yaml files not included in the repository. Changes are not supported without
-restarting the app, and discovery is not an intended feature (now or in the future.)
+A private, read-only Rust MCP server for Obsidian. Each installation specifies
+its vaults in local YAML files. The server never discovers vaults automatically.
 
-Written in rust.
+## Local access
+
+Docker Compose publishes Streamable HTTP at `http://127.0.0.1:8765/mcp`.
+**Any local client that can reach this endpoint can read vault text without
+credentials.** Keep it on loopback. Do not publish it through a tunnel.
+
+## Read-only tools
+
+| Tool | Example arguments | Result |
+| --- | --- | --- |
+| `list_vaults` | `{}` | Configured vault names in sorted order. |
+| `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
+| `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
+| `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
+| `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
+| `echo_probe` | `{"nonce":"local-test"}` | Echoes a non-blank nonce of up to 64 characters with a fresh receipt ID. |
+
+Use exact vault names and vault-relative paths with `/` separators. Directory
+pages default to 100 entries and allow 1 to 500. Pass `next_offset` as
+`offset` to continue until `next_offset` is null.
+
+Reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
+1 to 16 paths from one vault with a 1 MiB total content limit. Oversized
+files return errors without truncation. The tools exclude dot-prefixed entries,
+symlinks, absolute paths and parent traversal. The server logs only a timestamp
+and receipt ID for successful probes. It does not log file contents.
+
+### Daily notes
+
+At startup the server reads the core Daily Notes plugin's `folder` and
+`format` from each vault's `.obsidian/daily-notes.json`. The default is
+`YYYY-MM-DD.md` at the vault root. Numeric patterns containing `YYYY`,
+`MM` and `DD` are supported, including `YYYY/MM/YYYY-MM-DD`. Use
+`read_file` for other formats or third-party plugin layouts. The date
+argument always uses `YYYY-MM-DD`. A missing note returns an error and
+is never created. Restart the service after changing daily note settings.
+
+## Rust workspace
+
+The root `Cargo.toml` defines shared dependencies, package defaults and lints.
+All members use the root `Cargo.lock`. The application opens the configured
+vaults and passes them to the MCP server. The vault library has no MCP or
+HTTP dependency.
+
+| Member | Responsibility |
+| --- | --- |
+| [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
+| [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
+| [crates/obsidian-mcp-server](crates/obsidian-mcp-server/src) | Register MCP tools and define their input schemas, handlers and responses. |
+
+Add a tool under `crates/obsidian-mcp-server/src/tools/` and register it
+in `server.rs`. Keep transport settings in the application's `http.rs` and
+vault-specific rules in `obsidian-vaults`.
+
+Run the Rust checks from the repository root. They work without Docker or
+private configuration. Use `cargo test -p obsidian-vaults` to test one member.
+
+```powershell
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+```
+
+## Set up a new checkout
+
+Use Docker Desktop with Linux containers and Compose. The smoke test also
+needs Python 3. From PowerShell in the repository root, create the local files
+once, skipping any that already exist.
+
+```powershell
+if (!(Test-Path config.yaml)) { Copy-Item config.example.yaml config.yaml }
+if (!(Test-Path compose.override.yaml)) { Copy-Item compose.override.example.yaml compose.override.yaml }
+```
+
+1. In `compose.override.yaml`, add one read-only bind per vault. Set `source`
+   to the existing host directory and `target` to `/vaults/<name>`. The example
+   uses `${USERPROFILE}/Obsidian/Example`. Keep `create_host_path: false` so a
+   typo cannot create a directory on the host.
+2. In `config.yaml`, list the matching names under `vaults`, one per entry.
+   Use the final component of each container target, such as `Example`.
+   Each configured directory must contain an accessible `.obsidian` directory.
+
+Git ignores both local files. Docker excludes them from the image build.
+Compose loads the override automatically and mounts `config.yaml` read-only
+at `/etc/obsidian-mcp/config.yaml`.
+
+## Run and verify
+
+```powershell
+docker compose up -d --build
+python tests/smoke.py
+```
+
+The image build runs the workspace tests. The smoke test checks the live
+mount flags, vault listings, tool annotations and probe receipts. It runs
+a second temporary container on a random loopback port with synthetic
+notes for file reads, pagination, daily notes, batch limits and error cases.
+This verifies local operation only. ChatGPT and tunnel access remain untested.
+
+After editing either YAML file, recreate the service to apply the changes.
+
+```powershell
+docker compose up -d --force-recreate
+```
+
+Inspect the receipt log with `docker compose logs mcp`. Stop and remove the
+local service with `docker compose down`. The host vaults and YAML files remain
+in place.

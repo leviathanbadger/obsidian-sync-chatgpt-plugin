@@ -1,0 +1,18 @@
+services:
+  mcp:
+    build: .
+    environment:
+      MCP_BIND_IP: 0.0.0.0
+    ports:
+      - "127.0.0.1:8765:8765"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - type: bind
+        source: ./config.yaml
+        target: /etc/obsidian-mcp/config.yaml
+        read_only: true
+        bind:
+          create_host_path: false

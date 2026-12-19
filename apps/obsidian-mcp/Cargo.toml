@@ -1,0 +1,18 @@
+[package]
+name = "obsidian-mcp"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+obsidian-mcp-server.workspace = true
+obsidian-vaults.workspace = true
+
+axum.workspace = true
+rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
+serde.workspace = true
+tokio.workspace = true
+yaml_serde.workspace = true
+
+[lints]
+workspace = true

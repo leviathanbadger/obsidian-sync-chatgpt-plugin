@@ -1,0 +1,8 @@
+*
+!Cargo.toml
+!Cargo.lock
+!config.example.yaml
+!apps/**/Cargo.toml
+!apps/**/*.rs
+!crates/**/Cargo.toml
+!crates/**/*.rs
