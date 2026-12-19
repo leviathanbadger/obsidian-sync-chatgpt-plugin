@@ -122,13 +122,13 @@ impl Graph {
                     .map(ExcerptEdit::hide),
             );
             for (link, raw) in structure.links.iter().enumerate() {
-                let key = (Arc::as_ptr(&raw.target), raw.wiki);
+                let key = Arc::as_ptr(&raw.target);
                 let Some(destination) = resolved
                     .entry(key)
                     .or_insert_with(|| {
                         graph
                             .names
-                            .destination(Some(path), &raw.target, raw.wiki)
+                            .destination(Some(path), &raw.target)
                             .map(Arc::new)
                     })
                     .as_ref()

@@ -129,11 +129,9 @@ impl<'a> View<'a> {
                 .first()
                 .filter(|l| l.source == (0..input.len()))
                 .ok_or(INVALID)?;
-            self.graph
-                .names
-                .destination(source, &link.target, link.wiki)
+            self.graph.names.destination(source, &link.target)
         } else {
-            self.graph.names.destination(source, input, true)
+            self.graph.names.destination(source, input)
         }
         .ok_or(INVALID)?;
         Ok(self.resolution(&dest))

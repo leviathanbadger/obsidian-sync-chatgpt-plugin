@@ -215,7 +215,7 @@ mod tests {
     fn references_are_confined_and_ambiguous_short_links_are_skipped() {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("A");
-        for path in [".obsidian", "Art", "Other"] {
+        for path in [".obsidian", "Art", "Other", "Folder"] {
             fs::create_dir_all(root.join(path)).unwrap()
         }
         for path in [
@@ -235,6 +235,8 @@ mod tests {
             )
             .unwrap();
         }
+        fs::write(root.join("map.png"), b"\x89PNG\r\n\x1a\nroot").unwrap();
+        fs::write(root.join("Folder/map.png"), b"\x89PNG\r\n\x1a\nlocal").unwrap();
         let vaults = Vaults::new(vec!["A".into()])
             .unwrap()
             .mount(tmp.path())
@@ -254,6 +256,20 @@ mod tests {
             );
             source
         };
+        for (target, suffix) in [
+            ("map.png", "root"),
+            ("./map.png", "local"),
+            ("/map.png", "root"),
+        ] {
+            assert!(
+                resolve(target)
+                    .unwrap()
+                    .picture(v)
+                    .unwrap()
+                    .bytes
+                    .ends_with(suffix.as_bytes())
+            );
+        }
         for good in [
             "../Art/a%20b.PNG",
             "/Art/a.png",

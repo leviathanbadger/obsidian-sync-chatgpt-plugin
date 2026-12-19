@@ -9,8 +9,13 @@ pub struct LinkPath<'a> {
 }
 
 impl<'a> LinkPath<'a> {
+    /// Obsidian checks a vault-root match first for both link syntaxes.
+    /// Explicit relative steps and a leading slash have a single destination.
     pub fn candidates(&self) -> impl Iterator<Item = &str> {
-        std::iter::once(self.local.as_str()).chain(self.fallback.filter(|p| *p != self.local))
+        self.fallback
+            .filter(|p| *p != self.local)
+            .into_iter()
+            .chain([self.local.as_str()])
     }
 
     pub fn resolve(source: Option<&str>, path: &'a str) -> Option<Self> {

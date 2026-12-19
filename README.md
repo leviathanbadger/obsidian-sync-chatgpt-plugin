@@ -235,11 +235,14 @@ For a whole note use `get_outline` or `read_file`. The optional input
 `revision` checks the indexed source for `resolve_link` and the specified
 note for the other three tools. All four use the last published scan.
 
-- The reader checks explicit paths first. Folder-qualified Wiki links
-  prefer the vault root. Markdown paths and bare filenames prefer the
-  source directory. A leading slash starts at the vault root. Relative
-  steps must stay inside the vault. After path lookup the reader checks
-  unique suffixes, filenames and YAML aliases, in that order.
+- Obsidian's [New link format](https://obsidian.md/help/settings) controls
+  generated links. The reader accepts all three formats together. Wiki links,
+  Markdown links and local images follow Obsidian's
+  [vault-root precedence](https://forum.obsidian.md/t/absolute-link-path-has-higher-precedence-than-relative-path/69542/2).
+  An unprefixed path tries the vault root, then the source directory, then
+  a unique suffix or filename. Notes also support YAML aliases. Use `./Map`
+  to force a sibling or `/Map` to force the root. Explicit relative steps
+  must stay inside the vault and never fall back to another folder.
 - Missing files return `unresolved`. Ambiguous names return `ambiguous`
   with `candidate_paths`. A unique note can still have a
   `missing_fragment` or `ambiguous_fragment`. Use `candidate_ranges` to

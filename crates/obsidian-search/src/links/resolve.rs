@@ -58,29 +58,17 @@ impl Names {
             .map(|items| choose(items, &format!("{path}.md")))
     }
 
-    fn find(&self, source: Option<&str>, path: &str, wiki: bool) -> Option<Choice> {
+    fn find(&self, source: Option<&str>, path: &str) -> Option<Choice> {
         if path.is_empty() {
             return source.and_then(|s| self.exact(s));
         }
-        let LinkPath { local, fallback } = LinkPath::resolve(source, path)?;
-        let Some(path) = fallback else {
-            return Some(self.exact(&local).unwrap_or(Choice::Missing));
-        };
-        // Folder-qualified Wikilinks are root-first. Markdown destinations
-        // and bare filenames prefer the source directory.
-        let (first, second) = if wiki && path.contains('/') {
-            (path, local.as_str())
-        } else {
-            (local.as_str(), path)
-        };
-        if let Some(found) = self.exact(first) {
+        let link = LinkPath::resolve(source, path)?;
+        if let Some(found) = link.candidates().find_map(|p| self.exact(p)) {
             return Some(found);
         }
-        if first != second
-            && let Some(found) = self.exact(second)
-        {
-            return Some(found);
-        }
+        let Some(path) = link.fallback else {
+            return Some(Choice::Missing);
+        };
         let key = fold(path);
         if let Some(items) = self.short.get(key.rsplit('/').next().unwrap()) {
             let found = if key.contains('/') {
@@ -134,12 +122,7 @@ pub(super) struct Destination {
 }
 
 impl Names {
-    pub(super) fn destination(
-        &self,
-        source: Option<&str>,
-        raw: &str,
-        wiki: bool,
-    ) -> Option<Destination> {
+    pub(super) fn destination(&self, source: Option<&str>, raw: &str) -> Option<Destination> {
         let raw = raw.trim();
         if raw
             .get(..5)
@@ -180,7 +163,7 @@ impl Names {
         if anchor.chars().any(char::is_control) || anchor.len() > 4096 {
             return None;
         }
-        let choice = self.find(source, &path, wiki)?;
+        let choice = self.find(source, &path)?;
         Some(Destination {
             choice,
             fragment: (!anchor.is_empty()).then(|| anchor.to_string()),

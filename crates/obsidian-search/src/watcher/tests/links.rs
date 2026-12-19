@@ -1,6 +1,56 @@
 use super::*;
 
 #[test]
+fn root_collisions_and_explicit_relative_links_agree_across_syntaxes() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    for path in ["Assets", "Folder/Assets"] {
+        fs::create_dir_all(root.join(path)).unwrap();
+    }
+    for path in [
+        "Map.md",
+        "Folder/Map.md",
+        "Assets/map.png",
+        "Folder/Assets/map.png",
+    ] {
+        fs::write(root.join(path), "fixture").unwrap();
+    }
+    let source = "Folder/Home.md";
+    let cases = [
+        ("[[Map]]", "Map.md"),
+        ("[map](Map.md)", "Map.md"),
+        ("[[./Map]]", "Folder/Map.md"),
+        ("[map](./Map.md)", "Folder/Map.md"),
+        ("[[/Map]]", "Map.md"),
+        ("[map](../Map.md)", "Map.md"),
+        ("![[Assets/map.png]]", "Assets/map.png"),
+        ("![map](Assets/map.png)", "Assets/map.png"),
+        ("![[./Assets/map.png]]", "Folder/Assets/map.png"),
+    ];
+    fs::write(root.join(source), cases.map(|(link, _)| link).join("\n")).unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |view| {
+            let rows = view.links(source, None, false, 0, 20)?.links;
+            assert_eq!(rows.len(), cases.len());
+            for (row, (link, expected)) in rows.iter().zip(cases) {
+                assert_eq!(row.resolution.path.as_deref(), Some(expected), "{link}");
+                assert_eq!(
+                    view.resolve(Some(source), link, None)?.path.as_deref(),
+                    Some(expected)
+                );
+            }
+            assert_eq!(view.links("Map.md", None, true, 0, 10)?.links.len(), 4);
+            assert_eq!(
+                view.links("Folder/Map.md", None, true, 0, 10)?.links.len(),
+                2
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
 fn links_follow_files_fragments_and_aliases_in_one_vault() {
     let (tmp, vaults, mut watcher, search) = fixture();
     let root = tmp.path().join("A");
