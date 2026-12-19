@@ -27,11 +27,12 @@ async fn run() -> Result<(), Box<dyn Error>> {
         vaults,
         headless,
         analyzer,
+        metrics,
     } = config::parse(&yaml)?;
     let vaults = vaults.mount(Path::new("/vaults"))?;
 
     let ip = std::env::var("MCP_BIND_IP").unwrap_or_else(|_| "127.0.0.1".into());
-    http::serve(ip.parse()?, vaults, headless, analyzer, shutdown).await?;
+    http::serve(ip.parse()?, vaults, headless, analyzer, metrics, shutdown).await?;
     Ok(())
 }
 

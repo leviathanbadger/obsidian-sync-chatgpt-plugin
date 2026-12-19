@@ -1,4 +1,5 @@
 mod health;
+mod metrics;
 
 use std::{collections::BTreeSet, sync::Arc};
 
@@ -37,6 +38,7 @@ pub struct Server {
     search: WatchedIndex,
     sync_status: StatusReader,
     headless: Arc<BTreeSet<String>>,
+    metrics: Option<Arc<metrics::Metrics>>,
 }
 
 impl Server {
@@ -58,6 +60,7 @@ impl Server {
             search,
             sync_status: StatusReader::default(),
             headless: Arc::default(),
+            metrics: None,
         })
     }
 
@@ -413,6 +416,33 @@ impl Server {
 
 #[tool_handler]
 impl ServerHandler for Server {
+    async fn call_tool(
+        &self,
+        request: rmcp::model::CallToolRequestParams,
+        context: rmcp::service::RequestContext<rmcp::RoleServer>,
+    ) -> Result<rmcp::model::CallToolResponse, rmcp::ErrorData> {
+        use rmcp::{handler::server::tool::ToolCallContext, model::CallToolResponse};
+        let router = Self::tool_router();
+        let measurement = self.metrics.as_ref().map(|metrics| {
+            let tool = router
+                .get(&request.name)
+                .map_or("unknown", |t| t.name.as_ref());
+            let vault = request
+                .arguments
+                .as_ref()
+                .and_then(|args| args.get("vault"));
+            metrics.begin(tool, vault)
+        });
+        let response = router
+            .call(ToolCallContext::new(self, request, context))
+            .await;
+        if let Some(call) = measurement {
+            let ok = matches!(&response, Ok(CallToolResponse::Complete(result)) if !result.is_error.unwrap_or(false));
+            call.finish(ok);
+        }
+        response
+    }
+
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }

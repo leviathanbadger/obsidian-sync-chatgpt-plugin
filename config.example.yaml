@@ -1,6 +1,10 @@
 vaults:
   - Example
 
+# Opt in to a separate, unauthenticated metrics listener on port 9091.
+metrics:
+  enabled: false
+
 # Set false to reuse captions across analysis setting changes in each vault.
 invalidateImageCacheOnSettingsChange: true
 

@@ -2,7 +2,11 @@ use std::{
     collections::BTreeSet, future::IntoFuture, io, net::Ipv4Addr, path::Path, time::Duration,
 };
 
-use axum::{http::StatusCode, routing::get};
+use axum::{
+    http::{StatusCode, header::CONTENT_TYPE},
+    response::IntoResponse,
+    routing::get,
+};
 
 use obsidian_cache::{CacheError, ResultCache};
 use obsidian_mcp_server::Server;
@@ -11,7 +15,7 @@ use obsidian_vaults::MountedVaults;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use tokio::{net::TcpListener, sync::oneshot, time::timeout};
+use tokio::{net::TcpListener, sync::watch, time::timeout};
 
 async fn health(server: Server, check: fn(&Server) -> bool) -> StatusCode {
     if tokio::task::spawn_blocking(move || check(&server))
@@ -35,11 +39,40 @@ async fn cache_health() -> StatusCode {
     .unwrap_or(StatusCode::SERVICE_UNAVAILABLE)
 }
 
+// This listener must never carry the MCP router or grant access to its probes.
+fn metrics_router(server: Server) -> axum::Router {
+    let gate = std::sync::Arc::new(tokio::sync::Semaphore::new(1));
+    axum::Router::new().route(
+        "/metrics",
+        get(move || async move {
+            let permit = gate
+                .try_acquire_owned()
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+            let text = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                server.metrics_text()
+            })
+            .await
+            .ok()
+            .flatten()
+            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            Ok::<_, StatusCode>(
+                (
+                    [(CONTENT_TYPE, "text/plain; version=0.0.4; charset=utf-8")],
+                    text,
+                )
+                    .into_response(),
+            )
+        }),
+    )
+}
+
 pub(super) async fn serve(
     ip: Ipv4Addr,
     vaults: MountedVaults,
     headless: BTreeSet<String>,
     analyzer: Option<obsidian_images::Analyzer>,
+    metrics: bool,
     shutdown: impl Future<Output = ()>,
 ) -> io::Result<()> {
     let status = StatusReader::open(Path::new("/sync-status"))?;
@@ -49,6 +82,14 @@ pub(super) async fn serve(
         result = tokio::task::spawn_blocking(move || Server::with_analysis(vaults,analyzer)) => result??,
     }
     .with_sync_status(status, headless);
+    let (server, monitor) = if metrics {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 9091)).await?;
+        let server = server.with_metrics().map_err(io::Error::other)?;
+        let monitor = axum::serve(listener, metrics_router(server.clone()));
+        (server, Some(monitor))
+    } else {
+        (server, None)
+    };
     let live = server.clone();
     let ready = server.clone();
     let http = StreamableHttpServerConfig::default()
@@ -66,12 +107,22 @@ pub(super) async fn serve(
         .route("/livez", get(move || health(live, Server::live)))
         .route("/readyz", get(move || health(ready, Server::ready)));
     let listener = TcpListener::bind((ip, 8765)).await?;
-    let (stop, stopped) = oneshot::channel();
-    let serving = axum::serve(listener, app)
-        .with_graceful_shutdown(async {
-            let _ = stopped.await;
-        })
-        .into_future();
+    let (stop, mut stopped) = watch::channel(());
+    let mut metrics_stop = stopped.clone();
+    let serving = async move {
+        let main = axum::serve(listener, app).with_graceful_shutdown(async move {
+            let _ = stopped.changed().await;
+        });
+        if let Some(monitor) = monitor {
+            let metrics = monitor.with_graceful_shutdown(async move {
+                let _ = metrics_stop.changed().await;
+            });
+            tokio::try_join!(main.into_future(), metrics.into_future())?;
+            Ok(())
+        } else {
+            main.await
+        }
+    };
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => return result,
