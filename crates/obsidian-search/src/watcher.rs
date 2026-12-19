@@ -19,11 +19,24 @@ struct State {
     status: HashMap<String, IndexStatus>,
 }
 
-/// One watcher per server. Dropping the last handle disconnects the worker.
+// Wake an idle poll immediately. If a scan is in progress, allow it to
+// release the vault handles without waiting indefinitely on a stuck mount.
+struct Worker(mpsc::Sender<mpsc::Sender<()>>);
+
+impl Drop for Worker {
+    fn drop(&mut self) {
+        let (finished, wait) = mpsc::channel();
+        if self.0.send(finished).is_ok() {
+            let _ = wait.recv_timeout(Duration::from_secs(1));
+        }
+    }
+}
+
+/// One watcher per server. Dropping the last handle stops the worker.
 #[derive(Clone)]
 pub struct WatchedIndex {
     state: Arc<RwLock<State>>,
-    _lifetime: mpsc::Sender<()>,
+    _lifetime: Arc<Worker>,
 }
 
 impl WatchedIndex {
@@ -36,17 +49,26 @@ impl WatchedIndex {
         let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.
         watcher.refresh(&vaults);
-        let (sender, receiver) = mpsc::channel();
+        let (sender, receiver) = mpsc::channel::<mpsc::Sender<()>>();
         thread::Builder::new()
             .name("vault-watcher".into())
             .spawn(move || {
-                while let Err(mpsc::RecvTimeoutError::Timeout) = receiver.recv_timeout(interval) {
-                    watcher.refresh(&vaults);
+                loop {
+                    match receiver.recv_timeout(interval) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => watcher.refresh(&vaults),
+                        Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                        Ok(finished) => {
+                            drop(vaults);
+                            drop(watcher);
+                            let _ = finished.send(());
+                            return;
+                        }
+                    }
                 }
             })?;
         Ok(Self {
             state,
-            _lifetime: sender,
+            _lifetime: Arc::new(Worker(sender)),
         })
     }
 

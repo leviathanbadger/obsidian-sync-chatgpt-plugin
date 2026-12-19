@@ -12,7 +12,7 @@ obsidian-vaults.workspace = true
 axum.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 serde.workspace = true
-tokio.workspace = true
+tokio = { workspace = true, features = ["signal", "sync", "time"] }
 yaml_serde.workspace = true
 
 [lints]

@@ -13,10 +13,23 @@ fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIndex) {
         .unwrap();
     let search = WatchedIndex {
         state: Arc::default(),
-        _lifetime: mpsc::channel().0,
+        _lifetime: Arc::new(Worker(mpsc::channel().0)),
     };
     let watcher = Watcher::new(Arc::clone(&search.state));
     (tmp, vaults, watcher, search)
+}
+
+#[test]
+fn final_handle_wakes_the_watcher_and_releases_vaults() {
+    let (_tmp, vaults, ..) = fixture();
+    let vaults = Arc::new(vaults);
+    let weak = Arc::downgrade(&vaults);
+    let index = WatchedIndex::with_interval(vaults, Duration::from_secs(60)).unwrap();
+    let other = index.clone();
+    drop(index);
+    assert!(weak.upgrade().is_some());
+    drop(other);
+    assert!(weak.upgrade().is_none());
 }
 
 #[test]

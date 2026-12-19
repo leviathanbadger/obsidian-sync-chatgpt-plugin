@@ -1,4 +1,4 @@
-use std::{io, net::Ipv4Addr, path::Path};
+use std::{future::IntoFuture, io, net::Ipv4Addr, path::Path, time::Duration};
 
 use obsidian_mcp_server::Server;
 use obsidian_sync::StatusReader;
@@ -6,19 +6,49 @@ use obsidian_vaults::MountedVaults;
 use rmcp::transport::streamable_http_server::{
     StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
 };
-use tokio::net::TcpListener;
+use tokio::{net::TcpListener, sync::oneshot, time::timeout};
 
-pub(super) async fn serve(ip: Ipv4Addr, vaults: MountedVaults) -> io::Result<()> {
+pub(super) async fn serve(
+    ip: Ipv4Addr,
+    vaults: MountedVaults,
+    shutdown: impl Future<Output = ()>,
+) -> io::Result<()> {
     let status = StatusReader::open(Path::new("/sync-status"))?;
-    let server = Server::new(vaults)?.with_sync_status(status);
+    tokio::pin!(shutdown);
+    let server = tokio::select! {
+        () = &mut shutdown => return Ok(()),
+        result = tokio::task::spawn_blocking(move || Server::new(vaults)) => result??,
+    }
+    .with_sync_status(status);
     let http = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_max_request_body_bytes(64 * 1024)
         .enforce_origin_validation();
+    // Cancel remaining MCP sessions only after HTTP requests have drained.
+    let _sessions = http.cancellation_token.clone().drop_guard();
     let mcp: StreamableHttpService<Server, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(server.clone()), Default::default(), http);
     let app = axum::Router::new().route_service("/mcp", mcp);
     let listener = TcpListener::bind((ip, 8765)).await?;
-    axum::serve(listener, app).await
+    let (stop, stopped) = oneshot::channel();
+    let serving = axum::serve(listener, app)
+        .with_graceful_shutdown(async {
+            let _ = stopped.await;
+        })
+        .into_future();
+    tokio::pin!(serving);
+    tokio::select! {
+        result = &mut serving => return result,
+        () = shutdown => { let _ = stop.send(()); }
+    }
+    // A stalled HTTP body or long-lived connection must not consume the
+    // entire pod grace period before Kubernetes can stop the sidecars.
+    match timeout(Duration::from_secs(5), serving).await {
+        Ok(result) => result,
+        Err(_) => {
+            eprintln!("obsidian-mcp: HTTP drain deadline reached");
+            Ok(())
+        }
+    }
 }
