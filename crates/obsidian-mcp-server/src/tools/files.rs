@@ -2,6 +2,10 @@ use obsidian_vaults::Vault;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
+pub(super) const MAX_FILES: usize = 16;
+pub(super) const MAX_BATCH_BYTES: usize = 1024 * 1024;
+pub(super) const BATCH_FULL: &str = "Batch exceeds 1 MiB. Retry this file separately.";
+
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFile {
@@ -47,10 +51,10 @@ enum FileResult {
 
 impl ReadFiles {
     pub fn run(self, vault: &Vault) -> Result<Batch, String> {
-        if !(1..=16).contains(&self.paths.len()) {
+        if !(1..=MAX_FILES).contains(&self.paths.len()) {
             return Err("Expected between 1 and 16 paths".into());
         }
-        let mut remaining = 1024 * 1024;
+        let mut remaining = MAX_BATCH_BYTES;
         let files = self
             .paths
             .into_iter()
@@ -61,7 +65,7 @@ impl ReadFiles {
                 }
                 Ok(_) => FileResult::Failure {
                     path,
-                    error: "Batch exceeds 1 MiB. Retry this file separately.".into(),
+                    error: BATCH_FULL.into(),
                 },
                 Err(error) => FileResult::Failure {
                     path,

@@ -188,8 +188,17 @@ impl Vault {
         })
     }
 
-    pub fn read_daily_note(&self, date: &str) -> Result<(String, String), VaultError> {
+    pub fn daily_path(&self, date: &str) -> Result<String, VaultError> {
         let path = self.daily.as_ref().map_err(|e| *e)?.path(date)?;
+        // Reject unsafe settings before returning even an expected missing path.
+        if path.len() > 4096 || !path.split('/').all(visible) {
+            return Err(VaultError::InvalidPath);
+        }
+        Ok(path)
+    }
+
+    pub fn read_daily_note(&self, date: &str) -> Result<(String, String), VaultError> {
+        let path = self.daily_path(date)?;
         let content = self.read_file(&path)?;
         Ok((path, content))
     }

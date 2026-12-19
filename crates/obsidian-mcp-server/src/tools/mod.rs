@@ -1,8 +1,11 @@
+pub(crate) mod daily;
 pub(crate) mod directory;
+pub(crate) mod discovery;
 pub(crate) mod files;
 pub(crate) mod image;
 pub(crate) mod note;
 pub(crate) mod outline;
+mod page;
 pub(crate) mod search;
 pub(crate) mod section;
 pub(crate) mod status;

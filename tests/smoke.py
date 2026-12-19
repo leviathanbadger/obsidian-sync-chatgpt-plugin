@@ -152,6 +152,9 @@ class LocalMcp(unittest.TestCase):
             page = call("list_directory", vault=name, limit=1)["structuredContent"]
             self.assertLessEqual(len(page["entries"]), 1)
             self.assertTrue(call("read_file", vault=name, path=".obsidian/app.json")["isError"])
+            recent = call("list_recent_notes", vault=name, limit=1)["structuredContent"]
+            self.assertEqual(recent["vault"], name)
+            self.assertLessEqual(len(recent["notes"]), 1)
 
     def test_probe(self):
         call = self.connect_mcp()
@@ -281,7 +284,80 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(call(name, vault="Example", **params)["isError"])
         self.check_search(call, vault, path)
         self.check_sections(call, vault)
+        self.check_discovery(call, vault)
         self.assertEqual(docker("logs", container), "")
+
+    def check_discovery(self, call, vault):
+        def read(tool, **args):
+            return call(tool, vault="Example", **args)["structuredContent"]
+
+        window = dict(start_date="2024-02-28", end_date="2024-03-01")
+        first = read("list_daily_notes", **window, limit=2)
+        self.assertEqual([item["status"] for item in first["days"]], ["missing", "found"])
+        self.assertNotIn("content", first["days"][1])
+        last = read("list_daily_notes", **window, cursor=first["next_cursor"])
+        self.assertIsNone(last["next_cursor"])
+        self.assertEqual(last["days"], [{"date": "2024-03-01", "path": "Daily Notes/2024-03-01.md",
+                                         "status": "missing"}])
+        days = read("read_daily_notes", **window)["days"]
+        self.assertEqual(days[1]["revision"], first["days"][1]["revision"])
+        self.assertEqual(days[1]["content"], read("read_daily_note", date="2024-02-29")["content"])
+        self.assertFalse((vault / last["days"][0]["path"]).exists())
+
+        folder = vault / "Daily Notes"
+        for i in range(1, 6):
+            (folder / f"2024-03-0{i}.md").write_bytes(b"x" * (256 * 1024))
+        (folder / "2024-03-06.md").write_bytes(b"\xff")
+        (folder / "2024-03-07.md").write_bytes(b"x" * (256 * 1024 + 1))
+        (folder / "2024-03-08.md").write_bytes(b"")
+        days = read("read_daily_notes", start_date="2024-03-01", end_date="2024-03-16")["days"]
+        self.assertEqual(len(days), 16)
+        self.assertEqual(sum(len(d.get("content", "")) for d in days), 1024 * 1024)
+        self.assertIn("1 MiB", days[4]["error"])
+        self.assertIn("UTF-8", days[5]["error"])
+        self.assertIn("256 KiB", days[6]["error"])
+        self.assertEqual(days[7]["content"], "")
+
+        for tool, args in [
+            ("read_daily_notes", dict(start_date="2024-03-01", end_date="2024-03-17")),
+            ("list_daily_notes", dict(start_date="2024-03-01", end_date="2024-02-29")),
+            ("list_daily_notes", dict(window, limit=32)), ("read_daily_notes", dict(window, create=True)),
+            ("find_notes", dict(query=" ")), ("find_notes", dict(query="a", limit=51)),
+            ("list_recent_notes", dict(since="2024-02-28T00:00:00")),
+            ("list_recent_notes", dict(cursor="invalid")),
+        ]:
+            self.assertTrue(call(tool, vault="Example", **args)["isError"])
+
+        note = vault / "Notes.md"
+        note.write_text("---\naliases: [Café]\ntitle: Log\n---\nbodyonly", encoding="utf-8")
+        (vault / "New" / "Names.md").write_text("---\nalias: Café\n---\n# Plan", encoding="utf-8")
+
+        def wait_for(count):
+            deadline = time.monotonic() + 15
+            while len(read("find_notes", query="cafe")["notes"]) != count:
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+
+        wait_for(2)
+        self.assertEqual(read("find_notes", query="bodyonly")["notes"], [])
+        self.assertEqual(read("find_notes", query="Hidden")["notes"], [])
+        cursor = read("find_notes", query="cafe", limit=1)["next_cursor"]
+        self.assertTrue(cursor)
+        page = read("find_notes", query="cafe", cursor=cursor)
+        self.assertIsNone(page["next_cursor"])
+        item, = page["notes"]
+        self.assertEqual((item["path"], item["title"], item["aliases"]), ("Notes.md", "Log", ["Café"]))
+        self.assertTrue(call("find_notes", vault="Example", query="Log", cursor=cursor)["isError"])
+        self.assertTrue(call("list_recent_notes", vault="Example", cursor=cursor)["isError"])
+        recent = read("list_recent_notes", limit=1)
+        stamp = recent["notes"][0]["modified_at"]
+        self.assertNotIn(recent["notes"][0], read("list_recent_notes", before=stamp)["notes"])
+        self.assertIn(recent["notes"][0], read("list_recent_notes", since=stamp)["notes"])
+        second = read("list_recent_notes", limit=1, cursor=recent["next_cursor"])
+        self.assertNotEqual(second["notes"][0]["path"], recent["notes"][0]["path"])
+        note.unlink()
+        wait_for(1)
+        self.assertTrue(call("find_notes", vault="Example", query="cafe", cursor=cursor)["isError"])
 
     def check_sections(self, call, vault):
         name = "Plan.md"

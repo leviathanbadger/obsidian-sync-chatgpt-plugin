@@ -13,6 +13,14 @@ pub(super) struct DailyNotes {
     format: String,
 }
 
+pub fn parse_date(date: &str) -> Result<Date, VaultError> {
+    let parsed = date.parse::<Date>().map_err(|_| VaultError::InvalidDate)?;
+    if date.len() != 10 || parsed.to_string() != date {
+        return Err(VaultError::InvalidDate);
+    }
+    Ok(parsed)
+}
+
 impl DailyNotes {
     pub(super) fn load(settings: &Dir) -> Result<Self, VaultError> {
         let name = "daily-notes.json";
@@ -28,10 +36,7 @@ impl DailyNotes {
     }
 
     pub(super) fn path(&self, date: &str) -> Result<String, VaultError> {
-        let parsed = date.parse::<Date>().map_err(|_| VaultError::InvalidDate)?;
-        if date.len() != 10 || parsed.to_string() != date {
-            return Err(VaultError::InvalidDate);
-        }
+        parse_date(date)?;
         let pattern = if self.format.is_empty() {
             "YYYY-MM-DD"
         } else {

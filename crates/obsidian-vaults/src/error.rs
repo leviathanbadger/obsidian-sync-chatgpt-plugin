@@ -15,6 +15,8 @@ pub enum VaultError {
     InvalidPath,
     #[error("Entry not found or inaccessible")]
     Inaccessible,
+    #[error("Entry not found or inaccessible")]
+    Missing,
     #[error("Expected a regular UTF-8 text file")]
     NotText,
     #[error("File exceeds the 256 KiB read limit")]
@@ -26,7 +28,11 @@ pub enum VaultError {
 }
 
 impl From<std::io::Error> for VaultError {
-    fn from(_: std::io::Error) -> Self {
-        Self::Inaccessible
+    fn from(error: std::io::Error) -> Self {
+        if error.kind() == std::io::ErrorKind::NotFound {
+            Self::Missing
+        } else {
+            Self::Inaccessible
+        }
     }
 }

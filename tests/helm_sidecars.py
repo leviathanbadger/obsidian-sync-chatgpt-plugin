@@ -59,6 +59,9 @@ def verify_health(test, call, port, pod):
             ("list_directory", {}), ("read_file", {"path": path}),
             ("read_files", {"paths": [path]}), ("read_daily_note", {"date": "2024-02-29"}),
             ("get_note_info", {"path": path}), ("search_notes", {"query": "Synthetic"}),
+            ("find_notes", {"query": "Example"}), ("list_recent_notes", {}),
+            ("list_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
+            ("read_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("read_image", {"path": "Notes/Test.png"}), ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
         ]:
             result = call(tool, vault="First", **args)
@@ -232,6 +235,18 @@ def main():
             daily = read("read_daily_note", date="2024-02-29")
             assert daily == read("read_file", path=path)
             assert daily["content"] == ("Nested Second" if nested else "Root First")
+            window = dict(start_date="2024-02-28", end_date="2024-03-01")
+            for tool in ["list_daily_notes", "read_daily_notes"]:
+                days = read(tool, **window)["days"]
+                assert [d["status"] for d in days] == ["missing", "found", "missing"]
+                assert days[1]["path"] == path
+                if tool == "read_daily_notes":
+                    assert days[1]["content"] == daily["content"]
+                else:
+                    assert "content" not in days[1]
+            found, = read("find_notes", query="Example")["notes"]
+            assert found["path"] == "Notes/Example.md" and found["revision"] == outline["revision"]
+            assert len(read("list_recent_notes")["notes"]) == (3 if nested else 2)
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
         verify_health(test, call, port, target)
