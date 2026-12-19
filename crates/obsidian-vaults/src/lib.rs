@@ -8,5 +8,5 @@ mod vaults;
 
 pub use error::VaultError;
 pub use note::{NoteInfo, content_revision};
-pub use vault::{Entry, FileStamp, Vault};
+pub use vault::{Entry, FileStamp, Snapshot, Vault};
 pub use vaults::{MountedVaults, Vaults};

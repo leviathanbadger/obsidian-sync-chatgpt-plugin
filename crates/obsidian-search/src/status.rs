@@ -1,0 +1,62 @@
+use std::time::{Duration, Instant, SystemTime};
+
+/// Per-vault progress of the local reader. No remote Sync state is inferred.
+#[derive(Clone, Debug)]
+pub struct IndexStatus {
+    pub last_scan_at: SystemTime,
+    pub last_complete_scan_at: Option<SystemTime>,
+    pub last_audit_at: Option<SystemTime>,
+    pub generation: u64,
+    pub eligible_files: usize,
+    pub failures: usize,
+    finished: Instant,
+}
+
+impl IndexStatus {
+    pub(crate) fn after_scan(
+        previous: Option<&Self>,
+        eligible_files: usize,
+        failures: usize,
+        audit: bool,
+        changed: bool,
+    ) -> Self {
+        let now = SystemTime::now();
+        let mut status = Self {
+            last_scan_at: now,
+            last_complete_scan_at: previous.and_then(|s| s.last_complete_scan_at),
+            last_audit_at: previous.and_then(|s| s.last_audit_at),
+            generation: previous.map_or(0, |s| s.generation),
+            eligible_files,
+            failures,
+            finished: Instant::now(),
+        };
+        if failures == 0 {
+            if changed || previous.is_none_or(|s| s.failures > 0) {
+                status.generation += 1;
+            }
+            status.last_complete_scan_at = Some(now);
+            if audit {
+                status.last_audit_at = Some(now);
+            }
+        }
+        status
+    }
+
+    /// Use a monotonic clock so a wall clock adjustment cannot hide a stalled scan.
+    pub fn stale(&self) -> bool {
+        self.failures > 0 || self.finished.elapsed() >= Duration::from_secs(60)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stalled_watcher_cannot_report_fresh_forever() {
+        let mut status = IndexStatus::after_scan(None, 0, 0, true, false);
+        assert!(!status.stale());
+        status.finished -= Duration::from_secs(61);
+        assert!(status.stale());
+    }
+}

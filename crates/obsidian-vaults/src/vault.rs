@@ -21,8 +21,15 @@ pub struct Entry {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub struct FileStamp {
-    modified: Option<SystemTime>,
+    modified: SystemTime,
     size: u64,
+}
+
+/// Visible, size-eligible candidates plus any incomplete directory walks or stats.
+#[derive(Default)]
+pub struct Snapshot {
+    pub files: Vec<(String, FileStamp)>,
+    pub failures: usize,
 }
 
 fn visible(name: &str) -> bool {
@@ -94,30 +101,44 @@ impl Vault {
         Ok(entries)
     }
 
-    /// Include only accessible, size-eligible files. During a rename a directory
-    /// may disappear mid-walk; the next poll will revisit its replacement.
-    pub fn snapshot(&self) -> Vec<(String, FileStamp)> {
-        let mut folders = vec![String::new()];
-        let mut files = Vec::new();
+    /// An incomplete traversal must not look like a successful empty scan.
+    pub fn snapshot(&self) -> Snapshot {
+        self.snapshot_from(String::new())
+    }
+
+    fn snapshot_from(&self, root: String) -> Snapshot {
+        let mut folders = vec![root];
+        let mut snapshot = Snapshot::default();
         while let Some(folder) = folders.pop() {
-            let _ = self.children(&folder, |entry, handle| {
+            let walk = self.children(&folder, |entry, handle| {
                 if entry.is_directory {
                     folders.push(entry.path);
-                } else if let Ok(meta) = handle.metadata()
-                    && meta.is_file()
-                    && meta.len() <= MAX_BYTES
-                {
-                    files.push((
-                        entry.path,
-                        FileStamp {
-                            modified: meta.modified().ok().map(|time| time.into_std()),
-                            size: meta.len(),
-                        },
-                    ));
+                    return;
                 }
+                let Ok(meta) = handle.metadata() else {
+                    snapshot.failures += 1;
+                    return;
+                };
+                if !meta.is_file() || meta.len() > MAX_BYTES {
+                    return;
+                }
+                let Ok(modified) = meta.modified() else {
+                    snapshot.failures += 1;
+                    return;
+                };
+                snapshot.files.push((
+                    entry.path,
+                    FileStamp {
+                        modified: modified.into_std(),
+                        size: meta.len(),
+                    },
+                ));
             });
+            if walk.is_err() {
+                snapshot.failures += 1;
+            }
         }
-        files
+        snapshot
     }
 
     fn read_with_metadata(
@@ -181,4 +202,19 @@ pub(super) fn read_text(
     }
     let text = String::from_utf8(bytes).map_err(|_| VaultError::NotText)?;
     Ok((text, metadata))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vanished_folder_is_a_walk_failure() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(tmp.path().join("Example/.obsidian")).unwrap();
+        let parent = Dir::open_ambient_dir(tmp.path(), cap_std::ambient_authority()).unwrap();
+        let vault = Vault::open(&parent, "Example").unwrap();
+        assert_eq!(vault.snapshot().failures, 0);
+        assert_eq!(vault.snapshot_from("Gone".into()).failures, 1);
+    }
 }

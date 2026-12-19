@@ -3,8 +3,10 @@
 mod index;
 mod language;
 mod ranking;
+mod status;
 mod watcher;
 
 pub use index::{FileId, Index};
 pub use ranking::Hit;
+pub use status::IndexStatus;
 pub use watcher::WatchedIndex;

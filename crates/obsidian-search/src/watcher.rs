@@ -6,17 +6,23 @@ use std::{
     time::{Duration, Instant},
 };
 
-use obsidian_vaults::{FileStamp, MountedVaults, VaultError};
+use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError, content_revision};
 
-use crate::{FileId, Hit, Index};
+use crate::{FileId, Hit, Index, IndexStatus};
 
 const POLL_INTERVAL: Duration = Duration::from_secs(2);
 const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 
+#[derive(Default)]
+struct State {
+    index: Index,
+    status: HashMap<String, IndexStatus>,
+}
+
 /// One watcher per server. Dropping the last handle disconnects the worker.
 #[derive(Clone)]
 pub struct WatchedIndex {
-    index: Arc<RwLock<Index>>,
+    state: Arc<RwLock<State>>,
     _lifetime: mpsc::Sender<()>,
 }
 
@@ -26,25 +32,20 @@ impl WatchedIndex {
     }
 
     fn with_interval(vaults: Arc<MountedVaults>, interval: Duration) -> io::Result<Self> {
-        let index = Arc::new(RwLock::new(Index::default()));
-        let mut watcher = Watcher {
-            vaults,
-            index: Arc::clone(&index),
-            previous: HashMap::new(),
-            last_audit: Instant::now(),
-        };
+        let state = Arc::new(RwLock::new(State::default()));
+        let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.
-        watcher.refresh();
+        watcher.refresh(&vaults);
         let (sender, receiver) = mpsc::channel();
         thread::Builder::new()
             .name("vault-watcher".into())
             .spawn(move || {
                 while let Err(mpsc::RecvTimeoutError::Timeout) = receiver.recv_timeout(interval) {
-                    watcher.refresh();
+                    watcher.refresh(&vaults);
                 }
             })?;
         Ok(Self {
-            index,
+            state,
             _lifetime: sender,
         })
     }
@@ -55,106 +56,129 @@ impl WatchedIndex {
         vault: Option<&str>,
         limit: usize,
     ) -> Result<Vec<Hit>, &'static str> {
-        self.index
+        self.state
             .read()
             .map_err(|_| "Search index unavailable")?
+            .index
             .search(query, vault, limit)
+    }
+
+    pub fn status(&self, vault: &str) -> Result<IndexStatus, &'static str> {
+        self.state
+            .read()
+            .map_err(|_| "Search index unavailable")?
+            .status
+            .get(vault)
+            .cloned()
+            .ok_or("Unknown vault. Use list_vaults to see configured names.")
+    }
+
+    pub fn indexed_revision(&self, file: &FileId) -> Result<Option<String>, &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        Ok(state
+            .index
+            .docs
+            .get(file)
+            .map(|doc| content_revision(&doc.text)))
     }
 }
 
+#[derive(Clone, Copy)]
+struct Observed {
+    stamp: FileStamp,
+    indexed: bool,
+}
+
 struct Watcher {
-    vaults: Arc<MountedVaults>,
-    index: Arc<RwLock<Index>>,
-    previous: HashMap<FileId, FileStamp>,
+    state: Arc<RwLock<State>>,
+    previous: HashMap<String, HashMap<String, Observed>>,
     last_audit: Instant,
 }
 
 impl Watcher {
-    fn refresh(&mut self) {
+    fn new(state: Arc<RwLock<State>>) -> Self {
+        Self {
+            state,
+            previous: HashMap::new(),
+            last_audit: Instant::now(),
+        }
+    }
+
+    fn refresh(&mut self, vaults: &MountedVaults) {
         // Docker bind mounts can miss OS events. Compare metadata on every
         // pass and periodically compare content for timestamp-preserving saves.
-        let audit = self.last_audit.elapsed() >= AUDIT_INTERVAL;
-        let mut current = HashMap::new();
-        for (name, vault) in self.vaults.iter() {
-            for (path, stamp) in vault.snapshot() {
-                let id = FileId {
-                    vault: name.clone(),
-                    path,
-                };
-                if audit || self.previous.get(&id) != Some(&stamp) {
-                    // Never hold the index lock across filesystem I/O.
-                    match vault.read_file(&id.path) {
-                        Ok(text) => self.index.write().unwrap().insert(id.clone(), text),
-                        Err(error) => {
-                            self.index.write().unwrap().remove(&id);
-                            // Retry transient failures on the next pass.
-                            if error != VaultError::NotText {
-                                continue;
-                            }
-                        }
-                    }
-                }
-                current.insert(id, stamp);
-            }
+        let audit = self.previous.is_empty() || self.last_audit.elapsed() >= AUDIT_INTERVAL;
+        for (name, vault) in vaults {
+            self.scan(name, vault, vault.snapshot(), audit);
         }
-        let mut index = self.index.write().unwrap();
-        for old in self.previous.keys() {
-            if !current.contains_key(old) {
-                index.remove(old);
-            }
-        }
-        self.previous = current;
         if audit {
             self.last_audit = Instant::now();
         }
     }
+
+    fn scan(&mut self, name: &str, vault: &Vault, snapshot: Snapshot, audit: bool) {
+        let previous = self.previous.entry(name.to_owned()).or_default();
+        let mut failures = snapshot.failures;
+        let mut current = HashMap::with_capacity(snapshot.files.len());
+        let mut changes = Vec::new();
+        let file = |path: &str| FileId {
+            vault: name.to_owned(),
+            path: path.to_owned(),
+        };
+        for (path, stamp) in snapshot.files {
+            if !audit
+                && let Some(old) = previous.get(&path)
+                && old.stamp == stamp
+            {
+                current.insert(path, *old);
+                continue;
+            }
+            // Stage only changed text. Never hold the index lock across filesystem I/O.
+            let indexed = match vault.read_file(&path) {
+                Ok(text) => {
+                    let id = file(&path);
+                    let unchanged = self
+                        .state
+                        .read()
+                        .unwrap()
+                        .index
+                        .docs
+                        .get(&id)
+                        .is_some_and(|doc| doc.text == text);
+                    if !unchanged {
+                        changes.push((id, text));
+                    }
+                    true
+                }
+                Err(VaultError::NotText) => false,
+                Err(_) => {
+                    failures += 1;
+                    continue; // No cached stamp, so the next poll retries the read.
+                }
+            };
+            current.insert(path, Observed { stamp, indexed });
+        }
+
+        // Publish the vault and its status together. Unconfirmed paths disappear
+        // from search immediately, but an incomplete scan never advances generation.
+        let eligible = current.values().filter(|item| item.indexed).count();
+        let mut changed = !changes.is_empty();
+        let mut state = self.state.write().unwrap();
+        for (path, old) in previous.iter() {
+            if old.indexed && !current.get(path).is_some_and(|item| item.indexed) {
+                state.index.remove(&file(path));
+                changed = true;
+            }
+        }
+        for (id, text) in changes {
+            state.index.insert(id, text);
+        }
+        let status =
+            IndexStatus::after_scan(state.status.get(name), eligible, failures, audit, changed);
+        state.status.insert(name.to_owned(), status);
+        *previous = current;
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use obsidian_vaults::Vaults;
-    use std::fs;
-
-    #[test]
-    fn watches_all_configured_vaults_and_drops_stale_content() {
-        let tmp = tempfile::tempdir().unwrap();
-        for name in ["A", "B", "Unconfigured"] {
-            let root = tmp.path().join(name);
-            fs::create_dir_all(root.join(".obsidian")).unwrap();
-            fs::write(root.join(".obsidian/private.md"), "hiddenkeyword").unwrap();
-            fs::write(root.join("Note.md"), "sharedkeyword").unwrap();
-        }
-        let vaults = Vaults::new(vec!["A".into(), "B".into()])
-            .unwrap()
-            .mount(tmp.path())
-            .unwrap();
-        let search =
-            WatchedIndex::with_interval(Arc::new(vaults), Duration::from_millis(20)).unwrap();
-        let count = |query| search.search(query, None, 10).unwrap().len();
-        assert_eq!(count("sharedkeyword"), 2);
-        assert_eq!(count("hiddenkeyword"), 0);
-        let until = |ready: &dyn Fn() -> bool| {
-            let start = Instant::now();
-            while !ready() {
-                assert!(
-                    start.elapsed() < Duration::from_secs(5),
-                    "watcher did not update"
-                );
-                thread::sleep(Duration::from_millis(10));
-            }
-        };
-        fs::write(tmp.path().join("A/Note.md"), "replacementkeyword").unwrap();
-        fs::remove_file(tmp.path().join("B/Note.md")).unwrap();
-        let folder = tmp.path().join("B/New");
-        fs::create_dir(&folder).unwrap();
-        fs::write(folder.join("Item.md"), "brandnewkeyword").unwrap();
-        until(&|| {
-            count("replacementkeyword") == 1
-                && count("sharedkeyword") == 0
-                && count("brandnewkeyword") == 1
-        });
-        fs::write(folder.join("Item.md"), [0, 1, 2]).unwrap();
-        until(&|| count("brandnewkeyword") == 0);
-    }
-}
+mod tests;
