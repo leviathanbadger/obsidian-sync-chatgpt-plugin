@@ -139,14 +139,10 @@ impl Queue {
         files: Files,
         changed: bool,
     ) {
-        let notes = index
-            .docs
-            .iter()
-            .filter(|(file, _)| file.vault == name)
-            .filter_map(|(_, doc)| doc.metadata.structure.as_ref());
-        for note in notes {
-            status.markdown_notes += 1;
-            status.image_references += note.images.len();
+        if let Some(corpus) = index.corpora.get(name) {
+            status.markdown_notes = corpus.notes;
+            status.image_references = corpus.images;
+            status.image_descriptions = corpus.captions;
         }
         let Some((old, limit)) = self.enabled.get_mut(name) else {
             return;
@@ -202,11 +198,6 @@ impl Queue {
                     .filter(|((file, _), _)| file.vault == name)
                     .filter_map(|(id, job)| job.next.map(|next| (next, id.clone()))),
             );
-        }
-        for (file, doc) in &index.docs {
-            if file.vault == name {
-                status.image_descriptions += doc.metadata.captions.len();
-            }
         }
     }
 
@@ -265,21 +256,10 @@ impl Queue {
 }
 
 fn replace(index: &mut Index, status: &mut IndexStatus, (file, i): &Id, value: Option<String>) {
-    let doc = &index.docs[file];
-    if doc.metadata.captions.get(i) == value.as_ref() {
-        return;
+    if index.set_caption(file, *i, value) {
+        status.image_descriptions = index.corpora[&file.vault].captions;
+        status.generation += 1;
     }
-    let mut metadata = doc.metadata.clone();
-    if let Some(text) = value {
-        if metadata.captions.insert(*i, text).is_none() {
-            status.image_descriptions += 1
-        }
-    } else {
-        metadata.captions.remove(i);
-        status.image_descriptions = status.image_descriptions.saturating_sub(1);
-    }
-    index.insert_prepared((**file).clone(), doc.text.clone(), metadata);
-    status.generation += 1;
 }
 
 #[cfg(test)]

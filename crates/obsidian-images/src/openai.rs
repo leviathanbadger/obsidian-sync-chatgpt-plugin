@@ -128,7 +128,7 @@ pub struct Analyzer {
 }
 
 fn valid_caption(text: &str) -> bool {
-    text.len() <= 16 * 1024 && !text.trim().is_empty() && !text.contains('\0')
+    text.len() <= crate::MAX_CAPTION_BYTES && !text.trim().is_empty() && !text.contains('\0')
 }
 
 fn read_key(path: &std::path::Path) -> Option<String> {

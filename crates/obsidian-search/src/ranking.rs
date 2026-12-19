@@ -171,10 +171,9 @@ impl Index {
         let (count, length) = if let Some(scope) = &scope {
             (scope.len(), scope.keys().map(|id| self.docs[*id].len).sum())
         } else if let Some(name) = vault {
-            self.docs
-                .iter()
-                .filter(|(file, _)| file.vault == name)
-                .fold((0, 0), |(count, len), (_, doc)| (count + 1, len + doc.len))
+            self.corpora
+                .get(name)
+                .map_or((0, 0), |c| (c.files, c.words))
         } else {
             (self.docs.len(), self.total_len)
         };

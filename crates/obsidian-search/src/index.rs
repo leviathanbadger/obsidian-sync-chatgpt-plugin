@@ -1,3 +1,4 @@
+mod captions;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -26,7 +27,7 @@ pub(crate) struct Document {
     words: HashSet<String>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Default)]
 pub(crate) struct Metadata {
     pub modified: Option<std::time::SystemTime>,
     pub revision: String,
@@ -56,12 +57,9 @@ impl Metadata {
     }
 
     pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, usize, &str)> {
-        let mut base = len + 128;
-        self.captions.iter().map(move |(&i, caption)| {
-            let entry = (base, i, caption.as_str());
-            base += caption.len() + 128;
-            entry
-        })
+        self.captions
+            .iter()
+            .map(move |(&i, caption)| (captions::start(len, i), i, caption.as_str()))
     }
 
     pub fn prepare(path: &str, text: &str) -> Self {
@@ -75,6 +73,16 @@ impl Metadata {
     }
 }
 
+/// Updated with the postings, including partial scans and image-only changes.
+#[derive(Default)]
+pub(crate) struct Corpus {
+    pub files: usize,
+    pub words: usize,
+    pub notes: usize,
+    pub images: usize,
+    pub captions: usize,
+}
+
 /// Each spelling has one posting per file. The reverse word list makes edits
 /// proportional to the changed document, including removal of stale variants.
 #[derive(Default)]
@@ -83,6 +91,7 @@ pub struct Index {
     pub(crate) docs: HashMap<Arc<FileId>, Document>,
     pub(crate) postings: HashMap<String, HashMap<Arc<FileId>, Posting>>,
     pub(crate) forms: HashMap<String, HashSet<String>>,
+    pub(crate) corpora: HashMap<String, Corpus>,
     pub(crate) total_len: usize,
 }
 
@@ -126,22 +135,46 @@ impl Index {
             words: HashSet::new(),
         };
         for (word, posting) in terms {
-            if !self.postings.contains_key(&word) {
-                for root in roots(&word) {
-                    self.forms
-                        .entry(root.to_owned())
-                        .or_default()
-                        .insert(word.clone());
-                }
-            }
             doc.words.insert(word.clone());
-            self.postings
-                .entry(word)
-                .or_default()
-                .insert(Arc::clone(&file), posting);
+            self.postings_for(word).insert(file.clone(), posting);
+        }
+        let corpus = self.corpora.entry(file.vault.clone()).or_default();
+        corpus.files += 1;
+        corpus.words += len;
+        if let Some(note) = &doc.metadata.structure {
+            corpus.notes += 1;
+            corpus.images += note.images.len();
+            corpus.captions += doc.metadata.captions.len();
         }
         self.total_len += len;
         self.docs.insert(file, doc);
+    }
+
+    fn postings_for(&mut self, word: String) -> &mut HashMap<Arc<FileId>, Posting> {
+        self.postings.entry(word).or_insert_with_key(|word| {
+            for root in roots(word) {
+                self.forms
+                    .entry(root.to_owned())
+                    .or_default()
+                    .insert(word.clone());
+            }
+            HashMap::new()
+        })
+    }
+
+    fn remove_posting(&mut self, file: &FileId, word: &str) {
+        let postings = self.postings.get_mut(word).unwrap();
+        postings.remove(file);
+        if postings.is_empty() {
+            self.postings.remove(word);
+            for root in roots(word) {
+                let forms = self.forms.get_mut(root).unwrap();
+                forms.remove(word);
+                if forms.is_empty() {
+                    self.forms.remove(root);
+                }
+            }
+        }
     }
 
     pub fn remove(&mut self, file: &FileId) {
@@ -149,19 +182,19 @@ impl Index {
             return;
         };
         self.total_len -= doc.len;
+        let corpus = self.corpora.get_mut(&file.vault).unwrap();
+        corpus.files -= 1;
+        corpus.words -= doc.len;
+        if let Some(note) = &doc.metadata.structure {
+            corpus.notes -= 1;
+            corpus.images -= note.images.len();
+            corpus.captions -= doc.metadata.captions.len();
+        }
+        if corpus.files == 0 {
+            self.corpora.remove(&file.vault);
+        }
         for word in doc.words {
-            let postings = self.postings.get_mut(&word).unwrap();
-            postings.remove(file);
-            if postings.is_empty() {
-                self.postings.remove(&word);
-                for root in roots(&word) {
-                    let forms = self.forms.get_mut(root).unwrap();
-                    forms.remove(&word);
-                    if forms.is_empty() {
-                        self.forms.remove(root);
-                    }
-                }
-            }
+            self.remove_posting(file, &word);
         }
     }
 }
