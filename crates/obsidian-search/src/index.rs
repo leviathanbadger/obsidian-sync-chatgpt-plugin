@@ -1,7 +1,7 @@
 mod captions;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use crate::language::{roots, words};
@@ -27,6 +27,7 @@ pub(crate) struct Document {
 pub(crate) struct Metadata {
     pub modified: Option<std::time::SystemTime>,
     pub revision: String,
+    pub names: OnceLock<Vec<String>>,
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
 }
@@ -68,6 +69,7 @@ impl Metadata {
     pub fn prepare(path: &str, text: &str) -> Self {
         let markdown = obsidian_vaults::is_markdown(path);
         Self {
+            names: OnceLock::new(),
             modified: None,
             revision: content_revision(text),
             structure: markdown.then(|| Arc::new(Structure::parse(text))),
@@ -79,6 +81,7 @@ impl Metadata {
 /// Updated with the postings, including partial scans and image-only changes.
 #[derive(Default)]
 pub(crate) struct Corpus {
+    pub inventory: crate::inventory::Inventories,
     pub files: usize,
     pub words: usize,
     pub notes: usize,
@@ -145,6 +148,7 @@ impl Index {
         corpus.files += 1;
         corpus.words += len;
         if let Some(note) = &doc.metadata.structure {
+            corpus.inventory = Default::default();
             corpus.notes += 1;
             corpus.images += note.images.len();
             corpus.captions += doc.metadata.captions.len();
@@ -189,6 +193,7 @@ impl Index {
         corpus.files -= 1;
         corpus.words -= doc.len;
         if let Some(note) = &doc.metadata.structure {
+            corpus.inventory = Default::default();
             corpus.notes -= 1;
             corpus.images -= note.images.len();
             corpus.captions -= doc.metadata.captions.len();

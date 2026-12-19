@@ -1,6 +1,6 @@
 use crate::Index;
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, sync::OnceLock};
 
 #[derive(Clone, Copy, Hash)]
 pub enum Inventory {
@@ -8,6 +8,14 @@ pub enum Inventory {
     Properties,
 }
 
+/// Shared across pages until this vault gains, loses or replaces a note.
+#[derive(Default)]
+pub(crate) struct Inventories {
+    tags: OnceLock<Vec<Count>>,
+    properties: OnceLock<Vec<Count>>,
+}
+
+#[derive(Clone)]
 pub struct Count {
     pub name: String,
     pub count: usize,
@@ -36,6 +44,22 @@ impl Index {
         if !(1..=100).contains(&limit) {
             return Err("Use a limit between 1 and 100");
         }
+        let Some(corpus) = self.corpora.get(vault) else {
+            return Ok((Vec::new(), false));
+        };
+        let inventory = match what {
+            Inventory::Tags => &corpus.inventory.tags,
+            Inventory::Properties => &corpus.inventory.properties,
+        }
+        .get_or_init(|| self.count(vault, what));
+        let end = inventory.len().min(offset.saturating_add(limit));
+        Ok((
+            inventory[offset.min(end)..end].to_vec(),
+            end < inventory.len(),
+        ))
+    }
+
+    fn count(&self, vault: &str, what: Inventory) -> Vec<Count> {
         // Each note holds a set of tags and a map of unique property keys.
         // Aggregate the current revision only; no second mutable index to reconcile.
         let mut counts = BTreeMap::<&str, (usize, BTreeMap<&'static str, usize>)>::new();
@@ -61,17 +85,13 @@ impl Index {
                 }
             }
         }
-        let more = counts.len() > offset.saturating_add(limit);
-        let items = counts
+        counts
             .into_iter()
-            .skip(offset)
-            .take(limit)
             .map(|(name, (count, types))| Count {
                 name: name.into(),
                 count,
                 types,
             })
-            .collect();
-        Ok((items, more))
+            .collect()
     }
 }

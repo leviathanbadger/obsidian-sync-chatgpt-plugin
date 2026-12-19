@@ -1,6 +1,6 @@
 use crate::Index;
+use crate::language::fold;
 use std::{cmp::Reverse, time::SystemTime};
-use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
 pub enum Discovery<'a> {
     Find(&'a str),
@@ -19,15 +19,7 @@ pub struct NoteMatch {
     pub warning: Option<&'static str>,
 }
 
-fn fold(text: &str) -> String {
-    text.nfkd()
-        .filter(|&c| !is_combining_mark(c))
-        .flat_map(char::to_lowercase)
-        .collect()
-}
-
 fn score(value: &str, query: &str) -> Option<u8> {
-    let value = fold(value);
     if value == query {
         Some(0)
     } else if value.starts_with(query) {
@@ -86,12 +78,14 @@ impl Index {
             let fields = &note.frontmatter;
             let title = note.title().unwrap_or(stem);
             let rank = if let Some(query) = &query {
-                let Some(best) = [stem, title, &file.path]
-                    .into_iter()
-                    .chain(fields.aliases.iter().map(String::as_str))
-                    .filter_map(|s| score(s, query))
-                    .min()
-                else {
+                let names = doc.metadata.names.get_or_init(|| {
+                    [stem, title, &file.path]
+                        .into_iter()
+                        .chain(fields.aliases.iter().map(String::as_str))
+                        .map(fold)
+                        .collect()
+                });
+                let Some(best) = names.iter().filter_map(|s| score(s, query)).min() else {
                     continue;
                 };
                 (best, None)
@@ -112,12 +106,25 @@ impl Index {
                 &doc.metadata.revision,
             ));
         }
-        matches.sort_unstable_by_key(|row| row.0);
-        let more = matches.len() > offset.saturating_add(limit);
-        let notes = matches
-            .into_iter()
-            .skip(offset)
-            .take(limit)
+        if offset >= matches.len() {
+            return Ok((Vec::new(), false));
+        }
+        // Partition first so deep pages only sort the requested window.
+        if offset > 0 {
+            matches.select_nth_unstable_by_key(offset, |row| row.0);
+        }
+        let page = &mut matches[offset..];
+        let more = page.len() > limit;
+        let page = if more {
+            page.select_nth_unstable_by_key(limit, |row| row.0);
+            &mut page[..limit]
+        } else {
+            page
+        };
+        page.sort_unstable_by_key(|row| row.0);
+        let notes = page
+            .iter()
+            .copied()
             .map(|((_, path), title, fields, modified, revision)| NoteMatch {
                 path: path.clone(),
                 revision: revision.clone(),

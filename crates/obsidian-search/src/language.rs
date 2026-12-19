@@ -2,17 +2,23 @@ use std::collections::BTreeSet;
 
 use unicode_normalization::{UnicodeNormalization, char::is_combining_mark};
 
+pub(crate) fn fold(text: &str) -> String {
+    if text.is_ascii() {
+        return text.to_ascii_lowercase();
+    }
+    text.nfkd()
+        .filter(|&c| !is_combining_mark(c))
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
 /// Preserve byte offsets into the original text for Unicode-safe excerpts.
 pub(crate) fn words(text: &str) -> impl Iterator<Item = (usize, String)> + '_ {
     text.split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
         .filter(|word| !word.is_empty() && word.len() <= 256)
         .filter_map(|word| {
             let start = word.as_ptr() as usize - text.as_ptr() as usize;
-            let folded: String = word
-                .nfkd()
-                .filter(|&c| !is_combining_mark(c))
-                .flat_map(char::to_lowercase)
-                .collect();
+            let folded = fold(word);
             (!folded.is_empty()).then_some((start, folded))
         })
 }
