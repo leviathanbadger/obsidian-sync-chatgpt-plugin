@@ -9,6 +9,7 @@ publish = false
 
 [workspace.dependencies]
 obsidian-mcp-server = { path = "crates/obsidian-mcp-server" }
+obsidian-search = { path = "crates/obsidian-search" }
 obsidian-vaults = { path = "crates/obsidian-vaults" }
 
 axum = { version = "0.8", default-features = false, features = ["http1", "tokio"] }

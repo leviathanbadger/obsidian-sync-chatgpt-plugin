@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use obsidian_search::WatchedIndex;
 use obsidian_vaults::{MountedVaults, Vault, VaultError};
 use rmcp::{
     Json, ServerHandler,
@@ -12,6 +13,7 @@ use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
     echo_probe::{Probe, Receipt},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
+    search::{SearchNotes, SearchResults},
     vaults::VaultList,
 };
 
@@ -19,13 +21,14 @@ use crate::tools::{
 #[derive(Clone)]
 pub struct Server {
     vaults: Arc<MountedVaults>,
+    search: WatchedIndex,
 }
 
 impl Server {
-    pub fn new(vaults: MountedVaults) -> Self {
-        Self {
-            vaults: Arc::new(vaults),
-        }
+    pub fn new(vaults: MountedVaults) -> std::io::Result<Self> {
+        let vaults = Arc::new(vaults);
+        let search = WatchedIndex::start(Arc::clone(&vaults))?;
+        Ok(Self { vaults, search })
     }
 
     // Offload filesystem operations from the HTTP runtime's single async thread.
@@ -48,6 +51,27 @@ impl Server {
 
 #[tool_router]
 impl Server {
+    #[tool(
+        description = "Search note titles and text using natural language, English inflections, synonyms and typo correction. Returns ranked excerpts across all configured vaults or one named vault. Use read_file to get a full match.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn search_notes(
+        &self,
+        Parameters(request): Parameters<SearchNotes>,
+    ) -> Result<Json<SearchResults>, String> {
+        if request
+            .vault
+            .as_ref()
+            .is_some_and(|name| !self.vaults.contains_key(name))
+        {
+            return Err(VaultError::UnknownVault.to_string());
+        }
+        let search = self.search.clone();
+        tokio::task::spawn_blocking(move || request.run(&search).map(Json))
+            .await
+            .map_err(|_| "Search failed".to_string())?
+    }
+
     #[tool(
         description = "List the exact names of configured Obsidian vaults.",
         annotations(read_only_hint = true, open_world_hint = false)

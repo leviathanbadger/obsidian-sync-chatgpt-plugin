@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
 import uuid
 
@@ -63,18 +64,29 @@ class LocalMcp(unittest.TestCase):
             self.assertEqual(reply["id"], message["id"])
             return reply
 
-        init = rpc("initialize", {
-            "protocolVersion": version,
-            "capabilities": {},
-            "clientInfo": {"name": "local-smoke", "version": "1"},
-        })["result"]
+        # Initial indexing finishes before the HTTP listener starts.
+        deadline = time.monotonic() + 60
+        while True:
+            try:
+                init = rpc("initialize", {
+                    "protocolVersion": version,
+                    "capabilities": {},
+                    "clientInfo": {"name": "local-smoke", "version": "1"},
+                })["result"]
+                break
+            except ConnectionError:
+                connection.close()
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.25)
         self.assertEqual(init["protocolVersion"], version)
         self.assertIn("tools", init["capabilities"])
         headers["MCP-Protocol-Version"] = version
         rpc("notifications/initialized", {})
         tools = rpc("tools/list", {})["result"]["tools"]
         self.assertEqual({tool["name"] for tool in tools}, {
-            "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note", "read_files"
+            "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
+            "read_files", "search_notes",
         })
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -132,10 +144,12 @@ class LocalMcp(unittest.TestCase):
         settings.mkdir(parents=True)
         (settings / "daily-notes.json").write_text('{"folder":"Daily Notes"}', encoding="utf-8")
         (root / "vaults" / "Other" / ".obsidian").mkdir(parents=True)
+        (root / "vaults" / "Other" / "Secret.md").write_text("outsidekeyword", encoding="utf-8")
+        (settings / "Hidden.md").write_text("hiddenkeyword", encoding="utf-8")
         (vault / "Daily Notes").mkdir()
         path = "Daily Notes/2024-02-29.md"
-        text = "Synthetic note " + uuid.uuid4().hex
-        (vault / path).write_text(text, encoding="utf-8")
+        text = "Synthetic note " + uuid.uuid4().hex + "\nChildren bought bicycles."
+        (vault / path).write_bytes(text.encode("utf-8"))
         (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
         (vault / "other.txt").write_text("second", encoding="utf-8")
 
@@ -181,7 +195,45 @@ class LocalMcp(unittest.TestCase):
             ("list_directory", {"path": ".."}), ("list_directory", {"limit": 0}),
         ]:
             self.assertTrue(call(name, vault="Example", **params)["isError"])
+        self.check_search(call, vault, path)
         self.assertEqual(docker("logs", container), "")
+
+    def check_search(self, call, vault, path):
+        def search(query, **kwargs):
+            return call("search_notes", query=query, **kwargs)["structuredContent"]["results"]
+
+        hit, = search("Where did the child purchase a bicycel?", limit=1)
+        self.assertEqual((hit["vault"], hit["path"]), ("Example", path))
+        self.assertEqual(hit["matched_terms"], ["children", "bought", "bicycles"])
+        self.assertIn("Children bought bicycles.", hit["snippet"])
+        self.assertEqual(hit["line"], 2)
+        self.assertFalse(search("hiddenkeyword"))
+        self.assertFalse(search("outsidekeyword"))
+        for args in [{"query": " "}, {"query": "test", "vault": "Other"}, {"query": "a", "limit": 51}]:
+            self.assertTrue(call("search_notes", **args)["isError"])
+
+        def await_paths(term, paths):
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline:
+                hits = search(term, vault="Example")
+                if [item["path"] for item in hits] == paths:
+                    return
+                time.sleep(0.2)
+            self.fail(f"Index did not converge for {term}")
+
+        # Host writes exercise Docker's Windows-to-Linux bind mount. The
+        # container only has read access, including during edits and renames.
+        note = vault / "New" / "Plan.md"
+        note.parent.mkdir()
+        note.write_text("blueprints", encoding="utf-8")
+        await_paths("blueprints", ["New/Plan.md"])
+        note.write_text("waterfalls", encoding="utf-8")  # same byte count
+        await_paths("waterfalls", ["New/Plan.md"])
+        await_paths("blueprints", [])
+        moved = note.rename(note.with_name("Final.md"))
+        await_paths("waterfalls", ["New/Final.md"])
+        moved.unlink()
+        await_paths("waterfalls", [])
 
 
 if __name__ == "__main__":

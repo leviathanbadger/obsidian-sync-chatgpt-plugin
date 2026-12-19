@@ -8,7 +8,7 @@ use rmcp::transport::streamable_http_server::{
 use tokio::net::TcpListener;
 
 pub(super) async fn serve(ip: Ipv4Addr, vaults: MountedVaults) -> io::Result<()> {
-    let server = Server::new(vaults);
+    let server = Server::new(vaults)?;
     let http = StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)

@@ -15,6 +15,7 @@ credentials.** Keep it on loopback. Do not publish it through a tunnel.
 | --- | --- | --- |
 | `list_vaults` | `{}` | Configured vault names in sorted order. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
+| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Ranked results with vault, path, matched terms, score, snippet and line number. Omit `vault` to search all configured vaults. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
 | `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
 | `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
@@ -29,6 +30,32 @@ Reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 files return errors without truncation. The tools exclude dot-prefixed entries,
 symlinks, absolute paths and parent traversal. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Search
+
+The server builds an in-memory index of filenames and text before it starts
+accepting connections. Search uses the same visibility rules and 256 KiB
+file limit as reads. No index files are written. Queries and notes stay
+local. The index is discarded when the server stops.
+
+The watcher polls every configured vault recursively, waiting two seconds
+between scans. It compares modification times and sizes, updates changed
+files, and removes entries that disappear or become unreadable. It rechecks
+contents about once a minute for saves that preserve both timestamps and
+sizes. This works with Windows edits on Docker Desktop bind mounts. Results
+can briefly reflect the previous version until a scan finishes.
+
+Ask a question or supply keywords. Search folds case and accents, groups
+English word forms such as `children` and `child`, and considers synonyms.
+For unfamiliar words it also checks spelling, including transposed letters.
+Ranking rewards matching more query terms, filename matches and less common
+words. It discounts synonyms and spelling corrections. Ambiguous words may
+match several meanings.
+
+Queries accept up to 512 characters and 24 distinct search terms. The default
+is 10 results and the maximum is 50. Scores are relative to the query. The
+line number starts at 1 and is null for a filename-only match. Use the
+returned `vault` and `path` with `read_file` to read the full text.
 
 ### Daily notes
 
@@ -107,6 +134,8 @@ The image build runs the workspace tests. The smoke test checks the live
 mount flags, vault listings, tool annotations and probe receipts. It runs
 a second temporary container on a random loopback port with synthetic
 notes for file reads, pagination, daily notes, batch limits and error cases.
+It also checks startup search and host-side creation, editing, renaming and
+deletion without touching your notes.
 This verifies local operation only. ChatGPT and tunnel access remain untested.
 
 After editing either YAML file, recreate the service to apply the changes.
