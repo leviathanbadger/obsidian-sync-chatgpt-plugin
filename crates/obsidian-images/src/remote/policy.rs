@@ -46,9 +46,14 @@ impl Policy {
                 let host = url.host().ok_or(INVALID)?;
                 let pin = entry.private_address;
                 if let Some(ip) = pin {
-                    if !matches!(ip, IpAddr::V4(ip) if ip.is_private())
-                        && !matches!(ip, IpAddr::V6(ip) if ip.is_unique_local())
-                    {
+                    let allowed = match ip {
+                        IpAddr::V4(ip) => ip.is_private(),
+                        // EC2 exposes metadata and other services inside ULA space.
+                        IpAddr::V6(ip) => {
+                            ip.is_unique_local() && !ip.segments().starts_with(&[0xfd00, 0xec2])
+                        }
+                    };
+                    if !allowed {
                         return Err(INVALID);
                     }
                     policy
@@ -281,9 +286,11 @@ mod tests {
             "93.184.216.34",
             "0.0.0.0",
             "::ffff:10.1.1.1",
+            "fd00:ec2::254",
         ] {
             assert!(config(origin, Some(ip)).is_err(), "{ip}");
         }
+        assert!(config(origin, Some("fd12:3456::5")).is_ok());
         assert!(config("http://10.0.0.1", Some("10.0.0.2")).is_err());
     }
 }

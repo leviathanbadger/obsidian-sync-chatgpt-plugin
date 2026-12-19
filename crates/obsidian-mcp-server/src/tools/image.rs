@@ -51,6 +51,9 @@ impl ReadImage {
             let note = Note::read(vault, search, file, self.revision)?;
             let image = note.structure.images.get(i).ok_or("Unknown image index")?;
             Picture::read_embed(vault, &self.path, image, |url| {
+                if !obsidian_vaults::is_markdown(&self.path) {
+                    return Err("Remote images require a Markdown note.".into());
+                }
                 remote
                     .ok_or("Remote image reads are disabled.")?
                     .fetch(&self.vault, url)

@@ -637,6 +637,10 @@ class LocalMcp(unittest.TestCase):
         for args in [{"path": "inline.md", "image_index": 1}, {"path": name, "image_index": 0, "revision": "old"},
                      {"path": "../diagram.png"}, {"path": ".obsidian/hidden.png"}, {"path": name}]:
             self.assertTrue(call("read_image", vault="Example", **args)["isError"])
+        (vault / "attachment.txt").write_text("![](https://example.org/test)")
+        denied = call("read_image", vault="Example", path="attachment.txt", image_index=0)
+        self.assertTrue(denied["isError"])
+        self.assertIn("Markdown note", denied["content"][0]["text"])
         self.assertIsNone(more["next_offset"])
         duplicate = read(heading_path=["Café", "Review"])
         self.assertEqual(duplicate["status"], "ambiguous")
