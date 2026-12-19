@@ -8,6 +8,17 @@ fn file(vault: &str, path: &str) -> FileId {
 }
 
 #[test]
+fn match_lines_follow_the_same_breaks_as_section_reads() {
+    let mut index = Index::default();
+    index.insert(
+        file("One", "Plan.md"),
+        "# Start\rfirst\r\nsecond\nthird\rneedle".into(),
+    );
+    let hits = index.search("needle", None, 1).unwrap();
+    assert_eq!(hits[0].line, Some(5));
+}
+
+#[test]
 fn finds_inflections_synonyms_and_typographical_errors() {
     let mut index = Index::default();
     index.insert(

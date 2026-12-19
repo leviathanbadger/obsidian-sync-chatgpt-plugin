@@ -175,7 +175,8 @@ impl Index {
             .into_iter()
             .take(limit)
             .map(|(file, score)| {
-                let text = &self.docs[file].text;
+                let document = &self.docs[file];
+                let text = &document.text;
                 let offset = score.offset.unwrap_or(0);
                 let start = text[..offset]
                     .char_indices()
@@ -184,11 +185,16 @@ impl Index {
                     .map_or(0, |(i, _)| i);
                 Hit {
                     file: file.clone(),
-                    revision: self.docs[file].metadata.revision.clone(),
+                    revision: document.metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched,
                     snippet: text[start..].chars().take(240).collect(),
-                    line: score.offset.map(|i| text[..i].matches('\n').count() + 1),
+                    line: score.offset.map(|i| match &document.metadata.structure {
+                        Some(note) => note.line_at(i),
+                        None => obsidian_markdown::line_starts(text)
+                            .take_while(|&start| start <= i)
+                            .count(),
+                    }),
                 }
             })
             .collect())

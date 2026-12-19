@@ -1,6 +1,34 @@
 use obsidian_markdown::{Lines, Structure};
 
 #[test]
+fn mixed_line_endings_do_not_merge_headings_or_shift_source_ranges() {
+    let text = "# First\rbody ^id\r# Next\r\n![[map.png]]\nlast\r";
+    let note = Structure::parse(text);
+    assert_eq!(note.line_count(), 5);
+    assert_eq!(note.headings[0].lines, Lines { start: 1, end: 2 });
+    assert_eq!(note.headings[1].lines, Lines { start: 3, end: 5 });
+    assert_eq!(note.images[0].lines.start, 4);
+    assert_eq!(note.blocks[0].lines.start, 2);
+    let range = note.bytes(note.headings[1].lines, text.len()).unwrap();
+    assert_eq!(&text[range], "# Next\r\n![[map.png]]\nlast\r");
+}
+
+#[test]
+fn comment_only_paragraph_does_not_steal_a_standalone_block_id() {
+    let text = "> decision\n\n%% editorial note %%\n\n^result";
+    let note = Structure::parse(text);
+    assert_eq!(note.blocks[0].lines, Lines { start: 1, end: 5 });
+}
+
+#[test]
+fn a_bom_before_frontmatter_must_not_create_an_extra_heading() {
+    let note = Structure::parse("\u{feff}---\n# metadata\ncover: ![[hidden.png]]\n---\n# Real\n");
+    assert_eq!(note.headings.len(), 1);
+    assert_eq!(note.headings[0].lines.start, 5);
+    assert!(note.images.is_empty());
+}
+
+#[test]
 fn source_spans_keep_unicode_crlf_ancestry_and_sibling_boundaries() {
     let text = "Title\r\n=====\r\n### **Café** `α`\r\nbody\r\n### Next\r\n# Last";
     let note = Structure::parse(text);

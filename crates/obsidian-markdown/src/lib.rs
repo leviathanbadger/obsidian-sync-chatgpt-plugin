@@ -2,4 +2,4 @@
 mod parse;
 mod spans;
 
-pub use spans::{Block, Heading, Image, Lines, Structure};
+pub use spans::{Block, Heading, Image, Lines, Structure, line_starts};

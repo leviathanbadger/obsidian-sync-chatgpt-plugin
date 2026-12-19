@@ -29,12 +29,14 @@ fn marker(text: &str) -> Option<&str> {
 
 impl Structure {
     pub fn parse(text: &str) -> Self {
-        let mut result = Self::default();
-        let mut offset = 0;
-        for line in text.split_inclusive('\n') {
-            result.starts.push(offset);
-            offset += line.len();
-        }
+        let mut result = Self {
+            starts: crate::line_starts(text).collect(),
+            ..Self::default()
+        };
+        // Ignore a UTF-8 signature for parsing, but keep all ranges relative
+        // to the original bytes returned by read_file and hashed for revisions.
+        let markdown = text.strip_prefix('\u{feff}').unwrap_or(text);
+        let offset = text.len() - markdown.len();
         let options = Options::ENABLE_WIKILINKS
             | Options::ENABLE_YAML_STYLE_METADATA_BLOCKS
             | Options::ENABLE_TABLES
@@ -46,10 +48,13 @@ impl Structure {
         let mut literal = false;
         let mut blocks = Vec::new();
         let mut previous = None;
-        for (event, span) in Parser::new_ext(text, options).into_offset_iter() {
+        let mut visible_block = false;
+        for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+            let span = range.start + offset..range.end + offset;
             match event {
                 Event::Start(Tag::CodeBlock(_)) => {
                     literal = true;
+                    visible_block |= !comment;
                     if !comment && blocks.is_empty() {
                         previous = Some(result.line_at(span.start));
                     }
@@ -88,6 +93,9 @@ impl Structure {
                 Event::Start(
                     Tag::Paragraph | Tag::Item | Tag::List(_) | Tag::BlockQuote(_) | Tag::Table(_),
                 ) => {
+                    if blocks.is_empty() {
+                        visible_block = false;
+                    }
                     blocks.push(result.line_at(span.start));
                 }
                 Event::End(
@@ -98,7 +106,7 @@ impl Structure {
                     | TagEnd::Table,
                 ) => {
                     let start = blocks.pop();
-                    if blocks.is_empty() && !comment {
+                    if blocks.is_empty() && visible_block {
                         previous = start;
                     }
                 }
@@ -107,6 +115,7 @@ impl Structure {
                     dest_url,
                     ..
                 }) if !comment => {
+                    visible_block = true;
                     let wiki = matches!(link_type, LinkType::WikiLink { .. });
                     let target = dest_url.trim();
                     if !target.is_empty() && (!wiki || wiki_image(target)) {
@@ -127,6 +136,7 @@ impl Structure {
                         if part > 0 {
                             comment = !comment;
                         }
+                        visible_block |= !comment && !segment.trim().is_empty();
                         if !comment && let Some(i) = title {
                             result.headings[i].title.push_str(segment);
                         }
@@ -145,7 +155,9 @@ impl Structure {
                             && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
                         {
                             let mut first = blocks.last().copied().unwrap_or(line);
-                            if prefix.trim().is_empty() && first == line {
+                            if prefix.trim_start_matches('\u{feff}').trim().is_empty()
+                                && first == line
+                            {
                                 first = previous.unwrap_or(line);
                             }
                             result.blocks.push(Block {
@@ -158,7 +170,10 @@ impl Structure {
                         }
                     }
                 }
-                Event::Code(value) | Event::InlineMath(value) if !comment => {
+                Event::Code(value) | Event::InlineMath(value) | Event::DisplayMath(value)
+                    if !comment =>
+                {
+                    visible_block = true;
                     if let Some(i) = title {
                         result.headings[i].title.push_str(&value);
                     }

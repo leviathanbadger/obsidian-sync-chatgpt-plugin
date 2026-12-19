@@ -1,5 +1,13 @@
 use std::ops::Range;
 
+/// Byte offsets of actual lines, with CRLF counted as a single break.
+pub fn line_starts(text: &str) -> impl Iterator<Item = usize> + '_ {
+    let bytes = text.as_bytes();
+    (0..bytes.len()).filter(|&i| {
+        i == 0 || bytes[i - 1] == b'\n' || (bytes[i - 1] == b'\r' && bytes[i] != b'\n')
+    })
+}
+
 /// Inclusive, one-based source lines.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Lines {
@@ -46,7 +54,7 @@ impl Structure {
         self.starts.len()
     }
 
-    pub(crate) fn line_at(&self, byte: usize) -> usize {
+    pub fn line_at(&self, byte: usize) -> usize {
         self.starts.partition_point(|&offset| offset <= byte)
     }
 

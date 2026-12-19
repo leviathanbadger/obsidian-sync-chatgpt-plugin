@@ -174,6 +174,15 @@ fn daily_notes_use_real_dates_and_settings_from_startup() {
         mount(tmp.path()).read_daily_note("2024-02-29").unwrap(),
         (path.into(), "custom".into())
     );
+    fs::write(
+        &settings,
+        "\u{feff}{\"folder\":\"Daily Notes\",\"format\":\"YYYY/MM/YYYY-MM-DD\"}",
+    )
+    .unwrap();
+    assert_eq!(
+        mount(tmp.path()).read_daily_note("2024-02-29").unwrap().0,
+        path
+    );
     fs::write(&settings, r#"{"folder":"../outside"}"#).unwrap();
     assert_eq!(
         mount(tmp.path()).read_daily_note("2024-02-29"),

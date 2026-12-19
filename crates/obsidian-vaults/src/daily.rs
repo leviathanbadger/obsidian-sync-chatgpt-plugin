@@ -21,7 +21,8 @@ impl DailyNotes {
             Err(_) => Err(VaultError::DailySettings),
             Ok(_) => {
                 let (text, _) = read_text(settings, name)?;
-                serde_json::from_str(&text).map_err(|_| VaultError::DailySettings)
+                serde_json::from_str(text.strip_prefix('\u{feff}').unwrap_or(&text))
+                    .map_err(|_| VaultError::DailySettings)
             }
         }
     }
