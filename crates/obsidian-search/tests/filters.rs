@@ -139,6 +139,29 @@ fn phrases_are_literal_and_never_include_skipped_data() {
 }
 
 #[test]
+fn json_number_filters_survive_client_round_trips_without_rounding_integers() {
+    let mut index = Index::default();
+    put(
+        &mut index,
+        "One",
+        "A.md",
+        "---\nplan: [2.0, {cost: -3}]\nid: 9007199254740993\n---",
+    );
+    let matches = |name: &str, value| {
+        let filter = Filters {
+            properties: [(name.into(), value)].into(),
+            ..Default::default()
+        };
+        index.search_filtered(None, None, 1, filter).unwrap().len()
+    };
+    assert_eq!(matches("plan", json!([2, {"cost": -3.0}])), 1);
+    assert_eq!(matches("plan", json!([2, {"cost": -3.2}])), 0);
+    assert_eq!(matches("plan", json!([2, {"cost": "-3"}])), 0);
+    assert_eq!(matches("id", json!(9007199254740992.0)), 0);
+    assert_eq!(matches("id", json!(9007199254740993_u64)), 1);
+}
+
+#[test]
 fn rejects_unsafe_or_empty_filters() {
     let index = Index::default();
     assert!(

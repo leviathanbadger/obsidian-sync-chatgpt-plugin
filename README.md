@@ -356,7 +356,7 @@ one active filter.
   optional leading `#`. By default `work` matches `work/client` but skips
   `workshop`. Set `include_subtags` to `false` for exact tags in both lists.
 - `properties` compares each supplied top-level value exactly, including
-  complete arrays and objects. A numeric `2` differs from `"2"`.
+  complete arrays and objects. A numeric `2` matches `2.0` and differs from `"2"`.
   `has_properties` requires the keys to exist, even when their values are null.
 - `since` includes its starting instant and `before` excludes its ending
   instant. Both use RFC 3339 timestamps and the same file modification times

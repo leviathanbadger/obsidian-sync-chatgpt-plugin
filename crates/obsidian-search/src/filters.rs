@@ -24,6 +24,28 @@ fn in_folder(path: &str, folder: &str) -> bool {
         .is_some_and(|rest| rest.starts_with('/'))
 }
 
+// JSON clients can serialize a YAML number like 2.0 as 2. Compare integral
+// floats in integer space so distinct large identifiers never round together.
+fn same_value(actual: &Value, expected: &Value) -> bool {
+    match (actual, expected) {
+        (Value::Number(a), Value::Number(b)) if a.is_f64() != b.is_f64() => {
+            let (float, integer) = if a.is_f64() { (a, b) } else { (b, a) };
+            float
+                .as_f64()
+                .is_some_and(|f| f.fract() == 0.0 && integer.as_i128() == Some(f as i128))
+        }
+        (Value::Array(a), Value::Array(b)) => {
+            a.len() == b.len() && a.iter().zip(b).all(|(x, y)| same_value(x, y))
+        }
+        (Value::Object(a), Value::Object(b)) => {
+            a.len() == b.len()
+                && a.iter()
+                    .all(|(key, x)| b.get(key).is_some_and(|y| same_value(x, y)))
+        }
+        _ => actual == expected,
+    }
+}
+
 fn validate_text(text: &str) -> Result<(), &'static str> {
     if text.trim().is_empty() || text.chars().count() > 512 {
         return Err("Use a nonblank literal of at most 512 characters");
@@ -141,7 +163,10 @@ impl Filters {
             };
             let props = &note.frontmatter.properties;
             if !self.has_properties.iter().all(|k| props.contains_key(k))
-                || !self.properties.iter().all(|(k, v)| props.get(k) == Some(v))
+                || !self
+                    .properties
+                    .iter()
+                    .all(|(k, v)| props.get(k).is_some_and(|p| same_value(p, v)))
             {
                 return false;
             }
