@@ -214,3 +214,23 @@ fn rejects_unsafe_or_empty_filters() {
         );
     }
 }
+
+#[test]
+fn long_literal_matches_get_priority_over_leading_context() {
+    let mut index = Index::default();
+    let phrase = format!("dle {}post", "middle ".repeat(30));
+    let text = format!(
+        "{}\nnee{phrase}script {}",
+        "earlier ".repeat(20),
+        "later ".repeat(30)
+    );
+    put(&mut index, "One", "Report.md", &text);
+    let filters = Filters {
+        phrase: Some(phrase.clone()),
+        ..Default::default()
+    };
+    let hits = index.search_filtered(None, None, 1, filters).unwrap();
+    assert!(hits[0].snippet.contains(&format!("nee{phrase}script")));
+    assert_eq!(hits[0].line, Some(2));
+    assert!(hits[0].snippet.chars().count() <= 240);
+}

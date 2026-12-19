@@ -87,6 +87,29 @@ mod tests {
     use crate::index::Metadata;
 
     #[test]
+    fn caption_snippets_keep_whole_words_and_the_source_location() {
+        let file = Arc::new(FileId {
+            vault: "A".into(),
+            path: "Note.md".into(),
+        });
+        let mut index = Index::default();
+        index.insert((*file).clone(), "Heading\n![](picture.png)".into());
+        let caption = format!(
+            "{}harbor {}",
+            "morning ".repeat(25),
+            "sailboats ".repeat(30)
+        );
+        index.set_caption(&file, 0, Some(caption));
+        let hits = index.search("harbor", None, 1).unwrap();
+        let hit = &hits[0];
+        assert_eq!((hit.image_index, hit.line), (Some(0), Some(2)));
+        assert!(hit.snippet.starts_with("morning "));
+        assert!(hit.snippet.contains("harbor"));
+        assert!(hit.snippet.ends_with("sailboats"));
+        assert!(hit.snippet.chars().count() <= 240);
+    }
+
+    #[test]
     fn incremental_captions_match_a_rebuild_after_out_of_order_changes() {
         let file = Arc::new(FileId {
             vault: "A".into(),

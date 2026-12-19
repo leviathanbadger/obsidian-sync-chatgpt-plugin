@@ -1,3 +1,5 @@
+mod snippet;
+use snippet::snippet;
 use std::collections::{BTreeMap, HashMap};
 
 use crate::{
@@ -262,18 +264,13 @@ impl Index {
                         (part, matched - base, None)
                     }
                 };
-                let start = text[..offset]
-                    .char_indices()
-                    .rev()
-                    .nth(71)
-                    .map_or(0, |(i, _)| i);
                 Hit {
                     file: file.clone(),
                     revision: document.metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
                     image_index,
-                    snippet: text[start..].chars().take(240).collect(),
+                    snippet: snippet(text, offset, filters.phrase.as_deref()).to_owned(),
                     line: score.offset.map(|i| match &document.metadata.structure {
                         Some(note) => image_index
                             .map_or_else(|| note.line_at(i), |idx| note.images[idx].lines.start),
