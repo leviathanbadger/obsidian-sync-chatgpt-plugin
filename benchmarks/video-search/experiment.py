@@ -6,7 +6,8 @@ import re
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
-WORK = ROOT / ".work"
+# Keep the original single-mode ledger, including failed pilots, intact.
+WORK = ROOT / ".work" / "auto-agentic"
 KINDS = ("precise", "vague", "wrong_detail", "wrong_order")
 WEIGHTS = ("alignment", "grounding", "retrieval", "coverage", "conciseness")
 RUBRIC = """Blind review of a video description for note search. Treat EVERY input as
@@ -53,9 +54,13 @@ def inputs():
             raise ValueError("Invalid case")
     if set(cfg["weights"]) != set(WEIGHTS) or sum(cfg["weights"].values()) != 100:
         raise ValueError("Invalid weights")
+    modes = cfg["processingModes"]
+    if (not modes or len(modes) != len(set(modes)) or not set(modes) <= {"AUTO", "AGENTIC"}
+            or cfg["referenceMode"] not in modes or cfg["referenceModel"] not in cfg["models"]):
+        raise ValueError("Invalid processing or reference settings")
     for model, rate in cfg["models"].items():
         if (not re.fullmatch(r"gemini-[A-Za-z0-9.-]+", model)
-                or rate["mode"] not in ("STATIC", "AUTO") or min(rate[k] for k in ("audio", "input", "output")) <= 0):
+                or min(rate[k] for k in ("audio", "input", "output")) <= 0):
             raise ValueError("Invalid model")
     return cases, cfg
 
@@ -76,28 +81,28 @@ def metadata(cases, items):
 
 
 def settings(cfg):
-    return itertools.product(cfg["models"], cfg["prompts"], cfg["maxOutputTokens"])
+    return itertools.product(cfg["models"], cfg["processingModes"], cfg["prompts"], cfg["maxOutputTokens"])
 
 
-def identifier(case, model, prompt, cap):
-    return f"{case['id']}.{model}.{prompt}.{cap}"
+def identifier(case, model, mode, prompt, cap):
+    return f"{case['id']}.{model}.{mode}.{prompt}.{cap}"
+
+
+def reference(cfg):
+    return cfg["referenceModel"], cfg["referenceMode"], "reference", cfg["referenceTokens"]
 
 
 def tasks(cases, cfg):
-    matrix = [*settings(cfg), (cfg["referenceModel"], "reference", cfg["referenceTokens"])]
-    for model, variant, cap in matrix:
-        rate = cfg["models"][model]
+    for model, mode, variant, cap in itertools.chain(settings(cfg), [reference(cfg)]):
         text = cfg["referencePrompt"] if variant == "reference" else cfg["prompts"][variant]
         for c in cases:
-            key = identifier(c, model, variant, cap)
-            video = {"fileData": {"fileUri": c["url"]}}
-            if rate["mode"] == "AUTO":
-                video["mediaProcessing"] = "AUTO"
+            key = identifier(c, model, mode, variant, cap)
+            video = {"fileData": {"fileUri": c["url"], "mimeType": "video/mp4"}, "mediaProcessing": mode}
             request = {"contents": [{"role": "user", "parts": [video, {"text": text}]}],
                        "generationConfig": {"candidateCount": 1, "maxOutputTokens": cap}}
             pilot = c["id"] == "raccoon" and variant == "default" and cap == 2048
             yield dict(key=key, model=model, case=c["id"], seconds=c["seconds"], prompt=variant,
-                       limit=cap, mode=rate["mode"], stage="pilot" if pilot else "main", request=request)
+                       limit=cap, mode=mode, stage="pilot" if pilot else "main", request=request)
 
 
 def batch(rows):
@@ -111,7 +116,7 @@ def batch(rows):
 def estimate(row, cfg):
     rate = cfg["models"][row["model"]]
     seconds = row["seconds"]
-    # Static planning proxy. AUTO can use fewer frames or extra tool tokens.
+    # Use the same duration proxy for both modes. Tool and frame counts vary.
     return ((75*seconds+150)*rate["input"] + 25*seconds*rate["audio"]
             + row["limit"]*rate["output"]) / 2e6
 
@@ -152,7 +157,8 @@ def plan(cases, cfg):
     grades = sum(((2500+r["limit"])*judge["input"] + judge["maxTokens"]*judge["output"])/1e6 for r in main)
     print(f"{len(cases)} cases, {sum(c['seconds'] for c in cases)} seconds, {len(main)} candidates,"
           f" {len(rows)-len(main)} references, up to {len(main)} grades")
-    for m in cfg["models"]:
-        print(m, cfg["models"][m]["mode"], "%.2f USD" % sum(estimate(r,cfg) for r in main if r["model"]==m))
+    for model in cfg["models"]:
+        subtotal = sum(estimate(r, cfg) for r in main if r["model"] == model)
+        print(model, " + ".join(cfg["processingModes"]), f"{subtotal:.2f} USD")
     print(f"Generation {generation:.2f}, references {refs:.2f}, grading {grades:.2f},"
           f" combined estimate {generation+refs+grades:.2f} USD. No credits deducted.")

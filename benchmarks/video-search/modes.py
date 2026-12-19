@@ -13,35 +13,34 @@ JOB = "mode-comparison"
 
 
 def variants(rows, video_mime=False):
-    original, = [r for r in rows if r["model"] == MODEL and r["stage"] == "pilot"]
-    if original["request"]["contents"][0]["parts"][0].get("mediaProcessing") != "AUTO":
-        raise ValueError("Expected an AUTO pilot")
+    pilots = {r["mode"]: r for r in rows if r["model"] == MODEL and r["stage"] == "pilot"}
     result = []
     for mode in ("AUTO", "STATIC", "AGENTIC"):
-        row = copy.deepcopy(original)
+        row = copy.deepcopy(pilots["AUTO" if mode == "STATIC" else mode])
         row["mode"] = mode
-        if mode != "AUTO":
+        if mode == "STATIC":
             row["key"] += "." + mode
         video = row["request"]["contents"][0]["parts"][0]
         video["mediaProcessing"] = mode
-        if video_mime:
-            row["key"] += ".mp4"
-            video["fileData"]["mimeType"] = "video/mp4"
+        if not video_mime:
+            row["key"] += ".no-mime"
+            video["fileData"].pop("mimeType")
         result.append(row)
     return result
 
 
 def group(rows):
     if "mimeType" in rows[0]["request"]["contents"][0]["parts"][0]["fileData"]:
-        return JOB + "-mp4", rows
-    # Reuse the original AUTO pilot for the comparison without a MIME type.
-    return JOB, rows[1:]
+        # AUTO and AGENTIC already belong to the paid pilot.
+        return JOB + "-mp4", [r for r in rows if r["mode"] == "STATIC"]
+    return JOB, rows
 
 
 def submit(db, rows, cfg, budget):
     name, extra = group(rows)
-    if name == JOB and rows[0]["key"] not in run.answers(db):
-        raise ValueError("Collect the original AUTO pilot first")
+    saved = run.answers(db)
+    if any(r["key"] not in saved for r in rows if r not in extra):
+        raise ValueError("Collect the AUTO and AGENTIC pilots first")
     token = run.key("gemini")
     if run.reserve(db, name, 1.2 * sum(run.estimate(r, cfg) for r in extra), budget):
         job = run.call("gemini", ENDPOINT + ":batchGenerateContent", token, run.batch(extra))["name"]

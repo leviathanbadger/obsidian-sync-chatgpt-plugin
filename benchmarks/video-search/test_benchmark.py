@@ -1,5 +1,6 @@
 """No network or credentials. Full offline rehearsal including the Rust ranker."""
 import contextlib
+import csv
 import io
 import json
 from pathlib import Path
@@ -25,7 +26,14 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(len(self.cases), 15)
         self.assertEqual(sum(bool(c["practice"]) for c in self.cases), 5)
         self.assertEqual(sum(c["seconds"] for c in self.cases), 7629)
-        self.assertEqual(len(set(r["key"] for r in self.rows)), 495)
+        self.assertEqual(len(self.rows), 735)
+        self.assertEqual(len(set(r["key"] for r in self.rows)), 735)
+        self.assertEqual(len(list(e.settings(self.cfg))), 48)
+        self.assertEqual(set(self.cfg["models"]), {"gemini-3.8-flash", "gemini-4-hydrogen", "gemini-4-carbon"})
+        self.assertEqual(self.cfg["processingModes"], ["AUTO", "AGENTIC"])
+        self.assertEqual({r["key"] for r in self.rows if r["prompt"] == "reference"},
+                         {e.identifier(c, *e.reference(self.cfg)) for c in self.cases})
+        self.assertEqual(sorted(len(rows) for _, rows in run.groups(self.rows)), [2, 2, 2, 238, 238, 253])
         self.assertEqual(len({q for c in self.cases for q in c["queries"].values()}), 60)
         self.assertEqual({r["limit"] for r in self.rows if r["prompt"] != "reference"}, {2048, 8192})
         self.assertEqual(self.cfg["models"]["gemini-3.8-flash"]["output"], 7.5)
@@ -33,15 +41,17 @@ class Benchmark(unittest.TestCase):
         self.assertTrue(urls["raccoon"].endswith("Iu0XA53WQeM"))
         self.assertTrue(urls["solver"].endswith("OXBms4cpc6A"))
         for row in self.rows:
-            if row["prompt"] == "reference":
-                continue
             video, prompt = row["request"]["contents"][0]["parts"]
-            self.assertEqual(prompt, {"text": self.cfg["prompts"][row["prompt"]]})
-            self.assertEqual(video["fileData"], {"fileUri": urls[row["case"]]})
-            if row["model"] == "gemini-3.1-flash-lite":
-                self.assertNotIn("mediaProcessing", video)
-            else:
-                self.assertEqual(video["mediaProcessing"], "AUTO")
+            text = self.cfg["referencePrompt"] if row["prompt"] == "reference" else self.cfg["prompts"][row["prompt"]]
+            self.assertEqual(prompt, {"text": text})
+            self.assertEqual(video["fileData"], {"fileUri": urls[row["case"]], "mimeType": "video/mp4"})
+            self.assertEqual(video["mediaProcessing"], row["mode"])
+
+    def test_plan(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            e.plan(self.cases, self.cfg)
+        self.assertIn("720 candidates, 15 references, up to 720 grades", out.getvalue())
+        self.assertIn("combined estimate 70.93 USD", out.getvalue())
 
     def test_judge_is_blind(self):
         case = next(c for c in self.cases if c["id"] == "raccoon")
@@ -82,8 +92,12 @@ class Benchmark(unittest.TestCase):
         plain = modes.variants(self.rows)
         typed = modes.variants(self.rows, video_mime=True)
         self.assertEqual(original, e.fingerprint(self.rows))
-        self.assertEqual([r["mode"] for r in modes.group(plain)[1]], ["STATIC", "AGENTIC"])
-        self.assertEqual(len(modes.group(typed)[1]), 3)
+        self.assertEqual([r["mode"] for r in modes.group(typed)[1]], ["STATIC"])
+        self.assertEqual(len(modes.group(plain)[1]), 3)
+        self.assertEqual([typed[0], typed[2]], [r for r in self.rows
+                         if r["model"] == modes.MODEL and r["stage"] == "pilot"])
+        with self.assertRaises(ValueError):
+            modes.submit(db, typed, self.cfg, 1)
         self.assertEqual(len({r["key"] for r in plain + typed}), 6)
         for left, right in zip(plain, typed):
             self.assertEqual(right["request"]["contents"][0]["parts"][0]["fileData"]["mimeType"],
@@ -93,7 +107,7 @@ class Benchmark(unittest.TestCase):
                    "usageMetadata": {"promptTokenCount": 120, "totalTokenCount": 140}}
         results = [{"metadata": {"key": r["key"]},
                     **({"error": {"code": 3}} if r["mode"] == "AUTO" else {"response": success})}
-                   for r in reversed(typed)]
+                   for r in reversed(plain)]
         responses = [{"name": "batches/example"},
                      {"metadata": {"state": "BATCH_STATE_SUCCEEDED"},
                       "response": {"inlinedResponses": results}}, success]
@@ -101,17 +115,17 @@ class Benchmark(unittest.TestCase):
                 patch.object(run, "call", side_effect=responses) as http, \
                 contextlib.redirect_stdout(io.StringIO()):
             for _ in range(2):
-                modes.submit(db, typed, self.cfg, 1)
-                modes.collect(db, typed, self.cfg)
-                modes.retry(db, typed, self.cfg, 1)
+                modes.submit(db, plain, self.cfg, 1)
+                modes.collect(db, plain, self.cfg)
+                modes.retry(db, plain, self.cfg, 1)
         self.assertEqual(http.call_count, 3)
         http.assert_called_with("gemini", modes.ENDPOINT + ":generateContent", "dummy",
-                                typed[0]["request"], diagnostic=True)
+                                plain[0]["request"], diagnostic=True)
         saved = run.answers(db)
-        self.assertEqual(saved[typed[0]["key"]]["error_code"], 3)
-        self.assertNotIn(plain[0]["key"], saved)
-        self.assertAlmostEqual(saved["standard-" + typed[0]["key"]]["usd"],
-                               2 * saved[typed[1]["key"]]["usd"])
+        self.assertEqual(saved[plain[0]["key"]]["error_code"], 3)
+        self.assertNotIn(typed[0]["key"], saved)
+        self.assertAlmostEqual(saved["standard-" + plain[0]["key"]]["usd"],
+                               2 * saved[plain[1]["key"]]["usd"])
 
     def test_mode_diagnostics_do_not_expose_provider_body(self):
         with patch.object(run.http.client, "HTTPSConnection") as connection:
@@ -151,7 +165,7 @@ class Benchmark(unittest.TestCase):
         self.assertNotIn("ignored", result["text"])
         self.assertFalse(report.accepted(result))
         self.assertFalse(report.accepted({"status": "STOP", "text": "é"*8193}))
-        self.assertAlmostEqual(result["usd"], (200*.5 + 102*1.5)/2e6)
+        self.assertAlmostEqual(result["usd"], (200*1.5 + 102*7.5)/2e6)
         for items in ([], [entry, entry], [{"metadata": {"key": "unknown"}}]):
             with self.assertRaises(ValueError):
                 decode(items)
@@ -207,22 +221,26 @@ class Benchmark(unittest.TestCase):
         self.addCleanup(db.close)
         with patch.object(run, "key", return_value="dummy"), patch.object(run, "call", simulated):
             with self.assertRaises(ValueError):
-                run.submit(db, "main", self.rows, self.cfg, 50)
+                run.submit(db, "main", self.rows, self.cfg, 100)
             for stage in ["pilot", "main"]:
                 for _ in range(2):
-                    run.submit(db, stage, self.rows, self.cfg, 50)
+                    run.submit(db, stage, self.rows, self.cfg, 100)
                     run.collect(db, self.rows, self.cfg)
             for _ in range(2):
-                run.grade(db, self.cases, self.meta, self.rows, self.cfg, 50)
-        self.assertEqual(len(grades), 480)
-        self.assertEqual(sum(map(len, jobs.values())), 495)
-        self.assertEqual(len(jobs), 8)
+                run.grade(db, self.cases, self.meta, self.rows, self.cfg, 100)
+        self.assertEqual(len(grades), 720)
+        self.assertEqual(sum(map(len, jobs.values())), 735)
+        self.assertEqual(len(jobs), 6)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
             report.report(self.cases, self.cfg, self.meta, run.answers(db), folder)
-            self.assertEqual(len(e.load(folder / "raccoon.json")), 32)
-            self.assertEqual(len((folder / "summary.csv").read_text().splitlines()), 33)
-            self.assertEqual(len((folder / "retrieval.csv").read_text().splitlines()), 34*60+1)
+            self.assertEqual(len(e.load(folder / "raccoon.json")), 48)
+            with (folder / "summary.csv").open() as stream:
+                scores = list(csv.DictReader(stream))
+            self.assertEqual(len(scores), 48)
+            self.assertEqual({r["mode"] for r in scores}, {"AUTO", "AGENTIC"})
+            self.assertEqual({r["graded"] for r in scores}, {"15"})
+            self.assertEqual(len((folder / "retrieval.csv").read_text().splitlines()), 50*60+1)
 
 
 if __name__ == "__main__":

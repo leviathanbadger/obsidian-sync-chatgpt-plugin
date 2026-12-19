@@ -8,7 +8,7 @@ import re
 import sqlite3
 
 from experiment import (ROOT, WORK, RUBRIC, batch, cost, estimate, fingerprint, identifier,
-                        inputs, load, metadata, plan, review, save, tasks)
+                        inputs, load, metadata, plan, reference, review, save, tasks)
 
 
 def key(service):
@@ -204,7 +204,7 @@ def grade(db, cases, meta, rows, cfg, budget):
         if row["prompt"] == "reference" or name in results or results.get(k, {}).get("status") != "STOP":
             continue
         c = by_id[row["case"]]
-        ref = results.get(identifier(c, cfg["referenceModel"], "reference", cfg["referenceTokens"]))
+        ref = results.get(identifier(c, *reference(cfg)))
         if not ref or ref["status"] != "STOP":
             continue
         request = review(c, meta[c["id"]], ref["text"], results[k]["text"], judge)

@@ -15,25 +15,26 @@ Ten are simulated notes written for these videos. The selected videos total
 (1:17). The MPM walkthrough and non-English recipe were excluded.
 
 [Matrix](matrix.json) freezes four prompts (reader default, evidence, recall
-and timeline), two output limits (2,048 and 8,192), and four models. The
-32 configurations generate 480 candidates. Each generation request receives
+and timeline), two output limits (2,048 and 8,192), three models (Gemini
+3.8 Flash, Hydrogen and Carbon) and two video processing modes (AUTO and
+AGENTIC). The 48 configurations generate 720 candidates. Each request receives
 only the URL and prompt. No queries, notes, editorial labels or separately
 fetched metadata are included. The platform may expose publisher information
 when reading a YouTube URL.
 
-Use [automatic video processing](https://ai.google.dev/gemini-api/docs/video-understanding#agentic-video-understanding)
-on Gemini 3.8 Flash, Hydrogen and Carbon. The payload sets
-`mediaProcessing: AUTO` on the video part through the
+Compare [automatic routing with forced agentic processing](https://ai.google.dev/gemini-api/docs/video-understanding#agentic-video-understanding)
+on the same videos. AUTO may select agentic processing, so the modes can
+overlap. Each video part declares `fileData.mimeType` as `video/mp4` alongside
+the YouTube URL and sets `mediaProcessing` through the
 [generateContent API](https://ai.google.dev/api/generate-content).
-Gemini 3.1 Flash-Lite is the static control. It does not support AUTO,
-so its video part omits that setting. No clips, custom sampling or routing
-heuristics are used. This difference can affect the model comparison.
+The mode is part of each candidate ID, grade key and retrieval group.
+No clips, custom sampling or client-side routing heuristics are used.
 
 ## Independent evaluation
 
-* A separate 4,096-token Flash 3.8 observation pass per video supplies
-  a reusable viewing sheet. This saves 480 repeated video viewings.
-  It can miss details and may favor Flash. Treat it as supporting evidence.
+* A separate 4,096-token Flash 3.8 AUTO observation pass per video supplies
+  a single viewing sheet shared across the 48 configurations. It can miss
+  details and may favor Flash or AUTO. Treat it as supporting evidence.
 * The blind GPT-5.4 mini judge sees the candidate, note, viewing sheet,
   channel, title and full publisher description. It receives no configuration
   labels or retrieval queries. It scores alignment (25%), grounding (25%),
@@ -94,7 +95,7 @@ On a fresh checkout only, `python run.py metadata` uses one YouTube Data
 API `videos.list` request for all 15 videos. This consumes YouTube quota.
 It checks that the public videos still match their expected durations.
 Use `YOUTUBE_API_KEY` or the corresponding Kubernetes Secret document in
-the ignored root `secrets.yaml`. Skip this step if `.work/metadata.json`
+the ignored root `secrets.yaml`. Skip this step if `.work/auto-agentic/metadata.json`
 already exists and you want to retain the original snapshot.
 
 ```bash
@@ -102,8 +103,9 @@ python run.py prepare
 python run.py baseline
 ```
 
-Preparation stages four single-request pilots and four remaining batches
-under ignored `.work/requests/`. It freezes the notes, queries, metadata,
+Preparation stages one two-request pilot and one main batch per model
+under ignored `.work/auto-agentic/requests/`. The new run directory keeps
+the earlier single-mode experiment intact. Preparation freezes the notes, queries, metadata,
 settings, rubric and requests. Baseline writes `baseline.csv` and
 `baseline-summary.csv`. Neither step submits anything.
 
@@ -111,13 +113,16 @@ settings, rubric and requests. Baseline writes `baseline.csv` and
 
 Using [Gemini Batch pricing](https://ai.google.dev/gemini-api/docs/pricing)
 and [GPT-5.4 mini pricing](https://developers.openai.com/api/docs/models/gpt-5.4-mini),
-the planning estimate is **$38.25 USD** before credits or retries. It uses
+the planning estimate is **$70.93 USD** before credits or retries. It uses
 the doubled January 2027 Flash 3.8 price throughout. Generation costs
-about $33.59, observation sheets $0.80, and up to 480 grades about $3.85.
+about $64.35 ($13.79 for Flash, $13.79 for Hydrogen and $36.77 for Carbon),
+observation sheets $0.80, and up to 720 grades about $5.77.
 Estimates use 75 video/metadata tokens and 25 audio tokens per second,
 150 prompt tokens, full output caps and 2,500 extra input tokens per grade.
-Actual AUTO use, thinking and grading lengths can vary. The previous three
-limits would cost about $46.52 under these same assumptions.
+Both modes use the same planning assumptions. Frame selection, tool calls,
+thinking and grading lengths can change the actual cost. For example, halving
+duration-based input tokens across both modes and the viewing sheets would
+reduce the estimate to about $49.28 with the same output assumptions.
 
 **Paid steps are disabled unless explicitly requested.** For a later run
 supply `GEMINI_API_KEY` and `OPENAI_API_KEY` or use the matching
@@ -126,9 +131,9 @@ Each of `pilot`, `main` and `grade` requires both `--allow-paid` and
 `--budget USD`. That amount is cumulative for this experiment. No budget
 is inherited from the separate image benchmark or the reader.
 
-1. Run the `pilot` step first. Each model receives the raccoon video with
-   the default prompt at 2,048 tokens. This checks batch compatibility,
-   including AUTO and public YouTube inputs. Those four rows count toward
+1. Run the `pilot` step first. Each model receives the raccoon video in
+   both modes with the default prompt at 2,048 tokens. This checks batch
+   compatibility with public YouTube inputs. Those six rows count toward
    the matrix. No automatic fallback to a different mode or service occurs.
 2. Run `python run.py collect` to poll Google once per outstanding batch
    and save finished results. Each line shows the stage, model, job state,
@@ -138,11 +143,11 @@ is inherited from the separate image benchmark or the reader.
    targets 24 hours per wave. Inspect `python run.py status` and check for
    provider errors before proceeding. The `status` command only reads the
    local ledger, including batch identifiers and estimated spend.
-3. After pilots succeed, `main` submits the remaining 476 candidates and
+3. After pilots succeed, `main` submits the remaining 714 candidates and
    15 references. Collect again until complete. Then `grade` evaluates
    complete candidates with a complete reference. Repeating these steps
    skips previously reserved work.
-4. Run `python run.py report` locally. Inspect `.work/measurements.csv`,
+4. Run `python run.py report` locally. Inspect `.work/auto-agentic/measurements.csv`,
    `summary.csv`, `retrieval.csv`, `ranking.csv` and `raccoon.json`.
    Truncated responses are recorded but never indexed. Text over the
    reader's 16 KiB limit is marked unusable even if the judge accepts it.
@@ -164,9 +169,10 @@ starting a separate experiment.
 
 `modes.py` uses the public raccoon pilot and the same 2,048-token cap. It
 keeps diagnostic results separate from the main matrix and counts them
-against the same cumulative budget. The plain comparison reuses the original
-AUTO result and submits STATIC and AGENTIC. Add `--video-mime` to **each**
-command to test all three modes with `fileData.mimeType` set to `video/mp4`.
+against the same cumulative budget. With `--video-mime` the comparison
+reuses the collected AUTO and AGENTIC pilots and submits only STATIC.
+Omitting the flag reproduces the original missing-MIME diagnostic for
+all three modes, which previously failed validation.
 The YouTube URL, prompt and generation settings remain identical.
 
 Run from this directory. Set `BUDGET_USD` to the cumulative amount approved
@@ -182,7 +188,7 @@ python modes.py rank --video-mime
 
 Each standard retry sends the same generation request once. The runner
 keeps the original Batch result, including failures, in the ledger. See
-`.work/modes.json` and `.work/modes-mp4.json` for descriptions, error codes,
+`modes.json` and `modes-mp4.json` in `.work/auto-agentic/` for descriptions, error codes,
 usage and costs. Missing usage retains a conservative estimate, including
 for validation errors. The `rank` step reruns the four frozen queries with
 the other 14 notes held at their metadata baseline. This measures the
