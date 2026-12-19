@@ -149,7 +149,8 @@ in search after 2.28 s before and 2.27 s after.
   reader's read-only annotations and exact Kubernetes allowlist. Review every
   addition to `obsidian-mcp` because the live [Gateway](../tools/toolkit_gateway.py)
   publishes `obsidian-mcp:*`. An annotation cannot prevent a write.
-- Redeploy with Helm, restart the Gateway and refresh the ChatGPT connection
+- Redeploy with Helm, wait for the [automatic Gateway restart](../README.md#automatic-startup-on-windows)
+  or restart the foreground launcher, then refresh the ChatGPT connection
   after changing the tool inventory. Verify one representative request from
   a new web chat against synthetic notes. Keep real paths, content, credentials
   and Sync account identifiers out of logs, fixtures and commits.

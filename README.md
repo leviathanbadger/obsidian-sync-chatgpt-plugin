@@ -1211,9 +1211,73 @@ Desktop's **ChatGPT Tunnel** profile (`chatgpt-tunnel`). The separate
 read configured vaults, inspect the Kubernetes resources described above,
 and scale Deployments in `default`, including to zero.
 
+### Automatic startup on Windows
+
+The `ObsidianMcpTunnel` Windows service starts at boot as LocalService.
+It starts a limited Task Scheduler worker (`ObsidianMcpTunnelWorker`) in the
+installing user's session. **The tunnel connects after Windows sign-in**,
+when Docker Desktop, the local cluster and the user's credentials are
+available. Locking the workstation leaves the session running. Signing out
+stops the worker. Enable Docker Desktop's automatic start at sign-in.
+
+Complete [first-time setup](#first-time-setup-or-recovery) and stop any
+foreground poller first. From Git Bash as the Windows user who runs Docker
+Desktop, save the dedicated runtime key once in the masked dialog and
+approve the service installation under that same account.
+
+```bash
+python -I -B tools/tunnel_key.py
+python -I -B tools/tunnel_service.py install
+python -I -B tools/tunnel_service.py status
+```
+
+Installation uses the Windows .NET Framework compiler, Task Scheduler and
+the Python installation's `pythonw.exe`. The service binary lives in Program
+Files. The worker continues to use **this checkout**, its verified client
+and its ignored Toolkit profile under `target/tunnel-probe`. Keep this
+checkout trusted. Moving it or changing Python paths requires removing
+and reinstalling the service. Restore the client and profile after
+`cargo clean`. Keep a single poller for each tunnel.
+
+The runtime key is stored in Windows Credential Manager as
+`ObsidianMcpTunnel/ControlPlane`. Processes running as your user can read
+it. The worker supplies it to the client through its process environment.
+The Gateway launcher strips it from Docker's environment. Run
+`python -I -B tools/tunnel_key.py` again to rotate it. The worker detects
+the change. Revoke retired keys separately in the OpenAI dashboard.
+
+The worker restores a missing loopback forward, runs the client doctor
+check and polls the reader's `tools/list` about every 15 seconds. Two
+consecutive matching discoveries of a changed tool set, description,
+annotation or schema trigger a client and Gateway restart. A failed
+discovery interrupts that count. A stopped worker is relaunched within
+about 15 seconds while signed in. Six consecutive failed tunnel readiness
+checks also trigger recovery. To force a reload, for example after
+editing the Kubernetes allowlist, use the following commands.
+
+```bash
+python -I -B tools/tunnel_service.py restart
+python -I -B tools/tunnel_service.py status
+```
+
+Check again for `Worker ready` and `Tunnel ready: True` after the reload,
+then [refresh the ChatGPT connection](#adding-obsidian-tools).
+Local readiness alone cannot prove that a new chat sees the tools.
+
+To pause or resume, stop or start **ObsidianMcpTunnel** in `services.msc`.
+Stopping the service closes the worker's process tree. An independently
+started port-forward can remain running. To uninstall, remove the service
+and its task before deleting the saved key.
+
+```bash
+python -I -B tools/tunnel_service.py remove
+python -I -B tools/tunnel_key.py forget
+```
+
 ### Restart an existing setup
 
-Start Docker Desktop and the local cluster. Stop any other client polling
+For foreground use, stop the [Windows service](#automatic-startup-on-windows)
+first. Start Docker Desktop and the local cluster. Stop any other client polling
 the same tunnel. From the repository root, use the verified client path.
 
 ```bash
@@ -1289,7 +1353,9 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
 1. Run `python tools/deploy.py`, then `python tests/toolkit_gateway.py`.
    The test compares names, descriptions and input/output schemas against
    the reader using a **fresh** Gateway. The tunnel's Gateway runs separately.
-2. Stop the Toolkit launcher with **Ctrl+C** and
+2. With the [Windows service](#automatic-startup-on-windows), wait for the
+   automatic reload and check status. Allow about a minute after deployment.
+   With the foreground launcher, press **Ctrl+C** and
    [start it again](#restart-an-existing-setup) once the reader is ready.
 3. Refresh the existing connection in ChatGPT and start a new chat. Check
    that `resolve_link`, `get_links`, `get_backlinks` and `get_note_context`

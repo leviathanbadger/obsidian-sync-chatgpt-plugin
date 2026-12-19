@@ -7,6 +7,18 @@ import subprocess
 import sys
 
 
+def client_environment():
+    # Exclude ambient tunnel overrides and unrelated credentials.
+    return {name: os.environ[name] for name in
+            ("SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "TEMP", "TMP")
+            if name in os.environ}
+
+
+def client_flags(folder, profile):
+    return ["--profile-dir", folder, "--profile", profile,
+            "--mcp.stdio-send-initialized-notification"]
+
+
 def main():
     folder = Path(__file__).resolve().parents[1] / "target" / "tunnel-probe"
     parser = argparse.ArgumentParser(description=__doc__)
@@ -20,12 +32,8 @@ def main():
     health = "toolkit-health.url" if args.toolkit else "health.url"
     if not (folder / f"{profile}.yaml").is_file():
         sys.exit(f"Create the {profile} profile first. See README.md.")
-    flags = ["--profile-dir", folder, "--profile", profile,
-             "--mcp.stdio-send-initialized-notification"]
-    # Exclude ambient tunnel overrides and other credentials from the client.
-    env = {name: os.environ[name] for name in
-           ("SystemRoot", "USERPROFILE", "LOCALAPPDATA", "APPDATA", "PATH", "TEMP", "TMP")
-           if name in os.environ}
+    flags = client_flags(folder, profile)
+    env = client_environment()
     print(f"OpenAI Secure MCP Tunnel / {profile}")
     if args.toolkit:
         print("Docker MCP Toolkit: Obsidian reads, Kubernetes inspection and Deployment scaling.")
