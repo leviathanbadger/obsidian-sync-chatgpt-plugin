@@ -378,10 +378,11 @@ impl Watcher {
                 changed = true;
             }
         }
+        let catalog = obsidian_images::Catalog::new(&snapshot.images);
         for (id, text, mut metadata) in changes {
             state
                 .images
-                .retain_captions(&state.index, &id, &mut metadata, &snapshot.images);
+                .retain_captions(&state.index, &id, &mut metadata, &catalog);
             state.index.insert_prepared(id, text, metadata);
         }
         let status = IndexStatus::after_scan(

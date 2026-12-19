@@ -8,6 +8,11 @@ use crate::{NoteInfo, VaultError, content_revision, daily::DailyNotes};
 const MAX_BYTES: u64 = 256 * 1024;
 pub const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
 
+pub fn is_markdown(path: &str) -> bool {
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
+}
+
 pub fn image_type(path: &str) -> Option<&'static str> {
     match path.rsplit_once('.')?.1.to_ascii_lowercase().as_str() {
         "png" => Some("image/png"),
@@ -172,11 +177,7 @@ impl Vault {
                 if !regular_file(&meta) {
                     return;
                 }
-                if !entry
-                    .path
-                    .rsplit_once('.')
-                    .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"))
-                {
+                if !is_markdown(&entry.path) {
                     snapshot.attachments.insert(entry.path.clone());
                 }
                 if meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
@@ -295,7 +296,7 @@ fn read_bytes(
     if metadata.len() > limit {
         return Err(VaultError::TooLarge);
     }
-    let mut bytes = Vec::new();
+    let mut bytes = Vec::with_capacity(metadata.len() as usize);
     file.take(limit + 1).read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
         return Err(VaultError::TooLarge);

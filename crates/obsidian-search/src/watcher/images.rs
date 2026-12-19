@@ -1,6 +1,6 @@
 //! Background enrichment. Network and Redis waits never hold the text index lock.
 use super::*;
-use obsidian_images::Source;
+use obsidian_images::{Catalog, Source};
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::SystemTime;
 
@@ -89,7 +89,7 @@ impl Queue {
         index: &Index,
         id: &FileId,
         metadata: &mut Metadata,
-        files: &Files,
+        catalog: &Catalog<'_>,
     ) {
         let Some((file, old)) = index.docs.get_key_value(id) else {
             return;
@@ -100,7 +100,7 @@ impl Queue {
         for (&i, caption) in &old.metadata.captions {
             if let Some(image) = note.images.get(i)
                 && let Some(job) = self.jobs.get(&(file.clone(), i))
-                && Source::resolve(&id.path, image, files).as_ref() == Some(&job.source)
+                && catalog.resolve(&id.path, image).as_ref() == Some(&job.source)
             {
                 metadata.captions.insert(i, caption.clone());
             }
@@ -154,6 +154,7 @@ impl Queue {
         status.image_analysis = true;
         if changed || files != *old {
             *old = files;
+            let catalog = Catalog::new(old);
             let mut jobs = BTreeMap::new();
             let mut stale = Vec::new();
             for (file, doc) in &index.docs {
@@ -167,7 +168,7 @@ impl Queue {
                 // even for missing links. All positions remain readable by index.
                 for (i, image) in note.images.iter().take(*limit).enumerate() {
                     let id = (file.clone(), i);
-                    let source = Source::resolve(&file.path, image, old);
+                    let source = catalog.resolve(&file.path, image);
                     if let Some(job) = self.jobs.get(&id)
                         && Some(&job.source) == source.as_ref()
                     {

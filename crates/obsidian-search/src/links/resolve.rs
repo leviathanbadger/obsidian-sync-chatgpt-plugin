@@ -1,5 +1,5 @@
 use super::{Graph, Path};
-use obsidian_vaults::visible_path;
+use obsidian_vaults::LinkPath;
 use percent_encoding::percent_decode_str;
 use std::collections::{BTreeSet, HashMap};
 use unicode_normalization::UnicodeNormalization;
@@ -43,55 +43,29 @@ impl Names {
     }
 
     fn exact(&self, path: &str) -> Option<Choice> {
+        let choose = |items: &Bucket, literal: &str| {
+            items.get(literal).map_or_else(
+                || Choice::from_paths(items.iter()),
+                |p| Choice::One(p.clone()),
+            )
+        };
         let key = fold(path);
-        for (lookup, literal) in [
-            (&key, path.to_owned()),
-            (&format!("{key}.md"), format!("{path}.md")),
-        ] {
-            if let Some(items) = self.paths.get(lookup) {
-                return Some(if let Some(path) = items.get(literal.as_str()) {
-                    Choice::One(path.clone())
-                } else {
-                    Choice::from_paths(items.iter())
-                });
-            }
+        if let Some(items) = self.paths.get(&key) {
+            return Some(choose(items, path));
         }
-        None
+        self.paths
+            .get(&format!("{key}.md"))
+            .map(|items| choose(items, &format!("{path}.md")))
     }
 
     fn find(&self, source: Option<&str>, path: &str, wiki: bool) -> Option<Choice> {
         if path.is_empty() {
             return source.and_then(|s| self.exact(s));
         }
-        if path.starts_with("//") || path.ends_with('/') || path.contains([':', '\\']) {
-            return None;
-        }
-        let rooted = path.starts_with('/');
-        let path = path.strip_prefix('/').unwrap_or(path);
-        let relative = path.split('/').any(|part| matches!(part, "." | ".."));
-        let parent = source.and_then(|p| p.rsplit_once('/')).map(|(p, _)| p);
-        let mut parts: Vec<_> = parent
-            .filter(|_| !rooted)
-            .into_iter()
-            .flat_map(|p| p.split('/'))
-            .collect();
-        for part in path.split('/') {
-            match part {
-                "." => (),
-                ".." => {
-                    parts.pop()?;
-                }
-                _ if !visible_path(part) => return None,
-                _ => parts.push(part),
-            }
-        }
-        let local = parts.join("/");
-        if !visible_path(&local) || matches!(path.rsplit('/').next(), Some("." | "..")) {
-            return None;
-        }
-        if rooted || relative {
+        let LinkPath { local, fallback } = LinkPath::resolve(source, path)?;
+        let Some(path) = fallback else {
             return Some(self.exact(&local).unwrap_or(Choice::Missing));
-        }
+        };
         // Folder-qualified Wikilinks are root-first. Markdown destinations
         // and bare filenames prefer the source directory.
         let (first, second) = if wiki && path.contains('/') {
@@ -99,7 +73,10 @@ impl Names {
         } else {
             (local.as_str(), path)
         };
-        if let Some(found) = self.exact(first).or_else(|| self.exact(second)) {
+        if let Some(found) = self
+            .exact(first)
+            .or_else(|| (first != second).then(|| self.exact(second)).flatten())
+        {
             return Some(found);
         }
         let key = fold(path);
@@ -137,12 +114,14 @@ pub(super) enum Choice {
 pub(super) const MAX_CHOICES: usize = 16;
 impl Choice {
     fn from_paths<'a>(items: impl Iterator<Item = &'a Path>) -> Self {
-        let mut paths: Vec<_> = items.take(MAX_CHOICES + 1).cloned().collect();
-        match paths.len() {
-            0 => Self::Missing,
-            1 => Self::One(paths.pop().unwrap()),
-            _ => Self::Many(paths),
-        }
+        let mut items = items.take(MAX_CHOICES + 1);
+        let Some(first) = items.next() else {
+            return Self::Missing;
+        };
+        let Some(second) = items.next() else {
+            return Self::One(first.clone());
+        };
+        Self::Many([first, second].into_iter().chain(items).cloned().collect())
     }
 }
 

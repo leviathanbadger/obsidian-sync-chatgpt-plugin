@@ -1,5 +1,5 @@
 use super::note::Note;
-use obsidian_images::{Picture, Source};
+use obsidian_images::Picture;
 use obsidian_search::{FileId, WatchedIndex};
 use obsidian_vaults::Vault;
 use rmcp::{model::ContentBlock, schemars};
@@ -26,11 +26,7 @@ impl ReadImage {
             };
             let note = Note::read(vault, search, file, self.revision)?;
             let image = note.structure.images.get(i).ok_or("Unknown image index")?;
-            let source = Source::resolve(&self.path, image, &vault.snapshot().images);
-            if matches!(source, Some(Source::Remote(_))) {
-                return Err("Remote URLs cannot be fetched by read_image.".into());
-            }
-            source.and_then(|s| s.picture(vault))
+            Picture::read_embed(vault, &self.path, image)?
         } else {
             if self.revision.is_some() {
                 return Err("Use a note revision only with image_index.".into());

@@ -65,9 +65,7 @@ impl Metadata {
     }
 
     pub fn prepare(path: &str, text: &str) -> Self {
-        let markdown = path
-            .rsplit_once('.')
-            .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("md"));
+        let markdown = obsidian_vaults::is_markdown(path);
         Self {
             modified: None,
             revision: content_revision(text),

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use base64::prelude::*;
 use obsidian_markdown::Image;
-use obsidian_vaults::{FileStamp, MAX_IMAGE_BYTES, Vault, image_type};
+use obsidian_vaults::{FileStamp, LinkPath, MAX_IMAGE_BYTES, Vault, VaultError, image_type};
 use percent_encoding::{percent_decode, percent_decode_str};
 use url::Url;
 
@@ -48,6 +48,43 @@ impl Picture {
         Self::checked(mime, bytes)
     }
 
+    /// A live read must not rely on a stale attachment catalogue. Try the
+    /// explicit paths first. Only a missing short name requires a vault walk.
+    pub fn read_embed(
+        vault: &Vault,
+        note: &str,
+        image: &Image,
+    ) -> Result<Option<Self>, &'static str> {
+        match Reference::parse(image) {
+            Some(Reference::Remote(_)) => Err("Remote URLs cannot be fetched by read_image."),
+            Some(Reference::Data(data)) => Ok(data
+                .split_once(':')
+                .and_then(|(_, body)| Self::inline(body))),
+            Some(Reference::Local(path)) => {
+                let Some(path) = LinkPath::resolve(Some(note), &path) else {
+                    return Ok(None);
+                };
+                for candidate in path.candidates() {
+                    let Some(mime) = image_type(candidate) else {
+                        return Ok(None);
+                    };
+                    match vault.read_image_bytes(candidate) {
+                        Ok(bytes) => return Ok(Self::checked(mime, bytes)),
+                        Err(VaultError::Missing) => (),
+                        Err(_) => return Ok(None),
+                    }
+                }
+                let Some(short) = path.fallback else {
+                    return Ok(None);
+                };
+                let files = vault.snapshot().images;
+                Ok(unique_suffix(short, files.keys().map(String::as_str))
+                    .and_then(|p| Self::read(vault, p)))
+            }
+            None => Ok(None),
+        }
+    }
+
     pub fn base64(&self) -> String {
         BASE64_STANDARD.encode(&self.bytes)
     }
@@ -60,12 +97,18 @@ pub enum Source {
     Remote(String),
 }
 
-impl Source {
-    pub fn resolve(note: &str, image: &Image, files: &BTreeMap<String, FileStamp>) -> Option<Self> {
+enum Reference<'a> {
+    Local(std::borrow::Cow<'a, str>),
+    Data(&'a std::sync::Arc<str>),
+    Remote(String),
+}
+
+impl<'a> Reference<'a> {
+    fn parse(image: &'a Image) -> Option<Self> {
         let target = image.target.as_ref();
         if let Some((scheme, rest)) = target.split_once(':') {
             if scheme.eq_ignore_ascii_case("data") {
-                return Some(Self::Data(image.target.clone()));
+                return Some(Self::Data(&image.target));
             }
             // Pass the URL through as image_url. Never issue an HTTP request to it here.
             if !rest.starts_with("//") || target.len() > 8192 {
@@ -84,50 +127,62 @@ impl Source {
         let path = percent_decode_str(target.split(['?', '#']).next()?)
             .decode_utf8()
             .ok()?;
-        if path.starts_with("//") || path.contains(['\\', ':', '\0']) {
-            return None;
+        Some(Self::Local(path))
+    }
+}
+
+fn unique_suffix<'a>(short: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    let mut candidates = names.filter(|name| {
+        name.strip_suffix(short)
+            .is_some_and(|dir| dir.ends_with('/'))
+    });
+    let first = candidates.next()?;
+    candidates.next().is_none().then_some(first)
+}
+
+/// Shared by all embeds in one indexing pass. Build the filename buckets
+/// only if a short reference actually needs a suffix lookup.
+pub struct Catalog<'a> {
+    files: &'a BTreeMap<String, FileStamp>,
+    names: std::cell::OnceCell<std::collections::HashMap<&'a str, Vec<&'a str>>>,
+}
+impl<'a> Catalog<'a> {
+    pub fn new(files: &'a BTreeMap<String, FileStamp>) -> Self {
+        Self {
+            files,
+            names: Default::default(),
         }
-        let mut parts = Vec::new();
-        if !path.starts_with('/')
-            && let Some((parent, _)) = note.rsplit_once('/')
-        {
-            parts.extend(parent.split('/'));
-        }
-        for part in path.trim_start_matches('/').split('/') {
-            match part {
-                "." => (),
-                ".." => {
-                    parts.pop()?;
-                }
-                "" => return None,
-                name if name.starts_with('.') => return None,
-                name => parts.push(name),
+    }
+    pub fn resolve(&self, note: &str, image: &Image) -> Option<Source> {
+        let path = match Reference::parse(image)? {
+            Reference::Remote(url) => return Some(Source::Remote(url)),
+            Reference::Data(data) => return Some(Source::Data(data.clone())),
+            Reference::Local(path) => path,
+        };
+        let path = LinkPath::resolve(Some(note), &path)?;
+        for candidate in path.candidates() {
+            if let Some(&stamp) = self.files.get(candidate) {
+                return Some(Source::Local(candidate.into(), stamp));
             }
         }
-        let local = parts.join("/");
-        if !obsidian_vaults::visible_path(&local) {
-            return None;
-        }
-        let exact = |s: &str| files.get(s).map(|&stamp| Self::Local(s.into(), stamp));
-        if let Some(found) = exact(&local) {
-            return Some(found);
-        }
-        if path.starts_with(['.', '/']) {
-            return None;
-        }
-        if let Some(found) = exact(&path) {
-            return Some(found);
-        }
-        // Obsidian shortest-path links can omit the attachment folder.
-        let suffix = format!("/{path}");
-        let mut candidates = files.iter().filter(|(p, _)| p.ends_with(&suffix));
-        let (name, stamp) = candidates.next()?;
-        candidates
-            .next()
-            .is_none()
-            .then(|| Self::Local(name.clone(), *stamp))
+        let short = path.fallback?;
+        let names = self.names.get_or_init(|| {
+            let mut names = std::collections::HashMap::<_, Vec<_>>::new();
+            for name in self.files.keys() {
+                names
+                    .entry(name.rsplit('/').next().unwrap())
+                    .or_default()
+                    .push(name.as_str());
+            }
+            names
+        });
+        let bucket = names.get(short.rsplit('/').next()?)?;
+        let name = unique_suffix(short, bucket.iter().copied())?;
+        Some(Source::Local(name.into(), self.files[name]))
     }
+}
 
+impl Source {
     pub fn picture(&self, vault: &Vault) -> Option<Picture> {
         match self {
             Self::Local(path, _) => Picture::read(vault, path),
@@ -174,9 +229,18 @@ mod tests {
             .unwrap();
         let v = &vaults["A"];
         let files = v.snapshot().images;
+        let catalog = Catalog::new(&files);
         let resolve = |target: &str| {
             let structure = Structure::parse(&format!("![]({target})"));
-            Source::resolve("Folder/Test.md", &structure.images[0], &files)
+            let image = &structure.images[0];
+            let source = catalog.resolve("Folder/Test.md", image);
+            let live = Picture::read_embed(v, "Folder/Test.md", image);
+            assert_eq!(live.is_err(), matches!(&source, Some(Source::Remote(_))));
+            assert_eq!(
+                live.ok().flatten().map(|p| p.bytes),
+                source.as_ref().and_then(|s| s.picture(v)).map(|p| p.bytes)
+            );
+            source
         };
         for good in [
             "../Art/a%20b.PNG",
@@ -191,6 +255,7 @@ mod tests {
             "../../Art/a.png",
             "%2e%2e/../Art/a.png",
             "a.png",
+            "./a%20b.PNG",
             "../.obsidian/x.png",
             "file:///Art/a.png",
             "fake.png",

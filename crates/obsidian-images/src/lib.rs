@@ -2,4 +2,4 @@
 mod openai;
 mod source;
 pub use openai::{Activity, Analyzer, Settings};
-pub use source::{Picture, Source};
+pub use source::{Catalog, Picture, Source};

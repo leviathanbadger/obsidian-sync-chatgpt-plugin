@@ -84,11 +84,8 @@ impl NoteInfo {
         let (text, info) = vault
             .read_note_with_info(&file.path)
             .map_err(|e| e.to_string())?;
-        let structure = file
-            .path
-            .rsplit_once('.')
-            .filter(|(_, ext)| ext.eq_ignore_ascii_case("md"))
-            .map(|_| search.structure(&file, &text));
+        let structure =
+            obsidian_vaults::is_markdown(&file.path).then(|| search.structure(&file, &text));
         let meta = structure.as_ref().map(|s| &s.frontmatter);
         let indexed_revision = search.indexed_revision(&file)?;
         Ok(Self {
