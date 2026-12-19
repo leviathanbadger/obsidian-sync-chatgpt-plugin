@@ -508,6 +508,19 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(stale["isError"])
             self.assertIn("Revision mismatch", str(stale["content"]))
         self.assertEqual(read(block_id="decision-1")["start_line"], 4)
+        # A page can stop at the destination byte limit before its entry limit.
+        target = "a" * 4092 + ".png"
+        # Mix inline and reference links to stay within the Markdown parser's
+        # separate limit on how much reference text it expands.
+        note.write_text(f"![label]({target})\n" * 45 + "![label][ref]\n" * 20 +
+                        "\n[ref]: " + target, encoding="utf-8")
+        page = read("get_outline")
+        self.assertEqual(len(page["images"]), 64)
+        self.assertEqual(page["next_offset"], 64)
+        last = read("get_outline", offset=page["next_offset"], revision=page["revision"])
+        self.assertIsNone(last["next_offset"])
+        image, = last["images"]
+        self.assertEqual((image["image_index"], image["target"]), (64, target))
         note.unlink()
         self.assertTrue(call("get_outline", vault="Example", path=name)["isError"])
 

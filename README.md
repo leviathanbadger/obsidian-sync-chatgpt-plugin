@@ -105,7 +105,8 @@ restart. A cursor cannot be reused for another vault or query.
 Use `get_outline` to navigate a note. A heading's `parent_line` points to
 its parent, and `end_line` includes all subsections. Pages contain up to
 100 entries by default (1–200), counting headings first, then blocks, then
-images. Pass `next_offset` as `offset` with the same `revision` to continue.
+images. A page may end early at 256 KiB of combined image destinations.
+Pass `next_offset` as `offset` with the same `revision` to continue.
 
 For `read_section`, supply `vault`, `path` and one selector.
 

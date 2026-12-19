@@ -90,6 +90,9 @@ impl GetOutline {
             images: Vec::new(),
             next_offset: (end < total).then_some(end),
         };
+        // Many embeds can share one reference definition. Bound the expanded
+        // destinations per response while preserving the global image index.
+        let mut remaining = 256 * 1024usize;
         for i in offset..end {
             if let Some(h) = doc.headings.get(i) {
                 page.headings.push(Heading {
@@ -108,17 +111,23 @@ impl GetOutline {
             } else {
                 let image_index = i - doc.headings.len() - doc.blocks.len();
                 let image = &doc.images[image_index];
+                let target = if image
+                    .target
+                    .get(..5)
+                    .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
+                {
+                    "data:[omitted]"
+                } else {
+                    image.target.as_ref()
+                };
+                if target.len() > remaining && i > offset {
+                    page.next_offset = Some(i);
+                    break;
+                }
+                remaining = remaining.saturating_sub(target.len());
                 page.images.push(Image {
                     image_index,
-                    target: if image
-                        .target
-                        .get(..5)
-                        .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-                    {
-                        "data:[omitted]".into()
-                    } else {
-                        image.target.to_string()
-                    },
+                    target: target.to_owned(),
                     syntax: if image.wiki { "wiki" } else { "markdown" }.into(),
                     start_line: image.lines.start,
                     end_line: image.lines.end,
