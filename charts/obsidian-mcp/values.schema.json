@@ -2,9 +2,10 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "type": "object",
   "additionalProperties": false,
-  "required": ["image", "headlessImage", "vaults", "redis"],
+  "required": ["image", "headlessImage", "vaults", "redis", "invalidateImageCacheOnSettingsChange"],
   "properties": {
     "image": { "type": "string", "minLength": 1 },
+    "invalidateImageCacheOnSettingsChange": { "type": "boolean" },
     "openai": {
       "type": "object",
       "additionalProperties": false,

@@ -1,5 +1,9 @@
 vaults:
   - Example
+
+# Set false to reuse captions across analysis setting changes in each vault.
+invalidateImageCacheOnSettingsChange: true
+
 # Optional. Mount a key file and configure OBSIDIAN_CACHE_SOCKET first.
 # openaiApiKeyFile: /run/obsidian-openai/apiKey
 # imageAnalysis:
@@ -9,4 +13,4 @@ vaults:
 #     detail: auto
 #     maxCompletionTokens: 512
 #     temperature: 0.2
-#     prompt: "Describe visible subjects, relationships and text for search.
+#     prompt: "Describe visible subjects, relationships and text for search."

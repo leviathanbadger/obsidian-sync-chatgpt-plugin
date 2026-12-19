@@ -50,6 +50,16 @@ impl ChatCompletions {
             && self.temperature.is_none_or(|t| (0.0..=2.0).contains(&t))
     }
 
+    fn cache_key(&self, vault: &str, input: &[u8], invalidate_on_change: bool) -> CacheKey {
+        if !invalidate_on_change {
+            return CacheKey::image_content(vault, input);
+        }
+        // Preserve existing keys. The empty image placeholder captures the
+        // effective options including prompt defaults, without credentials.
+        let version = format!("openai:chat:v1:{}", self.request(""));
+        CacheKey::image(vault, &self.model, &version, input)
+    }
+
     fn request(&self, url: &str) -> Value {
         let mut body = json!({
             "model":self.model, "store":false,
@@ -71,6 +81,7 @@ pub struct Analyzer {
     cache: ResultCache,
     key_file: PathBuf,
     agent: ureq::Agent,
+    invalidate_on_change: bool,
     paused: Option<(Instant, String)>,
 }
 
@@ -88,6 +99,7 @@ impl Analyzer {
     pub fn new(
         settings: BTreeMap<String, Settings>,
         key_file: PathBuf,
+        invalidate_on_change: bool,
     ) -> Result<Self, &'static str> {
         for cfg in settings.values() {
             match cfg {
@@ -111,6 +123,7 @@ impl Analyzer {
             cache,
             key_file,
             agent,
+            invalidate_on_change,
             paused: None,
         })
     }
@@ -127,15 +140,12 @@ impl Analyzer {
     ) -> Result<String, String> {
         match self.settings.get(name).ok_or("disabled")? {
             Settings::OpenAi(chat) => {
-                // An empty image placeholder captures every effective request setting,
-                // including changes to default prompt text. Never include credentials.
-                let version = format!("openai:chat:v1:{}", chat.request(""));
                 let picture = source.picture(vault);
                 let input = match source {
                     Source::Remote(url) => url.as_bytes(),
                     _ => picture.as_ref().ok_or("invalid_image")?.bytes.as_slice(),
                 };
-                let key = CacheKey::image(name, &chat.model, &version, input);
+                let key = chat.cache_key(name, input, self.invalidate_on_change);
                 let mut failure = None;
                 self.cache
                     .get_or_compute(&key, || {
@@ -250,6 +260,35 @@ mod tests {
         net::TcpListener,
         thread,
     };
+
+    #[test]
+    fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
+        let settings = json!({"model":"vision"});
+        let chat: ChatCompletions = serde_json::from_value(settings.clone()).unwrap();
+        let key = |chat: &ChatCompletions, policy| chat.cache_key("A", b"one", policy);
+        assert!(key(&chat, true) != key(&chat, false));
+        for policy in [false, true] {
+            let original = key(&chat, policy);
+            assert!(original != chat.cache_key("B", b"one", policy));
+            assert!(original != chat.cache_key("A", b"two", policy));
+            for (field, value) in [
+                ("model", json!("other")),
+                ("prompt", json!("Read labels")),
+                ("temperature", json!(0.5)),
+                ("detail", json!("high")),
+                ("maxCompletionTokens", json!(256)),
+            ] {
+                let mut changed = settings.clone();
+                changed[field] = value;
+                let updated = serde_json::from_value(changed).unwrap();
+                assert_eq!(original != key(&updated, policy), policy, "{field}");
+            }
+            let explicit = serde_json::from_value(json!({"model":"vision","prompt":DEFAULT_PROMPT,
+                "detail":"auto","maxCompletionTokens":512}))
+            .unwrap();
+            assert!(original == key(&explicit, policy));
+        }
+    }
 
     #[test]
     fn errors_expose_only_known_codes() {

@@ -17,6 +17,7 @@ data:
     {{- end }}
     headless: {{ $headless | toJson }}
     {{- if $analysis }}
+    invalidateImageCacheOnSettingsChange: {{ .Values.invalidateImageCacheOnSettingsChange }}
     openaiApiKeyFile: /run/obsidian-openai/apiKey
     imageAnalysis: {{ $analysis | toJson }}
     {{- end }}

@@ -16,8 +16,17 @@ struct Config {
     headless: BTreeSet<String>,
     #[serde(default, rename = "imageAnalysis")]
     images: BTreeMap<String, Settings>,
+    #[serde(
+        default = "default_invalidation",
+        rename = "invalidateImageCacheOnSettingsChange"
+    )]
+    invalidate_on_change: bool,
     #[serde(rename = "openaiApiKeyFile")]
     key: Option<PathBuf>,
+}
+
+fn default_invalidation() -> bool {
+    true
 }
 
 pub(super) struct Parsed {
@@ -51,7 +60,11 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         if !key.is_absolute() {
             return Err("Expected absolute OpenAI key file path".into());
         }
-        Some(Analyzer::new(config.images, key)?)
+        Some(Analyzer::new(
+            config.images,
+            key,
+            config.invalidate_on_change,
+        )?)
     };
     Ok(Parsed {
         vaults: Vaults::new(config.vaults)?,
@@ -67,6 +80,20 @@ mod tests {
     #[test]
     fn accepts_the_example_configuration() {
         parse(include_str!("../../../config.example.yaml")).unwrap();
+    }
+
+    #[test]
+    fn invalidation_defaults_to_existing_behavior_and_accepts_explicit_false() {
+        let read = |yaml| {
+            yaml_serde::from_str::<super::Config>(yaml)
+                .unwrap()
+                .invalidate_on_change
+        };
+        assert!(read("vaults: [a]"));
+        assert!(!read(
+            "vaults: [a]\ninvalidateImageCacheOnSettingsChange: false"
+        ));
+        assert!(parse("vaults: [a]\ninvalidateImageCacheOnSettingsChange: invalid").is_err());
     }
 
     #[test]

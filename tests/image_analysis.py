@@ -60,7 +60,7 @@ def check(release, png):
         assert "red" not in note["content"].lower()
 
 
-def seed(release, png, settings):
+def seed(release, png, settings, reuse):
     # Match the Rust cache's length-prefixed key, with no live credentials.
     body = {"model": settings["model"], "store": False, "max_completion_tokens": settings["maxCompletionTokens"],
             "messages": [{"role": "user", "content": [
@@ -69,7 +69,10 @@ def seed(release, png, settings):
             ]}]}
     version = "openai:chat:v1:" + json.dumps(body, sort_keys=True, separators=(",", ":"))
     digest = hashlib.sha256()
-    for part in [b"image", b"Fixture", settings["model"].encode(), version.encode(), png]:
+    parts = [b"image", b"Fixture", settings["model"].encode(), version.encode(), png]
+    if reuse:
+        parts = [b"image-content", b"Fixture", png]
+    for part in parts:
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
     result = smoke.kube("exec", "deployment/" + release, "-c", "redis", "--", "redis-cli",
@@ -81,6 +84,8 @@ def seed(release, png, settings):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--live", action="store_true", help="Allow one paid OpenAI request")
+    parser.add_argument("--reuse-across-settings", action="store_true",
+                        help="Disable invalidation and change model and prompt before the cache-only restart")
     args = parser.parse_args()
     release = "image-proof-" + uuid.uuid4().hex[:10]
     helm = [deploy.helm(), "--kube-context", "docker-desktop", "-n", "mcp"]
@@ -99,6 +104,8 @@ def main():
                       "maxCompletionTokens": 32}}]}
         subprocess.run([*KUBE, "create", "secret", "generic", release, "--from-literal=apiKey=invalid"], check=True)
         cleanup.callback(subprocess.run, [*KUBE, "delete", "secret", release], check=True)
+        if args.reuse_across_settings:
+            values["invalidateImageCacheOnSettingsChange"] = False
         if not args.live:
             values["openai"] = {"secretName": release}
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
@@ -109,7 +116,7 @@ def main():
         deployment = "deployment/" + release
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         if not args.live:
-            seed(release, png, values["vaults"][0]["imageAnalysis"])
+            seed(release, png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
         note.write_text("Fixture\n![[a.png]]\n")
         check(release, png)
         print(("Live" if args.live else "Seeded") + " description found at original image line.", flush=True)
@@ -122,6 +129,8 @@ def main():
             time.sleep(0.5)
         note.write_text("Fixture\n![](data:image/png;base64," + base64.b64encode(png).decode() + ")\n")
         values["openai"] = {"secretName": release}
+        if args.reuse_across_settings:
+            values["vaults"][0]["imageAnalysis"].update(model="fixture-model", prompt="Changed", temperature=0.3)
         subprocess.run([*helm, "upgrade", release, deploy.CHART, "-f", "-", "--wait", "--timeout=90s"],
                        input=json.dumps(values), text=True, check=True)
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)

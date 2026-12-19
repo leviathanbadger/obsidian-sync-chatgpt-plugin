@@ -4,6 +4,7 @@ use sha2::{Digest, Sha256};
 
 /// Keys describe the inputs to a computation, independent of note paths and
 /// positions. Only an opaque digest leaves the process.
+#[derive(PartialEq, Eq)]
 pub struct CacheKey(pub(crate) String);
 
 impl CacheKey {
@@ -26,6 +27,11 @@ impl CacheKey {
             prompt_version.as_bytes(),
             image,
         ])
+    }
+
+    /// Separate key space for vaults that reuse captions across analysis settings.
+    pub fn image_content(vault: &str, image: &[u8]) -> Self {
+        Self::digest(&[b"image-content", vault.as_bytes(), image])
     }
 
     fn digest(parts: &[&[u8]]) -> Self {

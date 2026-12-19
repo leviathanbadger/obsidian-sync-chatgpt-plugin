@@ -83,7 +83,9 @@ The 256 KiB limit applies to the entire source file.
 
 The outline records Markdown images, including reference links, and
 Obsidian image embeds such as `![[diagram.png|300]]`. Targets are untrusted
-text. Image reads work with paid analysis disabled.
+text. Image reads work with paid analysis disabled. The parser skips
+frontmatter, fenced code and comments when extracting structure.
+A section read still returns the exact selected source.
 
 ### Optional image analysis
 
@@ -148,8 +150,8 @@ For remote images inspect the URL in `get_outline`.
 Run `python -B tests/image_analysis.py` with the built `obsidian-mcp:local`
 image to test a seeded cache and pod replacement in a disposable release.
 Add `--live` only to allow a paid request with a synthetic color swatch.
-The parser skips frontmatter, fenced code and comments when extracting
-structure. A section read still returns the exact selected source.
+Use `--reuse-across-settings` to verify that a prompt and model change
+reuse a cached caption when invalidation is disabled.
 
 ### Checking local freshness
 
@@ -322,9 +324,23 @@ The [cache library](crates/obsidian-cache/src) stores descriptions from
 [optional image analysis](#optional-image-analysis). Notes, image bytes
 and the text index stay outside Redis.
 
-- Image keys hash the vault alias, model, effective request settings and
-  exact image bytes. A remote reference uses its URL instead. Change the URL
-  or its version query parameter to refresh an image replaced in place.
+Set `invalidateImageCacheOnSettingsChange` at the top level of
+`values.local.yaml` or standalone `config.yaml`. Redeploy after changes.
+This global switch only affects vaults that opted into analysis.
+
+- `true` (default) preserves existing cache keys. Changing the model, prompt,
+  temperature, detail or completion limit selects a new key for that vault.
+  Explicitly specifying an existing default keeps the same key.
+- `false` reuses the first cached caption for an image in that vault across
+  changes to analysis options. New images use the current settings.
+
+The two modes have separate keys. Switching modes can trigger paid analysis
+for every uncached image. Old entries stay in Redis and can be reused if
+you switch back to a previous mode and settings.
+
+- Both modes hash the vault alias and exact image bytes. A remote reference
+  uses its URL instead. Change the URL or its version query parameter
+  to refresh an image replaced in place.
   Moving an image or embedding it twice in one vault reuses the key. Choose a
   new alias for a different vault to keep its cache separate.
 - `ResultCache::get_or_compute` reserves a miss for ten minutes. Use it on a
