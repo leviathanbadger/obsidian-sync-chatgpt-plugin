@@ -4,7 +4,7 @@ import json
 import statistics
 import subprocess
 
-from experiment import KINDS, ROOT, WEIGHTS, WORK, identifier, save, settings
+from experiment import KINDS, ROOT, WEIGHTS, WORK, identifier, load, save, settings
 
 
 def rank(corpora, queries):
@@ -67,7 +67,35 @@ def summarize(records):
                    **{k: round(statistics.mean(r[k] for r in rows), 5) for k in ("rr", "top1", "top3")})
 
 
-def rows_for(cases, cfg, results):
+def scoring_rules(cases):
+    # Deliberately independent of the frozen provider inputs and blind rubric.
+    rules = load(ROOT / "scoring.json")
+    if not isinstance(rules, dict) or not set(rules) <= {c["id"] for c in cases}:
+        raise ValueError("Unknown case in scoring.json")
+    maxima = {**dict.fromkeys(WEIGHTS, 4), "humor": 3}
+    for case, criteria in rules.items():
+        if not isinstance(criteria, dict) or not set(criteria) <= set(maxima):
+            raise ValueError(f"Invalid scoring criteria for {case}")
+        for field, rule in criteria.items():
+            if (not isinstance(rule, dict) or set(rule) != {"minimum", "penalty"}
+                    or type(rule["minimum"]) is not int or not 1 <= rule["minimum"] <= maxima[field]
+                    or type(rule["penalty"]) is not int or not 0 <= rule["penalty"] <= 100):
+                raise ValueError(f"Invalid scoring rule for {case}.{field}")
+    return rules
+
+
+def score(grade, weights, criteria):
+    if not grade or any(grade.get(k) is None for k in weights):
+        return None, None, None
+    base = sum(grade[k] * w / 4 for k, w in weights.items())
+    if any(grade.get(k) is None for k in criteria):
+        return base, None, None
+    deduction = sum(rule["penalty"] for k, rule in criteria.items() if grade[k] < rule["minimum"])
+    penalty = min(base, deduction)
+    return base, penalty, base - penalty
+
+
+def rows_for(cases, cfg, results, rules):
     for config in settings(cfg):
         for c in cases:
             key = identifier(c, *config)
@@ -76,7 +104,7 @@ def rows_for(cases, cfg, results):
                 continue
             judge = results.get("grade-" + key, {})
             grade = judge.get("grade", {})
-            utility = sum(grade[k]*w/4 for k, w in cfg["weights"].items()) if grade else None
+            base, penalty, utility = score(grade, cfg["weights"], rules.get(c["id"], {}))
             usage = answer["usage"]
             yield dict(model=config[0], mode=config[1], prompt=config[2], limit=config[3], case=c["id"],
                        group="practice" if c["practice"] else "generated", seconds=c["seconds"],
@@ -84,7 +112,7 @@ def rows_for(cases, cfg, results):
                        cost_estimated=answer["estimated"], grade_usd=judge.get("usd"),
                        input_tokens=usage.get("promptTokenCount"), output_tokens=usage.get("candidatesTokenCount"),
                        thought_tokens=usage.get("thoughtsTokenCount"), tool_tokens=usage.get("toolUsePromptTokenCount"),
-                       total_tokens=usage.get("totalTokenCount"), utility=utility,
+                       total_tokens=usage.get("totalTokenCount"), base_utility=base, penalty=penalty, utility=utility,
                        **{k: grade.get(k) for k in (*WEIGHTS, "humor", "cue", "reason")})
 
 
@@ -101,9 +129,11 @@ def table(path, rows):
 
 
 def report(cases, cfg, meta, results, directory=WORK, ranker=rank):
+    rules = scoring_rules(cases)
     records = retrieval(cases, cfg, meta, results, ranker)
     summary = list(summarize(records))
-    details = list(rows_for(cases, cfg, results))
+    details = list(rows_for(cases, cfg, results, rules))
+    save(directory / "scoring.json", rules)
     table(directory / "retrieval.csv", records)
     table(directory / "ranking.csv", summary)
     table(directory / "measurements.csv", details)
@@ -117,9 +147,12 @@ def report(cases, cfg, meta, results, directory=WORK, ranker=rank):
         if not s["limit"] or s["kind"] != "all":
             continue
         group = [r for r in details if all(r[k] == s[k] for k in ("model", "mode", "prompt", "limit"))]
+        original = [r["base_utility"] for r in group if r["base_utility"] is not None and r["usable"]]
         graded = [r["utility"] for r in group if r["utility"] is not None and r["usable"]]
         usable = sum(r["usable"] for r in group)
         scores.append({**s, "mrr_lift": s["rr"] - baseline["rr"], "usable": usable, "graded": len(graded),
+                       "base_utility": statistics.mean(original) if original else None,
+                       "base_adjusted": sum(original)/len(group) if len(original) == usable else None,
                        "utility": statistics.mean(graded) if graded else None,
                        "adjusted": sum(graded)/len(group) if len(graded) == usable else None,
                        "generation_usd": sum(r["usd"] for r in group),

@@ -64,6 +64,32 @@ class Benchmark(unittest.TestCase):
         self.assertNotIn("humor", self.cfg["weights"])
         self.assertIn("humor", req["response_format"]["json_schema"]["schema"]["required"])
 
+    def test_case_penalty_requires_an_explicit_missing_cue(self):
+        weights = self.cfg["weights"]
+        criteria = {"humor": {"minimum": 1, "penalty": 10}}
+        grade = dict.fromkeys(weights, 3)
+        self.assertEqual(report.score({}, weights, criteria), (None, None, None))
+        self.assertEqual(report.score(grade, weights, criteria), (75, None, None))
+        self.assertEqual(report.score(dict(grade, humor=0), weights, {}), (75, 0, 75))
+        self.assertEqual(report.score(dict(grade, humor=0), weights, criteria), (75, 10, 65))
+        for humor in (1, 2, 3):
+            self.assertEqual(report.score(dict(grade, humor=humor), weights, criteria), (75, 0, 75))
+        low = dict.fromkeys(weights, 0)
+        low.update(humor=0, conciseness=1)
+        self.assertEqual(report.score(low, weights, criteria), (2.5, 2.5, 0))
+
+    def test_scoring_rules_are_data_driven(self):
+        report.scoring_rules(self.cases)  # Validate the currently selected policy.
+        other = next(c["id"] for c in self.cases if c["id"] != "raccoon")
+        rule = {"humor": {"minimum": 2, "penalty": 5}}
+        with patch.object(report, "load", return_value={other: rule}):
+            self.assertEqual(report.scoring_rules(self.cases), {other: rule})
+        for invalid in ({"unknown": rule}, {other: {"cue": rule["humor"]}},
+                        {other: {"humor": {"minimum": 4, "penalty": 5}}},
+                        {other: {"humor": {"minimum": 1, "penalty": -10}}}):
+            with patch.object(report, "load", return_value=invalid), self.assertRaises(ValueError):
+                report.scoring_rules(self.cases)
+
     def test_no_implicit_payment(self):
         for step in ("batch", "retry"):
             with patch.object(sys, "argv", ["modes.py", step, "--budget", "1"]), \
@@ -200,7 +226,7 @@ class Benchmark(unittest.TestCase):
             if service == "openai":
                 grades.append(payload)
                 grade = dict.fromkeys(e.WEIGHTS, 3)
-                grade.update(humor=1, cue="fixture", reason="synthetic")
+                grade.update(humor=0, cue="", reason="synthetic")
                 return {"choices": [{"message": {"content": json.dumps(grade)}, "finish_reason": "stop"}],
                         "usage": {"prompt_tokens": 500, "completion_tokens": 100}}
             self.assertEqual(service, "gemini")
@@ -233,13 +259,22 @@ class Benchmark(unittest.TestCase):
         self.assertEqual(len(jobs), 6)
         with tempfile.TemporaryDirectory() as temp:
             folder = Path(temp)
-            report.report(self.cases, self.cfg, self.meta, run.answers(db), folder)
+            rules = {"raccoon": {"humor": {"minimum": 1, "penalty": 10}}}
+            with patch.object(report, "load", return_value=rules):
+                report.report(self.cases, self.cfg, self.meta, run.answers(db), folder)
             self.assertEqual(len(e.load(folder / "raccoon.json")), 48)
+            self.assertEqual(e.load(folder / "scoring.json"), rules)
+            with (folder / "measurements.csv").open() as stream:
+                for row in csv.DictReader(stream):
+                    self.assertEqual(float(row["penalty"]), 10 if row["case"] == "raccoon" else 0)
             with (folder / "summary.csv").open() as stream:
                 scores = list(csv.DictReader(stream))
             self.assertEqual(len(scores), 48)
             self.assertEqual({r["mode"] for r in scores}, {"AUTO", "AGENTIC"})
             self.assertEqual({r["graded"] for r in scores}, {"15"})
+            for row in scores:
+                self.assertEqual(float(row["base_adjusted"]), 75)
+                self.assertAlmostEqual(float(row["adjusted"]), 75 - 10 / 15)
             self.assertEqual(len((folder / "retrieval.csv").read_text().splitlines()), 50*60+1)
 
 

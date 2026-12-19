@@ -40,14 +40,34 @@ No clips, custom sampling or client-side routing heuristics are used.
   labels or retrieval queries. It scores alignment (25%), grounding (25%),
   added search value (25%), coverage and sequence (15%) and conciseness (10%).
   Each score runs from 0 to 4. The weighted total runs from 0 to 100.
-* The separate humor score measures emphasis, from absent (0) through a
-  label (1), a specific comic beat (2), or the central focus (3). It never
-  changes utility. Inspect `raccoon.json` for every variant, cue and complete
-  candidate text. No generation prompt singles out the raccoon or a joke.
+* The judge separately records humor as absent (0), a label (1), a specific
+  comic beat (2), or the central focus (3). No generation prompt singles
+  out the raccoon or a joke. Inspect `raccoon.json` for each variant and cue.
 * The four query types are precise, vague, wrong detail and wrong order.
   The last two are intentionally unreliable recollections, never ground truth.
   All queries were fixed before model generation. Do not tune against this
   set and then treat the same scores as independent validation.
+
+### Case-specific scoring
+
+The offline report applies [scoring.json](scoring.json) after blind grading.
+Only the raccoon clip currently requires a humor cue. A humor score below
+1 deducts 10 points from that description, down to a floor of zero. A brief
+mention earns the same treatment as a detailed explanation. This changes
+the 15-case average by at most 0.67 points. A missing grade or missing
+required field leaves the final score blank.
+
+Each rule names a case ID and a numeric judge field with a minimum score
+and a point deduction. Set the file to `{}` to disable all deductions.
+Re-run `python run.py report` to rescore locally without changing the
+frozen requests, paying for new grades or affecting search rankings.
+The output includes a snapshot of the rules. Compare `base_utility` with
+`utility` and `base_adjusted` with `adjusted` in `summary.csv`. The adjusted
+columns count unusable descriptions as zero. See `measurements.csv` for
+the actual `penalty` on each description. Keep the policy fixed before
+comparing the full matrix to avoid tuning it to the winning configuration.
+
+### Retrieval
 
 The [Rust adapter](../../crates/obsidian-search/examples/rank_notes.rs)
 feeds each corpus to `obsidian_search::Index` with neutral filenames.

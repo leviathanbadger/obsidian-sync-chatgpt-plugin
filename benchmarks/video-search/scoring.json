@@ -1,0 +1,5 @@
+{
+  "raccoon": {
+    "humor": { "minimum": 1, "penalty": 10 }
+  }
+}
