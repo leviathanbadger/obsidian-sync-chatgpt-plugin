@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 import hashlib
 import http.client
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -52,6 +53,7 @@ def docker(*args):
 
 class LocalMcp(unittest.TestCase):
     fixture_image = None
+    ci_fixture = False
 
     def check_cache(self, port, enabled=True):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
@@ -204,8 +206,45 @@ class LocalMcp(unittest.TestCase):
             self.assertRegex(logs, rf"(?m)^timestamp=\d+ receipt_id={receipt}$")
             print("Matched receipt", receipt)
 
+    def start_ci_reader(self, root):
+        # The disposable Linux CI job has no Docker daemon. Create the two
+        # expected mounts exclusively, never replacing a pre-existing path.
+        self.assertEqual(os.environ.get("GITLAB_CI"), "true")
+        for link, target in [(Path("/vaults"), root / "vaults"), (Path("/etc/obsidian-mcp"), root)]:
+            link.symlink_to(target, target_is_directory=True)
+            self.addCleanup(link.unlink)
+        log = tempfile.TemporaryFile()
+        self.addCleanup(log.close)
+        process = subprocess.Popen(["target/release/obsidian-mcp"], env={"MCP_BIND_IP": "127.0.0.1"},
+                                   stdout=log, stderr=subprocess.STDOUT)
+
+        def stop():
+            process.terminate()
+            try:
+                self.assertEqual(process.wait(timeout=10), 0)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
+                raise
+            self.assertEqual(log.tell(), 0, "Unexpected reader output")
+
+        self.addCleanup(stop)
+        return 8765
+
+    def start_docker_reader(self, root):
+        image = self.fixture_image or reader()["image"]
+        container = docker(
+            "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",
+            "--mount", f"type=bind,source={root / 'config.yaml'},target=/etc/obsidian-mcp/config.yaml,readonly",
+            "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly", image,
+        )
+        self.addCleanup(docker, "stop", "-t", "1", container)
+        port = int(docker("port", container, "8765/tcp").rsplit(":", 1)[1])
+        return port, container
+
     def test_fixture_reads(self):
-        # Exercise the deployed image on synthetic data. Never create notes in a real vault.
+        # Exercise the application on synthetic data. Never create notes in a real vault.
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         root = Path(temp.name)
@@ -225,17 +264,12 @@ class LocalMcp(unittest.TestCase):
         (vault / "large.txt").write_bytes(b"x" * (256 * 1024))
         (vault / "other.txt").write_text("second", encoding="utf-8")
 
-        image = self.fixture_image or reader()["image"]
-        container = docker(
-            "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
-            "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",
-            "--mount", f"type=bind,source={config},target=/etc/obsidian-mcp/config.yaml,readonly",
-            "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly", image,
-        )
-        self.addCleanup(docker, "stop", "-t", "1", container)
-        port = int(docker("port", container, "8765/tcp").rsplit(":", 1)[1])
+        if self.ci_fixture:
+            port, container = self.start_ci_reader(root), None
+        else:
+            port, container = self.start_docker_reader(root)
         call = self.connect_mcp(port)
-        tcp = docker("exec", container, "cat", "/proc/net/tcp")
+        tcp = docker("exec", container, "cat", "/proc/net/tcp") if container else Path("/proc/net/tcp").read_text()
         self.assertFalse(any(row.split()[1].endswith(":2383") for row in tcp.splitlines()[1:]))
         self.assertEqual(call("list_vaults")["structuredContent"]["vaults"], ["Example"])
         self.assertTrue(call("list_directory", vault="Other")["isError"])
@@ -311,7 +345,8 @@ class LocalMcp(unittest.TestCase):
         self.check_discovery(call, vault)
         self.check_metadata(call, vault)
         self.check_links(call, vault)
-        self.assertEqual(docker("logs", container), "")
+        if container:
+            self.assertEqual(docker("logs", container), "")
 
     def check_links(self, call, vault):
         def read(tool, **args):
@@ -625,8 +660,7 @@ class LocalMcp(unittest.TestCase):
                 time.sleep(0.2)
             self.fail(f"Index did not converge for {term}")
 
-        # Host writes exercise Docker's Windows-to-Linux bind mount. The
-        # container only has read access, including during edits and renames.
+        # In Docker mode, host writes also exercise the read-only bind mount.
         note = vault / "New" / "Plan.md"
         note.parent.mkdir()
         note.write_text("blueprints", encoding="utf-8")
@@ -649,7 +683,10 @@ class LocalMcp(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    if sys.argv[1:] == ["--local-fixture"]:
+    if sys.argv[1:] == ["--ci-fixture"]:
+        LocalMcp.ci_fixture = True
+        sys.argv[1:] = ["LocalMcp.test_fixture_reads"]
+    elif sys.argv[1:] == ["--local-fixture"]:
         # Check the candidate before a Helm upgrade, even with no live reader.
         LocalMcp.fixture_image = "obsidian-mcp:local"
         sys.argv[1:] = ["LocalMcp.test_fixture_reads"]
