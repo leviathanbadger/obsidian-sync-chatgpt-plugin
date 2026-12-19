@@ -140,6 +140,20 @@ mod tests {
     }
 
     #[test]
+    fn ignores_iframes_inside_raw_comments_and_script_blocks() {
+        for (open, close) in [
+            ("<!--", "-->"),
+            ("<script>", "</script>"),
+            ("<pre>", "</pre>"),
+        ] {
+            let note = Structure::parse(&format!(
+                "{open}\n<iframe src='https://youtu.be/aBc_1234-XY'></iframe>\n{close}"
+            ));
+            assert!(note.videos.is_empty(), "{open}");
+        }
+    }
+
+    #[test]
     fn requires_exact_hosts_and_one_well_formed_identifier() {
         for path in ["shorts", "live", "embed"] {
             assert!(VideoId::parse(&format!("https://m.youtube.com/{path}/aBc_1234-XY")).is_some());

@@ -93,6 +93,7 @@ impl Structure {
         let mut title = None;
         let mut comment = false;
         let mut literal = false;
+        let mut iframe_block = false;
         let mut blocks = Vec::new();
         let mut previous = None;
         let mut visible_block = false;
@@ -290,6 +291,11 @@ impl Structure {
                         }
                     }
                 }
+                // pulldown emits one Html event per line, even inside comments,
+                // scripts and preformatted blocks. Only accept standalone iframe
+                // lines from the beginning of a block.
+                Event::Start(Tag::HtmlBlock) => iframe_block = true,
+                Event::Html(_) if !iframe_block => {}
                 Event::Html(html) | Event::InlineHtml(html) if !comment => {
                     if let Some(id) = crate::video::iframe(&html) {
                         let line = result.line_at(span.start);
@@ -300,6 +306,8 @@ impl Structure {
                                 end: line,
                             },
                         });
+                    } else {
+                        iframe_block = false;
                     }
                 }
                 Event::Text(value) => {
