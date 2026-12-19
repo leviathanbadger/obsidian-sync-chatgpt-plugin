@@ -73,6 +73,13 @@ cover: ![[private.png]]
 }
 
 #[test]
+fn only_the_final_plain_text_marker_labels_a_block() {
+    let note = Structure::parse("a ^id**bold** ^id  \n\n**^fake**\n\nnot^valid");
+    assert_eq!(note.blocks.len(), 1);
+    assert_eq!(note.blocks[0].id, "id");
+}
+
+#[test]
 fn block_ids_cover_paragraphs_list_items_and_separately_labeled_blocks() {
     let text = "two\nlines ^para-2\n\n- one ^a\n- two ^b\n\n> quoted\n> block\n\n^quote\n";
     let note = Structure::parse(text);

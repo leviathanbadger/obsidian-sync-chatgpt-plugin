@@ -135,13 +135,13 @@ impl Structure {
                         && title.is_none()
                         && let Some(id) = marker(&text[span.clone()])
                     {
-                        let line = result.line_at(span.start);
+                        let line = result.line_at(span.end - 1);
                         let start = result.starts[line - 1];
                         let end = result.starts.get(line).copied().unwrap_or(text.len());
-                        let source = text[start..end].trim_end();
-                        if source.ends_with(id)
-                            && let Some((prefix, suffix)) = source.rsplit_once('^')
-                            && suffix == id
+                        // Only the final text event can label this line. Earlier
+                        // events may contain the same marker before inline markup.
+                        if text[span.end..end].trim().is_empty()
+                            && let Some((prefix, _)) = text[start..span.end].rsplit_once('^')
                             && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
                         {
                             let mut first = blocks.last().copied().unwrap_or(line);
