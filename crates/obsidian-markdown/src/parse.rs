@@ -81,6 +81,7 @@ impl Structure {
         let parser = Parser::new_ext(markdown, options);
         for (_, def) in parser.reference_definitions().iter() {
             let span = def.span.start + offset..def.span.end + offset;
+            result.reference_definitions.push(span.clone());
             result.data_urls.extend(data_url(text, span, &def.dest));
         }
         for (event, range) in parser.into_offset_iter() {

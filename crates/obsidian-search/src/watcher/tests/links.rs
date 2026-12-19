@@ -79,6 +79,8 @@ fn links_follow_files_fragments_and_aliases_in_one_vault() {
             assert_eq!(context.unresolved_count, 2);
             assert_eq!(context.neighbors.len(), 4);
             assert!(!context.excerpt.contains("AAAA"));
+            assert!(!context.excerpt.contains(".obsidian"));
+            assert!(!context.excerpt.contains("x=1"));
             assert!(
                 !context
                     .neighbors
@@ -188,4 +190,65 @@ fn competing_short_names_and_aliases_never_create_guessed_backlinks() {
             Ok(())
         })
         .unwrap();
+}
+
+#[test]
+fn bounded_ambiguity_and_excerpts_keep_page_offsets_and_unicode_intact() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    for i in 0..18 {
+        fs::write(
+            root.join(format!("map-{i:02}.md")),
+            "---\naliases: [Atlas]\n---\n",
+        )
+        .unwrap();
+    }
+    let label = "é".repeat(210);
+    let text = format!(
+        "---\ntitle: Short\n---\n{}\n{}",
+        "é".repeat(350),
+        format!("[[Atlas|{label}]]\n").repeat(55)
+    );
+    fs::write(root.join("Source.md"), text).unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |v| {
+            let page = v.links("Source.md", None, false, 0, 50)?;
+            assert!(page.more);
+            assert_eq!(page.links.len(), 50);
+            assert_eq!(page.links[0].resolution.candidate_paths.len(), 16);
+            assert!(page.links[0].resolution.more_candidates);
+            let last = v.links("Source.md", None, false, 50, 50)?;
+            assert_eq!(last.links.len(), 5);
+            assert!(!last.more);
+            let context = v.context("Source.md", None, 3)?;
+            assert_eq!(context.excerpt, "é".repeat(320));
+            assert_eq!(context.line, 4);
+            assert_eq!(context.unresolved_count, 55);
+            assert!(context.neighbors.is_empty());
+            Ok(())
+        })
+        .unwrap();
+    watcher.scan(
+        "A",
+        &vaults["A"],
+        Snapshot {
+            failures: 1,
+            ..Default::default()
+        },
+        true,
+    );
+    assert!(
+        search
+            .with_links("A", |v| v.resolve(None, "Atlas", None))
+            .is_err()
+    );
+    watcher.refresh(&vaults);
+    assert_eq!(
+        search
+            .with_links("A", |v| v.resolve(None, "Atlas", None))
+            .unwrap()
+            .status,
+        "ambiguous"
+    );
 }

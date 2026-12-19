@@ -23,7 +23,7 @@ impl View<'_> {
         let mut excerpt = String::new();
         let mut line = note.structure.line_at(start).max(1);
         let mut remaining = 320;
-        for (base, part) in doc.metadata.body_parts(&doc.text) {
+        for (base, part) in crate::index::Metadata::parts(&doc.text, note.omitted.iter()) {
             if base + part.len() <= start {
                 continue;
             }

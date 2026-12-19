@@ -37,10 +37,15 @@ pub(crate) struct Metadata {
 impl Metadata {
     /// Retain original byte offsets for snippets and line numbers.
     pub fn body_parts<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+        Self::parts(text, self.structure.iter().flat_map(|note| &note.data_urls))
+    }
+
+    pub(crate) fn parts<'a>(
+        text: &'a str,
+        omitted: impl Iterator<Item = &'a std::ops::Range<usize>>,
+    ) -> impl Iterator<Item = (usize, &'a str)> {
         let mut start = 0;
-        self.structure
-            .iter()
-            .flat_map(|note| &note.data_urls)
+        omitted
             .cloned()
             .chain(std::iter::once(text.len()..text.len()))
             .map(move |range| {

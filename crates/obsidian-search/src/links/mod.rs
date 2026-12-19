@@ -23,6 +23,7 @@ struct Note {
     id: Arc<FileId>,
     structure: Arc<Structure>,
     edges: Vec<Edge>,
+    omitted: Vec<std::ops::Range<usize>>,
 }
 
 #[derive(Default)]
@@ -50,6 +51,7 @@ impl Graph {
                     id,
                     structure,
                     edges: Vec::new(),
+                    omitted: Vec::new(),
                 },
             );
         }
@@ -62,11 +64,20 @@ impl Graph {
         // Stable order for backlinks, including repeated mentions.
         for path in graph.notes.keys().cloned().collect::<Vec<_>>() {
             let mut edges = Vec::new();
-            for (link, raw) in graph.notes[&path].structure.links.iter().enumerate() {
+            let structure = &graph.notes[&path].structure;
+            let mut omitted = structure.data_urls.clone();
+            omitted.extend_from_slice(&structure.reference_definitions);
+            for (link, raw) in structure.links.iter().enumerate() {
                 let Some(destination) = graph.destination(Some(&path), &raw.target, raw.wiki)
                 else {
+                    omitted.push(raw.source.clone());
                     continue;
                 };
+                if matches!(destination.choice, Choice::External | Choice::Inline)
+                    || raw.target.contains('?')
+                {
+                    omitted.push(raw.source.clone());
+                }
                 if let Choice::One(to) = &destination.choice {
                     graph
                         .incoming
@@ -76,7 +87,10 @@ impl Graph {
                 }
                 edges.push(Edge { link, destination });
             }
-            graph.notes.get_mut(&path).unwrap().edges = edges;
+            omitted.sort_unstable_by_key(|r| r.start);
+            let note = graph.notes.get_mut(&path).unwrap();
+            note.edges = edges;
+            note.omitted = omitted;
         }
         graph
     }

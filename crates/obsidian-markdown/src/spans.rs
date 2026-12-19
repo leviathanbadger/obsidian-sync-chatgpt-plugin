@@ -66,6 +66,8 @@ pub struct Structure {
     pub links: Vec<Link>,
     /// Source ranges to omit from search, including reference definitions.
     pub data_urls: Vec<Range<usize>>,
+    /// Markdown reference definitions are destinations, not prose.
+    pub reference_definitions: Vec<Range<usize>>,
     pub(crate) starts: Vec<usize>,
 }
 
