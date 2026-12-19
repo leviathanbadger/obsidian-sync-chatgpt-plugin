@@ -174,4 +174,6 @@ files, symlinks, per-vault daily layouts, status and invalid chart configuration
 It removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.
-Live unattended authentication through this chart still needs a pilot.
+The Helm deployment has also been verified with live pull-only replicas,
+including a desktop edit reaching the export and the search index. Check
+authentication, layout and sync behavior again for each new deployment.

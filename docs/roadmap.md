@@ -26,8 +26,8 @@ The last column is the check to pass before moving on.
 | 8 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
 | 9 | **Optional writes.** Follow the [limited write plan](limited-writes.md), starting with a preview and one approved append to an existing inbox. | Demonstrate a stale edit, replay, denied approval and Templater-enabled vault without unintended changes before enabling any remote write. |
 
-The [Headless pilot](obsidian-sync.md#unattended-pilot) still needs a separate
-deployment decision for real vaults. Steps 3–7 work with either source.
+The [Headless sidecar](obsidian-sync.md#unattended-pilot) is available per
+vault. Steps 3–7 work with either desktop mounts or Headless exports.
 History depends on the selected Sync client.
 Write work can stop at local previews indefinitely.
 

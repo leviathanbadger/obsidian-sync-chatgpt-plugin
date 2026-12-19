@@ -1,14 +1,11 @@
-# Connecting real Obsidian Sync
+# Obsidian Sync and local indexing
 
-**Implemented** — the [isolated Headless proof](headless-proof.md) passed on
-Docker Desktop using a disposable remote vault. The reader now supports
-`get_sync_status`. Keep desktop Sync as the owner of each Windows vault.
-The optional Windows helper below remains a proposal. Neither design requires
-implementing the private Sync protocol or running a graphical desktop in Rust.
-
-The service today reads local files. Its watcher sees changes that have already
-reached disk. A successful search, a running Obsidian process and a recent file
-timestamp each say something different from “this vault has synced.”
+Choose the source for each vault independently. The Rust reader only sees
+files available on its local mounts. A successful `get_sync_status` report
+describes a completed pull. To verify a particular note, compare the expected
+revision with both `revision` and `indexed_revision` from `get_note_info`.
+The [Helm worker](helm-headless.md) publishes Sync observations. The optional
+desktop helper below remains a proposal.
 
 ## Which files does each client own?
 
@@ -27,14 +24,12 @@ case. A separate device follows the published guidance most closely.
 ### Docker Desktop on the same PC
 
 - Never point Headless at the Windows vault that desktop Sync manages.
-  A bind mount gives those same files another path. The current read-only
-  MCP mount is fine because the reader does not run Sync.
-- For a same-PC experiment, let desktop Sync keep its Windows folder. Give
-  Headless a fresh [Docker named volume](https://docs.docker.com/engine/storage/volumes/),
-  private client state and a distinct device name. Connect both clients to
-  the same remote **test** vault, with Headless in pull-only mode. Let the
-  MCP reader see only the isolated replica read-only. Never synchronize the
-  two local copies with a separate copying job.
+  A bind mount gives those same files another path. The reader can mount
+  them read-only because it never runs Sync.
+- Give each Headless worker a fresh private claim and a distinct device
+  name. For testing, use a disposable remote and pull-only mode. Share
+  only the read-only Markdown export and sanitized status with the reader.
+  Never synchronize the two local copies with a separate copying job.
 - This avoids two clients managing the same files. It remains an experiment
   because the guide does not explicitly endorse this Docker setup. Run the
   [unattended pilot](#unattended-pilot) checks before considering real data.
@@ -44,15 +39,12 @@ Both Sync options require an [active subscription and a linked remote
 vault](https://obsidian.md/help/sync/setup). Confirm that separately for each
 vault. A local folder name does not prove a remote association.
 
-## First experiment
+## Proposed desktop status helper
 
-1. Use a backed-up, disposable vault and a second device. Check **Settings →
-   General** for the installer version. At planning time the Windows executable
-   reported `1.9.14.0` and this shell had no `obsidian` command. The
-   [desktop CLI guide](https://obsidian.md/help/cli) recommends installer
-   1.12.7 or later and enabling **Command line interface**. An in-app update
-   can leave the installer behind. Confirm `obsidian help` before building the
-   helper. No installer or account changes were made for this plan.
+1. Use a backed-up, disposable vault and a second device. Check the
+   [desktop CLI guide](https://obsidian.md/help/cli) for installer requirements.
+   Enable the command line interface and verify `obsidian help` before
+   building a helper. An in-app update can leave the installer behind.
 2. Open the test vault and verify desktop Sync manually. Target the configured
    vault explicitly as the first CLI argument. Never fall back to the active
    vault. Capture the status vocabulary, exit codes and response times for
@@ -117,74 +109,35 @@ opt-in. Keep restore, deleted-file search and arbitrary CLI access out of scope.
 
 ## Unattended pilot
 
-The [Helm pilot](helm-headless.md) implements the worker pattern below with
-one private claim and Secret per vault. It has passed a simulated two-vault
-deployment. The live remote proof used Compose. The remaining checks below
-apply before enabling the chart with a real account.
-
-[Obsidian Headless](https://obsidian.md/help/headless) is an official open-beta
-client requiring Node.js 22 or later. Pin a tested package and base image for
-the experiment. Use one isolated worker per approved vault. Avoid an Electron
-container, a shared Windows user profile and third-party Sync protocol clients.
+The [Helm deployment](helm-headless.md) uses one pull-only Headless
+sidecar, private claim and Secret per vault. The [isolated Compose proof](headless-proof.md)
+has a separate author client to exercise remote writes on disposable data.
+Keep it separate from the deployed reader and Gateway.
 
 ```text
-Obsidian Sync
-    ↕ authenticated client
-Headless worker ── owns private client state and credentials
-    ├── writes local replica ───┐
-    └── publishes status ──────┤
-                               ↓ read-only volumes
-                         Rust MCP → local Gateway → outbound tunnel
+Obsidian Sync → Headless sidecar → private replica
+                    ├── Markdown export and daily note layout ──┐
+                    └── sanitized status ───────────────────────┤
+                                                       read-only mounts
+                                                               ↓
+                                                        Rust MCP reader
+                                                               ↑
+ChatGPT → secure tunnel → Docker MCP Gateway → loopback port-forward
 ```
 
-Run the reader and Gateway on the replica host for this topology. The current
-[Windows launcher](../tools/toolkit_gateway.py) targets Docker Desktop's Windows
-pipe and the Kubernetes server targets the local cluster. Before relocating
-anything, test a separate local reader with no tunnel. A Linux deployment
-needs its own Gateway configuration. Preserve the existing Kubernetes boundary
-and keep the unauthenticated HTTP endpoint private.
+The worker checks the remote identity and direction before each serialized
+pull. Keep settings sync disabled. The [daily note layout](helm-headless.md#daily-note-layout)
+comes from deployment values. The reader never mounts the private replica,
+account credentials, or community plugins. Treat the decrypted export and
+backups as sensitive.
 
-Inside the worker, use a fresh empty volume and an interactive setup session.
-These are proposed pilot commands from the [Headless Sync
-reference](https://obsidian.md/help/sync/headless). Supply credentials and the
-encryption password only at the private prompts.
-
-```sh
-ob login
-ob sync-list-remote
-ob sync-setup --vault "Example" --path /replica --device-name mcp-reader
-ob sync-config --path /replica --mode pull-only
-ob sync-config --path /replica
-ob sync --path /replica
-ob sync-status --path /replica --json
-```
-
-- **Before the first download**, verify the selected vault, pull-only mode,
-  [selective Sync settings](https://obsidian.md/help/sync/settings) and excluded
-  folders. The default is bidirectional. Fail closed on missing or unexpected
-  configuration. Avoid mirroring over an existing folder. Verify JSON support
-  against the [pinned client](https://github.com/obsidianmd/obsidian-headless).
-- Mount private client state only into the worker. Inspect where the tested
-  version stores account and vault credentials. If any are under the replica
-  root, export only approved content into a clean volume before sharing it.
-  The reader sees decrypted files. Protect the host storage and backups.
-- Mount the approved replica at `/vaults/Example` read-only. The current
-  [vault loader](../crates/obsidian-vaults/src/vault.rs) requires `.obsidian`.
-  Verify its presence before startup. If configuration sync is disabled, use
-  a clean settings directory and explicit daily-note layout in the export.
-  Keep community plugins, private state and scripts out of the export.
-- After the initial sync, choose `ob sync --path /replica --continuous` **or**
-  serialized one-shot runs. One-shot runs offer a real on-demand refresh.
-  Never overlap clients for a vault. Use backoff, a timeout and a separate
-  worker status snapshot. Any future remote refresh request belongs behind
-  explicit authorization and rate limits, outside the wildcard reader.
-- **Pass criteria:** verify remote edits, deletes and renames, interrupted
-  downloads, offline restart, expired login and recovery. In a disposable
-  replica, prove a local-only edit never reaches the remote vault. Verify the
-  reader cannot change the volume, inspect credentials or report an empty
-  first sync as current. On failure stop the worker, preserve the replica for
-  diagnosis and return to the prior reader configuration. Never upload a
-  replica as a recovery step.
+For a new deployment, use the [provisioning and verification steps](helm-headless.md#provision-a-replica).
+Check creation, edits, deletes, renames, interrupted downloads, expired
+sessions and recovery on disposable data. Confirm that local-only changes
+never reach the remote, and compare `read_daily_note` with `read_file`
+for a known date. Test Sync freshness independently of search freshness.
+On failure, preserve the private claim for diagnosis and restore the prior
+reader configuration. Never upload the replica as a recovery step.
 
 Pull-only mode cannot publish edits. Future [approved writes](limited-writes.md)
 should first run through the desktop that already owns Sync. Keep the replica

@@ -1,25 +1,42 @@
-# Dummy MCP service for ChatGPT web
+# Obsidian MCP contributor guide
 
-## Goal
+This Rust workspace exposes read-only Obsidian tools to ChatGPT. Start with
+[README.md](README.md) for commands and [the roadmap](docs/roadmap.md) for
+planned work. Keep working changes in focused local commits.
 
-Prove that a chat on **chatgpt.com** can discover and call one harmless tool on the developer's machine through **OpenAI Secure MCP Tunnel**. A local Codex tool call alone only verifies the local service.
+## Runtime boundaries
 
-The developer reports seeing the relevant access options. End-to-end access is still unverified. Platform tunnel permissions, the tunnel's association with the target ChatGPT workspace, and permission to add a custom MCP server in ChatGPT are separate checks. Test the actual account before drawing conclusions from plan names.
+- The [Helm chart](charts/obsidian-mcp) runs a single reader in namespace
+  `mcp` on Docker Desktop. Use `python tools/deploy.py` for upgrades.
+  Compose remains available for fallback and the isolated Sync proof.
+- Each vault uses either a read-only desktop directory or a pull-only
+  [Headless sidecar](docs/helm-headless.md). Each sidecar owns a separate
+  private claim and Secret. Keep raw replicas, credentials and plugin code
+  outside the reader. Never run Headless on a desktop-managed directory.
+- [Daily note layouts](docs/helm-headless.md#daily-note-layout) for replicas
+  come from Helm values. The reader loads them at startup. Compare the
+  resolved path and contents with `read_file` when testing changes.
+- The Windows port-forward exposes `127.0.0.1:8765/mcp` without HTTP auth.
+  Keep both ends on loopback. The [Gateway](tools/toolkit_gateway.py) exposes
+  every Obsidian tool and an explicit Kubernetes allowlist through the outbound
+  tunnel. A tool annotation alone cannot prevent writes. Keep future
+  [limited writes](docs/limited-writes.md) separate from this reader.
+- Keep private names, paths, note contents, tokens, kubeconfigs and actual
+  IDs out of tracked files, logs, test fixtures and chat. Use synthetic notes
+  and example configuration. The operator handles interactive authentication.
 
-## Starting point
+## Verification
 
-- The development environment is VS Code with Codex on Windows and WSL 2. Docker Desktop is available. Its earlier Kubernetes startup problem was resolved by updating WSL.
-- Keep this experiment independent of Kubernetes and Docker MCP Gateway. A dedicated dummy service avoids granting remote access to real tools. Docker packaging is optional. No language or framework has been selected. Follow the repo's existing conventions and the user's next request.
-- Prefer the native outbound tunnel. Consider Cloudflare Tunnel with MCP-compatible OAuth only if requested and if ChatGPT accepts a custom HTTPS server URL. A public URL cannot grant missing ChatGPT permissions.
+Run [workspace checks](README.md#rust-workspace) for Rust changes. Use
+`python -B tests/helm_sidecars.py` for synthetic replica tests and
+`python -B tests/smoke.py` and `python -B tests/toolkit_gateway.py` for a
+deployed reader. The [live Sync proof](docs/headless-proof.md) writes to a
+disposable remote and requires explicit authorization. Never edit real notes
+for tests.
 
-## Suggested first test
-
-1. Use an MCP SDK to expose a single read-only tool such as `echo_probe(nonce)`. Return the short input and a fresh server-generated receipt ID. Log only that ID and a timestamp locally. For stdio, send logs to stderr and reserve stdout for MCP.
-2. Test initialization, tool discovery and invocation locally, including invalid input. Prefer stdio for a simple local process. For an existing HTTP service, use Streamable HTTP at a private endpoint reachable from the tunnel client.
-3. Use [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels) to check the owning organization and target ChatGPT workspace. Use the official [tunnel-client](https://github.com/openai/tunnel-client/releases/latest) and its current `help quickstart`. Configure a dedicated profile with the service command or URL, run `doctor`, then keep `run` active during discovery and testing.
-4. In [ChatGPT Plugins](https://chatgpt.com/plugins), choose **+ → Add custom MCP server → Connection → Tunnel**. Select the associated tunnel. Have the user handle sign-in, credential entry and any required approvals.
-5. In a new web chat, invoke the tool with a fresh non-sensitive nonce. Match the returned receipt ID to the local log. Record which checks passed and any remaining blocker. A plausible echo without a matching server receipt is insufficient evidence.
-
-Keep API keys out of chat, source control, command history and logs. Supply the runtime key privately through the environment or a secret store. Use placeholders in examples. Do not expose the Docker socket, kubeconfig, filesystem, shell, or a public listener for this test. Document how to stop the client and service.
-
-[OpenAI Secure MCP Tunnel guide](https://developers.openai.com/api/docs/guides/secure-mcp-tunnels) · [Connecting a custom MCP server](https://developers.openai.com/api/docs/guides/custom-mcp-server)
+Local checks do not prove a chat on chatgpt.com can use the tunnel. The
+[standalone echo probe](README.md#secure-mcp-tunnel-probe) runs independently
+of vaults, Kubernetes and the Gateway. Keep it isolated. For an end-to-end
+test, match a new web chat's echo receipt ID to the local receipt log.
+See the [Toolkit instructions](README.md#secure-mcp-tunnel-with-docker-mcp-toolkit)
+for restarting the client and refreshing tool discovery.
