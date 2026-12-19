@@ -320,7 +320,10 @@ impl Watcher {
                 changed = true;
             }
         }
-        for (id, text, metadata) in changes {
+        for (id, text, mut metadata) in changes {
+            state
+                .images
+                .retain_captions(&state.index, &id, &mut metadata, &snapshot.images);
             state.index.insert_prepared(id, text, metadata);
         }
         let status = IndexStatus::after_scan(

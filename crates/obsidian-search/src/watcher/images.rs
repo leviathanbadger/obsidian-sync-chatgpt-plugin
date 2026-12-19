@@ -8,10 +8,19 @@ type Files = BTreeMap<String, FileStamp>;
 type Id = (Arc<FileId>, usize);
 
 struct Job {
-    revision: String,
     source: Source,
     next: Option<Instant>,
     failure: Option<(SystemTime, String)>,
+}
+
+fn retry_delay(reason: &str) -> Duration {
+    // Redis can still be loading when the reader starts. No provider call
+    // was made if we couldn't reserve the key.
+    Duration::from_secs(if reason == "cache_unavailable_or_busy" {
+        15
+    } else {
+        900
+    })
 }
 
 #[derive(Default)]
@@ -64,6 +73,31 @@ pub(super) fn start(
 }
 
 impl Queue {
+    // Analysis sees only the resolved image. Preserve results across edits
+    // at the same embed index if the URL, data or local file stamp still matches.
+    pub(super) fn retain_captions(
+        &self,
+        index: &Index,
+        id: &FileId,
+        metadata: &mut Metadata,
+        files: &Files,
+    ) {
+        let Some((file, old)) = index.docs.get_key_value(id) else {
+            return;
+        };
+        let Some(note) = &metadata.structure else {
+            return;
+        };
+        for (&i, caption) in &old.metadata.captions {
+            if let Some(image) = note.images.get(i)
+                && let Some(job) = self.jobs.get(&(file.clone(), i))
+                && Source::resolve(&id.path, image, files).as_ref() == Some(&job.source)
+            {
+                metadata.captions.insert(i, caption.clone());
+            }
+        }
+    }
+
     pub(super) fn progress(&self, name: &str, status: &IndexStatus) -> crate::ImageProgress {
         let mut progress = crate::ImageProgress::default();
         let mut latest = None;
@@ -79,7 +113,7 @@ impl Queue {
                     latest = Some(*when);
                     progress.last_error = Some(error.clone());
                 }
-                let retry = *when + Duration::from_secs(900);
+                let retry = *when + retry_delay(error);
                 progress.next_retry = Some(progress.next_retry.map_or(retry, |r| r.min(retry)));
             }
         }
@@ -122,7 +156,6 @@ impl Queue {
                     let id = (file.clone(), i);
                     let source = Source::resolve(&file.path, image, old);
                     if let Some(job) = self.jobs.get(&id)
-                        && job.revision == doc.metadata.revision
                         && Some(&job.source) == source.as_ref()
                     {
                         jobs.insert(id, job.clone());
@@ -135,7 +168,6 @@ impl Queue {
                         jobs.insert(
                             id,
                             Arc::new(Job {
-                                revision: doc.metadata.revision.clone(),
                                 source,
                                 next: Some(Instant::now()),
                                 failure: None,
@@ -181,7 +213,7 @@ impl Queue {
         job: &Arc<Job>,
         caption: Result<String, String>,
     ) {
-        // An edit, file replacement, rename or removal supersedes in-flight work.
+        // A changed source, rename or removal supersedes in-flight work.
         let Some(current) = self.jobs.get_mut(&id) else {
             return;
         };
@@ -196,8 +228,8 @@ impl Queue {
         replace(index, status, &id, caption.ok());
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
-        let next = if failure.is_some() {
-            Some(Instant::now() + Duration::from_secs(900))
+        let next = if let Some((_, reason)) = &failure {
+            Some(Instant::now() + retry_delay(reason))
         } else if matches!(job.source, Source::Local(..)) {
             Some(Instant::now() + Duration::from_secs(300))
         } else {
@@ -212,7 +244,6 @@ impl Queue {
         }
         *current = Arc::new(Job {
             source: job.source.clone(),
-            revision: job.revision.clone(),
             next,
             failure,
         });
@@ -242,6 +273,14 @@ mod tests {
     use super::*;
     use obsidian_vaults::{Vaults, content_revision};
     use std::fs;
+
+    #[test]
+    fn only_pre_request_cache_failures_get_a_short_retry() {
+        assert_eq!(retry_delay("cache_unavailable_or_busy").as_secs(), 15);
+        for reason in ["cache_publish_failed", "http_429", "timeout"] {
+            assert_eq!(retry_delay(reason).as_secs(), 900);
+        }
+    }
 
     #[test]
     fn captions_are_searchable_but_never_change_note_offsets_or_survive_image_removal() {
@@ -326,6 +365,21 @@ mod tests {
             assert!(!status["One"].stale());
             (id, job)
         };
+        // Editing prose must not clear captions or bypass a failed image's
+        // retry delay. The same embeds now appear one line later.
+        let edited = format!("Preface\n{text}");
+        fs::write(root.join("Note.md"), &edited).unwrap();
+        watcher.refresh(&vaults);
+        {
+            let mut lock = state.write().unwrap();
+            let hit = lock.index.search("sailboat", None, 1).unwrap();
+            assert_eq!(hit.len(), 1);
+            assert_eq!(hit[0].revision, content_revision(&edited));
+            assert_eq!(hit[0].line, Some(3));
+            assert_eq!(lock.status["One"].image_descriptions, 1);
+            assert_eq!(lock.images.progress("One", &lock.status["One"]).failed, 1);
+            assert!(lock.images.take().is_none());
+        }
         fs::remove_file(root.join("art.png")).unwrap();
         watcher.refresh(&vaults);
         assert!(

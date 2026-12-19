@@ -193,7 +193,10 @@ The worker controls retries, so the SDK makes at most one attempt per cache miss
 `get_sync_status.image_analysis` reports enabled, references, completed,
 pending, skipped, failed, last_error and next_retry_at. Counts are per
 embed. Missing or ambiguous links and disabled vaults count as skipped.
-Failures retry after 15 minutes. A shared authentication or rate-limit
+If Redis is unavailable or busy before a request, the worker retries in
+15 seconds. Other failures retry after 15 minutes. Editing prose keeps
+captions and retry times for unchanged images at the same embed index.
+A shared authentication or rate-limit
 failure pauses new API calls while cache hits remain available.
 
 `search_notes` ranks each note using its text and any generated image

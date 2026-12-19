@@ -186,7 +186,12 @@ impl Analyzer {
                             .ok_or("missing_key".to_owned())
                             .and_then(|key| self.client.complete(key, chat.request(url)));
                         match result {
-                            Ok(text) => Some(text),
+                            Ok(text) => {
+                                // If publishing fails after a paid request, keep the
+                                // full retry delay. Never classify it as a startup miss.
+                                failure = Some("cache_publish_failed".into());
+                                Some(text)
+                            }
                             Err(reason) => {
                                 if matches!(
                                     reason.as_str(),
