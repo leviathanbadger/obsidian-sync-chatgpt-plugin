@@ -180,16 +180,22 @@ def report(directory, cfg, cells, keys):
         best, best_cases = ranked[0]
         economical, cheap_cases = min((pair for pair in ranked if pair[0]["utility"] >= best["utility"] - 2),
                                         key=lambda pair: pair[0]["cold_200"])
-        delta, lo, hi = paired_interval(cheap_cases, best_cases)
         lines.extend(["## Cost and quality", "",
-                      f"The highest observed utility was {best['utility']:.2f} for **{label(best)}**. "
-                      f"The cheapest complete configuration within two points was **{label(economical)}** "
-                      f"at ${economical['cold_200']:.4f} per 200 fresh images.", "",
-                      f"Its paired difference from the leader was {delta:+.2f} points "
-                      f"(descriptive 95% bootstrap interval {lo:+.2f} to {hi:+.2f}). "
-                      "The interval resamples images. It does not account for selecting the leader on the "
-                      "same data, model randomness or systematic judge bias.", "",
-                      "Each row below improves on the utility of every cheaper complete configuration."])
+                      f"The highest observed utility was {best['utility']:.2f} for **{label(best)}** "
+                      f"at ${best['cold_200']:.4f} per 200 fresh images.", ""])
+        if economical != best:
+            lines.extend([f"The cheapest complete configuration within two points was **{label(economical)}** "
+                          f"at ${economical['cold_200']:.4f} per 200 fresh images.", ""])
+        else:
+            lines.extend(["The leader was also the cheapest configuration within two points of the top score.", ""])
+        if len(ranked) > 1:
+            comparison, compared_cases = ranked[1] if economical == best else (economical, cheap_cases)
+            delta, lo, hi = paired_interval(best_cases, compared_cases)
+            lines.extend([f"The leader's paired difference against **{label(comparison)}** was {delta:+.2f} points "
+                          f"(descriptive 95% bootstrap interval {lo:+.2f} to {hi:+.2f}). "
+                          "The interval resamples images. It does not account for selecting the leader on the "
+                          "same data, model randomness or systematic judge bias.", ""])
+        lines.append("Each row below improves on the utility of every cheaper complete configuration.")
         table(lines, [r for r, _ in frontier(complete)], config | metrics)
         lines.append("### Best complete configuration for each model")
         table(lines, [next(r for r, _ in ranked if r["model"] == m)
