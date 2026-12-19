@@ -44,7 +44,12 @@ def active(token):
 def supervise(token):
     # Replacing/removing the marker stops only our child, never an unrelated listener.
     while active(token):
-        with subprocess.Popen(COMMAND) as child:
+        # A pythonw supervisor has no console for kubectl to inherit. Suppress
+        # console creation on each launch, including reconnects after pod changes.
+        with subprocess.Popen(
+            COMMAND, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        ) as child:
             try:
                 while active(token) and child.poll() is None:
                     time.sleep(0.5)

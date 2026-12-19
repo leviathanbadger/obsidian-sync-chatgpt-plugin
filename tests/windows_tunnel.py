@@ -15,6 +15,23 @@ def tool(name):
     return {"name": name, "inputSchema": {"type": "object"}, "annotations": {"readOnlyHint": True}}
 
 
+class ForwardTest(unittest.TestCase):
+    def test_kubectl_stays_hidden_on_start_and_reconnect(self):
+        forward = service.forward
+        with (
+            patch.object(forward.subprocess, "CREATE_NO_WINDOW", 0x08000000, create=True),
+            patch.object(forward.subprocess, "Popen") as launch,
+            patch.object(forward, "active", side_effect=[True, True, True, True, False]),
+            patch.object(forward.time, "sleep"),
+        ):
+            launch.return_value.__enter__.return_value.poll.return_value = 1
+            forward.supervise("test")
+        self.assertEqual(launch.call_count, 2)
+        for call in launch.call_args_list:
+            self.assertEqual(call.args, (forward.COMMAND,))
+            self.assertTrue(call.kwargs["creationflags"] & 0x08000000)
+
+
 class DiscoveryTest(unittest.TestCase):
     def schema(self, *tools, **fields):
         body = json.dumps({"result": {"tools": tools, **fields}})
