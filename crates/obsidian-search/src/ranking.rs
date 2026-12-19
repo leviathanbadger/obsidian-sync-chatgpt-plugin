@@ -199,7 +199,14 @@ impl Index {
                     .find(|(base, _, caption)| (*base..*base + caption.len()).contains(&matched));
                 let (text, offset, image_index) = match passage {
                     Some((base, index, caption)) => (caption, matched - base, Some(index)),
-                    None => (document.text.as_str(), matched, None),
+                    None => {
+                        let (base, part) = document
+                            .metadata
+                            .body_parts(&document.text)
+                            .find(|(base, part)| (*base..=*base + part.len()).contains(&matched))
+                            .unwrap_or((matched, ""));
+                        (part, matched - base, None)
+                    }
                 };
                 let start = text[..offset]
                     .char_indices()

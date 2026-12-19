@@ -46,6 +46,8 @@ pub struct Structure {
     pub headings: Vec<Heading>,
     pub blocks: Vec<Block>,
     pub images: Vec<Image>,
+    /// Source ranges to omit from search, including reference definitions.
+    pub data_urls: Vec<Range<usize>>,
     pub(crate) starts: Vec<usize>,
 }
 

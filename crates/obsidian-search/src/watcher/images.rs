@@ -248,7 +248,7 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let root = tmp.path().join("One");
         fs::create_dir_all(root.join(".obsidian")).unwrap();
-        let text = "Title\n![[art.png]]\n![](https://example.org/img)\n";
+        let text = "Houdini\n![art](art.png \"Moonlight\")\n![](https://example.org/img)\n";
         fs::write(root.join("Note.md"), text).unwrap();
         fs::write(root.join("art.png"), b"fake").unwrap();
         let vaults = Vaults::new(vec!["One".into()])
@@ -285,6 +285,11 @@ mod tests {
             assert_eq!(hits[0].line, Some(2));
             assert_eq!(hits[0].image_index, Some(0));
             assert_eq!(hits[0].revision, content_revision(text));
+            let combined = index.search("Houdini Moonlight sailboat", None, 1).unwrap();
+            assert_eq!(
+                combined[0].matched_terms,
+                ["houdini", "moonlight", "sailboat"]
+            );
             assert_eq!(status["One"].image_descriptions, 1);
             let (id, job) = images.take().unwrap();
             images.finish(

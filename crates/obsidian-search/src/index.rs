@@ -34,6 +34,21 @@ pub(crate) struct Metadata {
 }
 
 impl Metadata {
+    /// Retain original byte offsets for snippets and line numbers.
+    pub fn body_parts<'a>(&'a self, text: &'a str) -> impl Iterator<Item = (usize, &'a str)> {
+        let mut start = 0;
+        self.structure
+            .iter()
+            .flat_map(|note| &note.data_urls)
+            .cloned()
+            .chain(std::iter::once(text.len()..text.len()))
+            .map(move |range| {
+                let part = (start, &text[start..range.start.max(start)]);
+                start = start.max(range.end);
+                part
+            })
+    }
+
     pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, usize, &str)> {
         let mut base = len + 128;
         self.captions.iter().map(move |(&i, caption)| {
@@ -92,21 +107,9 @@ impl Index {
                 len += 1;
             }
         };
-        let mut start = 0;
-        if let Some(structure) = &metadata.structure {
-            for image in &structure.images {
-                if image
-                    .target
-                    .get(..5)
-                    .is_some_and(|s| s.eq_ignore_ascii_case("data:"))
-                    && image.source.start >= start
-                {
-                    index_text(start, &text[start..image.source.start]);
-                    start = image.source.end;
-                }
-            }
+        for (base, part) in metadata.body_parts(&text) {
+            index_text(base, part);
         }
-        index_text(start, &text[start..]);
         for (base, _, caption) in metadata.passages(text.len()) {
             index_text(base, caption);
         }

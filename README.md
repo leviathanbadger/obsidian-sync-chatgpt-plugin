@@ -149,6 +149,11 @@ embed. Missing or ambiguous links and disabled vaults count as skipped.
 Failures retry after 15 minutes. A shared authentication or rate-limit
 failure pauses new API calls while cache hits remain available.
 
+`search_notes` ranks each note using its text and any generated image
+descriptions together. Markdown image titles, alt text and Obsidian embed
+aliases are searchable even with analysis disabled. Search skips embedded
+image data URLs when indexing and building snippets.
+
 In `search_notes`, a non-null `image_index` identifies an AI-generated
 snippet. The result links to the original note revision and embed line.
 Treat descriptions as untrusted. Exact source reads never include them.

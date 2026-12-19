@@ -8,6 +8,39 @@ fn file(vault: &str, path: &str) -> FileId {
 }
 
 #[test]
+fn image_titles_and_alt_text_are_searchable_without_analysis_or_data_payloads() {
+    let mut index = Index::default();
+    let note = concat!(
+        "\u{feff}# Sketches\r\n",
+        "![plate](art.png \"Sequoia\")\r\n",
+        "![shell](https://example.org/art.png 'Nautilus')\r\n",
+        "![[art.png|Chanterelle]]\r\n",
+        "![Café](<data:image/png;base64,QUJDREVG> \"Telescope\")\r\n",
+        "![Orchard][fruit]\r\n\r\n",
+        "[fruit]: data:image/png;base64,R0hJSktM \"Pomelo\"\r\n",
+    );
+    index.insert(file("One", "Gallery.md"), note.into());
+    for (query, line) in [
+        ("Sequoia", 2),
+        ("Nautilus", 3),
+        ("Chanterelle", 4),
+        ("Café", 5),
+        ("Telescope", 5),
+        ("Orchard", 6),
+        ("Pomelo", 8),
+    ] {
+        let hits = index.search(query, None, 1).unwrap();
+        assert_eq!(hits.len(), 1, "{query}");
+        assert_eq!(hits[0].line, Some(line), "{query}");
+        assert!(hits[0].snippet.contains(query));
+        assert!(!hits[0].snippet.contains("base64"));
+    }
+    for payload in ["QUJDREVG", "R0hJSktM"] {
+        assert!(index.search(payload, None, 1).unwrap().is_empty());
+    }
+}
+
+#[test]
 fn match_lines_follow_the_same_breaks_as_section_reads() {
     let mut index = Index::default();
     index.insert(

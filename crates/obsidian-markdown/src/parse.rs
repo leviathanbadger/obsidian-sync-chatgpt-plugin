@@ -1,6 +1,19 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::{Block, Heading, Image, Lines, Structure};
+use std::ops::Range;
+
+fn data_url(text: &str, span: Range<usize>, target: &str) -> Option<Range<usize>> {
+    if !target.get(..5)?.eq_ignore_ascii_case("data:") {
+        return None;
+    }
+    // Keep the alt text and title. Fall back to hiding the markup if
+    // Markdown unescaping changed the destination's source spelling.
+    Some(match text[span.clone()].find(target) {
+        Some(i) => span.start + i..span.start + i + target.len(),
+        None => span,
+    })
+}
 
 fn wiki_image(target: &str) -> bool {
     if let Some((scheme, _)) = target.split_once(':')
@@ -56,7 +69,12 @@ impl Structure {
         let mut blocks = Vec::new();
         let mut previous = None;
         let mut visible_block = false;
-        for (event, range) in Parser::new_ext(markdown, options).into_offset_iter() {
+        let parser = Parser::new_ext(markdown, options);
+        for (_, def) in parser.reference_definitions().iter() {
+            let span = def.span.start + offset..def.span.end + offset;
+            result.data_urls.extend(data_url(text, span, &def.dest));
+        }
+        for (event, range) in parser.into_offset_iter() {
             let span = range.start + offset..range.end + offset;
             match event {
                 Event::Start(Tag::CodeBlock(_)) => {
@@ -134,6 +152,11 @@ impl Structure {
                     }
                     .trim();
                     if !target.is_empty() && (!wiki || wiki_image(target)) {
+                        if wiki || link_type == LinkType::Inline {
+                            result
+                                .data_urls
+                                .extend(data_url(text, span.clone(), target));
+                        }
                         result.images.push(Image {
                             target: target.to_owned(),
                             wiki,
@@ -206,6 +229,7 @@ impl Structure {
                 _ => {}
             }
         }
+        result.data_urls.sort_unstable_by_key(|range| range.start);
         result
     }
 }
