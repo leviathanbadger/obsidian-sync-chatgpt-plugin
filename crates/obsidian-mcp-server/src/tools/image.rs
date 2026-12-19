@@ -43,6 +43,16 @@ impl ReadImage {
         search: &WatchedIndex,
         remote: Option<&RemoteImages>,
     ) -> Result<CallToolResult, String> {
+        if let Some((scheme, _)) = self.path.trim_start().split_once("://")
+            && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
+        {
+            return Err(
+                "Direct URLs are not supported. Remote images must be embedded in a Markdown \
+                 note and come from a vault-approved origin. Use get_outline on the note, then \
+                 call read_image with the note's path and the image_index."
+                    .into(),
+            );
+        }
         let picture = if let Some(i) = self.image_index {
             let file = FileId {
                 vault: self.vault.clone(),

@@ -719,6 +719,15 @@ class LocalMcp(unittest.TestCase):
         for args in [{"path": "inline.md", "image_index": 1}, {"path": name, "image_index": 0, "revision": "old"},
                      {"path": "../diagram.png"}, {"path": ".obsidian/hidden.png"}, {"path": name}]:
             self.assertTrue(call("read_image", vault="Example", **args)["isError"])
+        for args in [{"path": "https://example.org/test.png?token=private"},
+                     {"path": "HtTp://example.org/test.png", "image_index": 0}]:
+            denied = call("read_image", vault="Example", **args)
+            self.assertTrue(denied["isError"])
+            message = denied["content"][0]["text"]
+            for hint in ("embedded in a Markdown note", "get_outline", "image_index"):
+                self.assertIn(hint, message)
+            self.assertNotIn("example.org", message)
+            self.assertNotIn("private", message)
         (vault / "attachment.txt").write_text("![](https://example.org/test)")
         denied = call("read_image", vault="Example", path="attachment.txt", image_index=0)
         self.assertTrue(denied["isError"])
