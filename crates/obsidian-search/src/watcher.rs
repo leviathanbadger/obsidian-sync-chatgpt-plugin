@@ -209,16 +209,19 @@ impl WatchedIndex {
 
     /// Readers must first open the current file through the vault. A cached
     /// structure is usable only for the very same bytes, even between polls.
+    pub fn cached_note(&self, file: &FileId, text: &str) -> Option<(String, Arc<Structure>)> {
+        let state = self.state.read().ok()?;
+        let doc = state.index.docs.get(file).filter(|doc| doc.text == text)?;
+        Some((
+            doc.metadata.revision.clone(),
+            doc.metadata.structure.clone()?,
+        ))
+    }
+
     pub fn structure(&self, file: &FileId, text: &str) -> Arc<Structure> {
-        let cached = self.state.read().ok().and_then(|state| {
-            state
-                .index
-                .docs
-                .get(file)
-                .filter(|doc| doc.text == text)
-                .and_then(|doc| doc.metadata.structure.clone())
-        });
-        cached.unwrap_or_else(|| Arc::new(Structure::parse(text)))
+        self.cached_note(file, text)
+            .map(|(_, structure)| structure)
+            .unwrap_or_else(|| Arc::new(Structure::parse(text)))
     }
 }
 

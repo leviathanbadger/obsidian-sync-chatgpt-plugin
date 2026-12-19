@@ -245,7 +245,9 @@ fn structure_follows_the_indexed_revision_and_never_masks_a_live_edit() {
     let after = "# Plan\n![new](new.jpg)";
     fs::write(&path, before).unwrap();
     watcher.refresh(&vaults);
-    let original = search.structure(&id, before);
+    let (revision, original) = search.cached_note(&id, before).unwrap();
+    assert_eq!(revision, content_revision(before));
+    assert!(search.cached_note(&id, after).is_none());
     assert_eq!(original.images[0].target.as_ref(), "old.png");
     watcher.last_audit -= AUDIT_INTERVAL;
     watcher.refresh(&vaults);
