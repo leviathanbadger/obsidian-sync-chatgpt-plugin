@@ -11,6 +11,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import openai
+import run
 
 from report import evaluate, frontier, paired_interval, report
 from run import Ledger, Runner, caption_request, charge, credentials, keys, load, matrix, parse, reserve, review_request
@@ -28,6 +29,30 @@ class BenchmarkTests(unittest.TestCase):
         self.cfg = load("matrix.json")
         self.cases = load("cases.json")
         self.cell = next(matrix(self.cfg, self.cases))
+
+    def test_image_source_policy_also_applies_to_redirects_without_network(self):
+        for case in self.cases:
+            self.assertEqual(run.image_url(case["url"]), case["url"])
+        for value in ("http://example.org/photo", "https://", "https://user@example.org/photo"):
+            with self.assertRaises(ValueError):
+                run.image_url(value)
+            with self.assertRaises(ValueError):
+                run.ImageRedirect().redirect_request(None, None, 302, "", {}, value)
+
+    def test_cached_images_use_the_download_limit(self):
+        with TemporaryDirectory() as directory, patch.object(run, "WORK", Path(directory)), \
+                patch.object(run, "MAX_IMAGE_BYTES", 4):
+            data = b"photo"
+            sha = run.digest(data)
+            (run.WORK / "images").mkdir()
+            (run.WORK / "images" / sha).write_bytes(data)
+            with self.assertRaisesRegex(ValueError, "too large"):
+                run.image({"id": "fixture", "sha256": sha})
+
+    def test_grades_require_the_complete_declared_schema(self):
+        scores = dict.fromkeys(run.DIMENSIONS, 3)
+        for fields in ({}, {"reason": 3}, {"reason": "sample", "extra": True}):
+            self.assertEqual(parse(response(json.dumps(scores | fields)), "grade"), ("invalid", None))
 
     def test_full_cross_product(self):
         cells = list(matrix(self.cfg, self.cases))

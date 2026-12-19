@@ -13,7 +13,8 @@ import random
 import sqlite3
 import threading
 import time
-from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from PIL import Image
 import openai
@@ -21,6 +22,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parent
 WORK = ROOT / ".work"
+MAX_IMAGE_BYTES = 20_000_000
 DIMENSIONS = ("alignment", "grounding", "retrieval")
 SCHEMA = {
     "type": "json_schema", "json_schema": {
@@ -48,20 +50,42 @@ def fingerprint(value):
     return digest(json.dumps(value, sort_keys=True).encode())
 
 
+def image_url(value):
+    """Allow credential-free HTTPS sources only, including any redirect."""
+    if not isinstance(value, str) or any(c.isspace() or ord(c) < 32 for c in value):
+        raise ValueError("Expected an HTTPS image URL")
+    try:
+        url = urlsplit(value)
+        if (url.scheme == "https" and url.hostname and url.username is None
+                and url.port != 0 and "\\" not in value):
+            return value
+    except ValueError:
+        pass
+    raise ValueError("Expected an HTTPS image URL without user information")
+
+
+class ImageRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return super().redirect_request(req, fp, code, msg, headers, image_url(newurl))
+
+
 def image(case):
     sha = case["sha256"]
     if len(sha) != 64 or any(c not in "0123456789abcdef" for c in sha):
         raise ValueError("Invalid SHA-256 digest")
     path = WORK / "images" / sha
+    if path.is_symlink():
+        raise ValueError("Expected a regular cached image")
     if path.exists():
-        data = path.read_bytes()
+        if not path.is_file():
+            raise ValueError("Expected a regular cached image")
+        with path.open("rb") as stream:
+            data = stream.read(MAX_IMAGE_BYTES + 1)
     else:
-        if not case["url"].startswith("https://"):
-            raise ValueError("HTTPS required")
-        req = Request(case["url"], headers={"User-Agent": "ImageBenchmark/1.0"})
-        with urlopen(req, timeout=45) as response:
-            data = response.read(20_000_001)
-    if len(data) > 20_000_000 or digest(data) != sha:
+        req = Request(image_url(case["url"]), headers={"User-Agent": "ImageBenchmark/1.0"})
+        with build_opener(ImageRedirect()).open(req, timeout=45) as response:
+            data = response.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES or digest(data) != sha:
         raise ValueError(f"{case['id']} changed or is too large. Verify the source before updating its hash.")
     with Image.open(io.BytesIO(data)) as img:
         if img.size != (case["width"], case["height"]) or max(img.size) > 2048:
@@ -70,7 +94,8 @@ def image(case):
         img.verify()
     if not path.exists():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(data)
+        with path.open("xb") as stream:
+            stream.write(data)
     return f"data:image/{mime};base64," + base64.b64encode(data).decode()
 
 
@@ -170,7 +195,9 @@ def parse(response, kind):
         return "ok", content
     try:
         scores = json.loads(content)
-        if all(type(scores[k]) is int and 0 <= scores[k] <= 4 for k in DIMENSIONS):
+        if (isinstance(scores, dict) and set(scores) == {*DIMENSIONS, "reason"}
+                and isinstance(scores["reason"], str)
+                and all(type(scores[k]) is int and 0 <= scores[k] <= 4 for k in DIMENSIONS)):
             return "ok", scores
     except (ValueError, TypeError, KeyError):
         pass
