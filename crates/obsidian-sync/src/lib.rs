@@ -1,4 +1,7 @@
 //! Only sanitized local observations cross the Sync client boundary.
+mod export;
+pub use export::{export_leaf, export_revision};
+
 use std::{
     io::{self, Read},
     path::Path,

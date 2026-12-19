@@ -1,6 +1,5 @@
 use std::{
     collections::HashMap,
-    fmt::Write,
     io,
     sync::{Arc, RwLock, mpsc},
     thread,
@@ -12,7 +11,8 @@ use obsidian_images::Analyzer;
 use obsidian_markdown::Structure;
 use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError};
 
-use sha2::{Digest, Sha256};
+mod scan;
+use scan::Watcher;
 
 use crate::{FileId, Hit, Index, IndexStatus, index::Metadata};
 
@@ -176,13 +176,25 @@ impl WatchedIndex {
         Ok((status.clone(), state.images.progress(vault, status)))
     }
 
+    pub fn generation(&self, vault: &str) -> Result<u64, &'static str> {
+        self.read_status(vault, |s| s.generation)
+    }
+
     pub fn status(&self, vault: &str) -> Result<IndexStatus, &'static str> {
+        self.read_status(vault, Clone::clone)
+    }
+
+    fn read_status<T>(
+        &self,
+        vault: &str,
+        read: impl FnOnce(&IndexStatus) -> T,
+    ) -> Result<T, &'static str> {
         self.state
             .read()
             .map_err(|_| "Search index unavailable")?
             .status
             .get(vault)
-            .cloned()
+            .map(read)
             .ok_or("Unknown vault. Use list_vaults to see configured names.")
     }
 
@@ -207,206 +219,6 @@ impl WatchedIndex {
                 .and_then(|doc| doc.metadata.structure.clone())
         });
         cached.unwrap_or_else(|| Arc::new(Structure::parse(text)))
-    }
-}
-
-#[derive(Clone, Copy)]
-struct Observed {
-    stamp: FileStamp,
-    digest: Option<[u8; 32]>,
-}
-
-struct Watcher {
-    state: Arc<RwLock<State>>,
-    previous: HashMap<String, HashMap<String, Observed>>,
-    last_audit: Instant,
-}
-
-impl Watcher {
-    fn new(state: Arc<RwLock<State>>) -> Self {
-        Self {
-            state,
-            previous: HashMap::new(),
-            last_audit: Instant::now(),
-        }
-    }
-
-    fn refresh(&mut self, vaults: &MountedVaults) {
-        // Docker bind mounts can miss OS events. Compare metadata on every
-        // pass and periodically compare content for timestamp-preserving saves.
-        let audit = self.previous.is_empty() || self.last_audit.elapsed() >= AUDIT_INTERVAL;
-        for (name, vault) in vaults {
-            self.scan(name, vault, vault.snapshot(), audit);
-        }
-        if audit {
-            self.last_audit = Instant::now();
-        }
-    }
-
-    fn scan(&mut self, name: &str, vault: &Vault, snapshot: Snapshot, audit: bool) {
-        let previous = self.previous.entry(name.to_owned()).or_default();
-        let mut failures = snapshot.failures;
-        let mut current = HashMap::with_capacity(snapshot.files.len());
-        let mut changes = Vec::new();
-        let mut touched = Vec::new();
-        let file = |path: &str| FileId {
-            vault: name.to_owned(),
-            path: path.to_owned(),
-        };
-        for (path, stamp) in snapshot.files {
-            if !audit
-                && let Some(old) = previous.get(&path)
-                && old.stamp == stamp
-            {
-                current.insert(path, *old);
-                continue;
-            }
-            // Stage only changed text. Never hold the index lock across filesystem I/O.
-            let digest = match vault.read_file(&path) {
-                Ok(text) => {
-                    // Same framing as tools/headless/export.mjs. Cache each leaf
-                    // alongside its stamp so idle polls never reread the note.
-                    let digest = Sha256::new()
-                        .chain_update(path.as_bytes())
-                        .chain_update([0])
-                        .chain_update(text.as_bytes())
-                        .finalize();
-                    let id = file(&path);
-                    let indexed = self
-                        .state
-                        .read()
-                        .unwrap()
-                        .index
-                        .docs
-                        .get(&id)
-                        .filter(|doc| doc.text == text)
-                        .and_then(|doc| doc.metadata.modified);
-                    if let Some(old) = indexed {
-                        if old != stamp.modified {
-                            touched.push((id, stamp.modified));
-                        }
-                    } else {
-                        let mut metadata = Metadata::prepare(&path, &text);
-                        metadata.modified = Some(stamp.modified);
-                        changes.push((id, text, metadata));
-                    }
-                    Some(digest.into())
-                }
-                Err(VaultError::NotText) => None,
-                Err(_) => {
-                    failures += 1;
-                    continue; // No cached stamp, so the next poll retries the read.
-                }
-            };
-            current.insert(path, Observed { stamp, digest });
-        }
-
-        // Publish the vault and its status together. Unconfirmed paths disappear
-        // from search immediately, but an incomplete scan never advances generation.
-        let eligible = current
-            .values()
-            .filter(|item| item.digest.is_some())
-            .count();
-        let revision = if changes.is_empty()
-            && let Some(last) = self.state.read().unwrap().status.get(name)
-            && last.eligible_files == eligible
-        {
-            last.revision.clone()
-        } else {
-            let mut leaves: Vec<_> = current.values().filter_map(|item| item.digest).collect();
-            leaves.sort_unstable();
-            let mut hex = String::with_capacity(64);
-            for byte in Sha256::digest(leaves.as_flattened()) {
-                write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
-            }
-            hex
-        };
-        let mut changed = !changes.is_empty() || !touched.is_empty();
-        // Only this watcher changes the document set. The image worker can
-        // update captions concurrently without affecting link resolution.
-        let rebuild = {
-            let state = self.state.read().unwrap();
-            !changes.is_empty()
-                || state
-                    .status
-                    .get(name)
-                    .is_none_or(|s| s.eligible_files != eligible)
-                || state
-                    .index
-                    .graphs
-                    .get(name)
-                    .is_none_or(|g| g.attachments != snapshot.attachments)
-        };
-        let graph = if rebuild {
-            let mut notes: HashMap<_, _> = self
-                .state
-                .read()
-                .unwrap()
-                .index
-                .docs
-                .iter()
-                .filter(|(id, _)| {
-                    id.vault == name && current.get(&id.path).is_some_and(|e| e.digest.is_some())
-                })
-                .filter_map(|(id, doc)| Some((id.clone(), doc.metadata.structure.clone()?)))
-                .collect();
-            for (id, _, metadata) in &changes {
-                if let Some(structure) = &metadata.structure {
-                    notes.insert(Arc::new(id.clone()), structure.clone());
-                }
-            }
-            Some(crate::links::Graph::build(
-                notes.into_iter(),
-                snapshot.attachments,
-            ))
-        } else {
-            None
-        };
-        let mut state = self.state.write().unwrap();
-        if let Some(graph) = graph {
-            changed |= state.index.graphs.contains_key(name);
-            state.index.graphs.insert(name.to_owned(), graph);
-        }
-        for (id, modified) in touched {
-            if let Some(doc) = state.index.docs.get_mut(&id) {
-                doc.metadata.modified = Some(modified);
-            }
-        }
-        for (path, old) in previous.iter() {
-            if old.digest.is_some() && current.get(path).and_then(|item| item.digest).is_none() {
-                state.index.remove(&file(path));
-                changed = true;
-            }
-        }
-        let catalog = obsidian_images::Catalog::new(&snapshot.images);
-        for (id, text, mut metadata) in changes {
-            state
-                .images
-                .retain_captions(&state.index, &id, &mut metadata, &catalog);
-            state.index.insert_prepared(id, text, metadata);
-        }
-        let status = IndexStatus::after_scan(
-            state.status.get(name),
-            eligible,
-            failures,
-            audit,
-            changed,
-            revision,
-        );
-        state.status.insert(name.to_owned(), status);
-        let State {
-            images,
-            index,
-            status,
-        } = &mut *state;
-        images.refresh(
-            name,
-            index,
-            status.get_mut(name).unwrap(),
-            snapshot.images,
-            changed,
-        );
-        *previous = current;
     }
 }
 

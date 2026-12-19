@@ -8,12 +8,12 @@ publish.workspace = true
 moult.workspace = true
 obsidian-images.workspace = true
 obsidian-markdown.workspace = true
+obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
 percent-encoding.workspace = true
 schemars.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-sha2.workspace = true
 unicode-normalization.workspace = true
 url.workspace = true
 

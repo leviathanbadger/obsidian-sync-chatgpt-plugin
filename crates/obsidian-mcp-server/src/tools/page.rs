@@ -25,7 +25,7 @@ impl<'a> Page<'a> {
         filter: impl Hash,
         cursor: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let generation = index.status(vault)?.generation;
+        let generation = index.generation(vault)?;
         let scope = KEYS.hash_one((vault, filter, generation));
         let mut page = Self {
             index,
@@ -52,7 +52,7 @@ impl<'a> Page<'a> {
     }
 
     pub fn finish(self, count: usize, more: bool) -> Result<Option<String>, &'static str> {
-        if self.index.status(self.vault)?.generation != self.generation {
+        if self.index.generation(self.vault)? != self.generation {
             return Err(STALE);
         }
         Ok(more.then(|| self.token(self.offset + count)))
