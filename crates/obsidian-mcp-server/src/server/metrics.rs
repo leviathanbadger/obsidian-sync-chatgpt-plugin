@@ -95,7 +95,8 @@ impl Server {
             let (status, progress) = self.search.sync_progress(name).ok()?;
             let report = self.sync_status.observe(name);
             let ready = Self::data_ready(&status, self.headless.contains(name), &report);
-            Samples::vault(&registry, id, &status, &progress, &report, ready).ok()?;
+            let videos = self.search.video_progress(name).ok()?;
+            Samples::vault(&registry, id, &status, &progress, &videos, &report, ready).ok()?;
         }
         Samples::redis(&registry).ok()?;
         TextEncoder::new().encode_to_string(&registry.gather()).ok()

@@ -47,7 +47,7 @@ impl Client {
         std::fs::File::open(&self.key)
             .and_then(|f| f.take(1025).read_to_string(&mut key))
             .map_err(|_| "key_unavailable")?;
-        if key.len() > 1024 || key.trim().is_empty() {
+        if key.len() > 1024 || key.trim().is_empty() || key.trim() == "REPLACE_ME" {
             return Err("key_unavailable");
         }
         let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;

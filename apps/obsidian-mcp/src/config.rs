@@ -31,6 +31,10 @@ struct Config {
         rename = "invalidateImageCacheOnSettingsChange"
     )]
     invalidate_on_change: bool,
+    #[serde(default, rename = "videoMetadata")]
+    videos: BTreeMap<String, Vec<String>>,
+    #[serde(rename = "youtubeApiKeyFile")]
+    youtube_key: Option<PathBuf>,
     #[serde(rename = "openaiApiKeyFile")]
     key: Option<PathBuf>,
 }
@@ -39,11 +43,16 @@ fn default_invalidation() -> bool {
     true
 }
 
+pub(super) struct Providers {
+    pub images: Option<Analyzer>,
+    pub videos: Option<obsidian_videos::Fetcher>,
+}
+
 pub(super) struct Parsed {
     pub metrics: bool,
     pub vaults: Vaults,
     pub headless: BTreeSet<String>,
-    pub analyzer: Option<Analyzer>,
+    pub providers: Providers,
     pub remote: Option<RemoteImages>,
 }
 pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
@@ -63,6 +72,25 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
     {
         return Err("Unknown image analysis vault in config.yaml".into());
     }
+    let videos = if config.videos.is_empty() {
+        None
+    } else {
+        for (vault, providers) in &config.videos {
+            if !config.vaults.contains(vault) || providers != &["youtube"] {
+                return Err("Expected videoMetadata with a configured vault and [youtube]".into());
+            }
+        }
+        let key = config
+            .youtube_key
+            .ok_or("Configure youtubeApiKeyFile for video metadata")?;
+        if config.key.as_ref() == Some(&key) {
+            return Err("YouTube requires a separate API key file".into());
+        }
+        Some(obsidian_videos::Fetcher::new(
+            config.videos.into_keys().collect(),
+            key,
+        )?)
+    };
     let remote = if config.remote.is_empty() {
         None
     } else {
@@ -98,7 +126,10 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         metrics: config.metrics.enabled,
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
-        analyzer,
+        providers: Providers {
+            images: analyzer,
+            videos,
+        },
         remote,
     })
 }
@@ -146,6 +177,11 @@ mod tests {
     fn rejects_missing_unknown_or_invalid_settings() {
         for yaml in [
             "{}",
+            "vaults: [a]\nvideoMetadata: {a: [youtube]}",
+            "vaults: [a]\nvideoMetadata: {b: [youtube]}\nyoutubeApiKeyFile: /key",
+            "vaults: [a]\nvideoMetadata: {a: [other]}\nyoutubeApiKeyFile: /key",
+            "vaults: [a]\nvideoMetadata: {a: [youtube]}\nyoutubeApiKeyFile: relative",
+            "vaults: [a]\nyoutubeApiKey: private",
             "vaults: [a]\nimageAnalysis: {b: {provider: openai, model: sample}}",
             "vaults: [a]\nimageAnalysis: {a: {provider: openai, model: sample}}",
             "vaults: [a]\nopenaiApiKey: private",

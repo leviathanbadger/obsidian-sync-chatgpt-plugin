@@ -55,6 +55,7 @@ of `python` so the hidden prompt can read from the console.
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
+| `get_video_metadata` | `{"vault":"Example","path":"Notes/Plan.md","video_index":0}` | Return [indexed video metadata](#optional-video-metadata) or the lookup status. Accepts a note revision. |
 | `get_image_description` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Read the full indexed AI caption for a note embed without fetching the image or running analysis. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
@@ -257,8 +258,8 @@ note for the other three tools. All four use the last published scan.
 
 Use `get_outline` to navigate a note. A heading's `parent_line` points to
 its parent, and `end_line` includes all subsections. Pages contain up to
-100 entries by default (1–200), counting headings first, then blocks, then
-images. A page may end early at 256 KiB of combined image destinations.
+100 entries by default (1–200), counting headings first, then blocks,
+images and videos. A page may end early at 256 KiB of combined image destinations.
 Pass `next_offset` as `offset` with the same `revision` to continue.
 
 For `read_section`, supply `vault`, `path` and one selector.
@@ -366,6 +367,71 @@ Replacing the pod clears it. The persistent Redis caption cache is separate.
 
 After deploying, [restart the Gateway and refresh the connection](#adding-obsidian-tools)
 to pick up the updated tool description and open-world annotation.
+
+### Optional video metadata
+
+The reader recognizes explicit YouTube embeds even with lookups disabled.
+Examples include `![](https://youtu.be/aBc_1234-XY?t=7)`, wiki embeds and
+standalone iframe tags with a quoted `src`. Supported URLs include watch,
+Shorts, live, embed and privacy-enhanced embed URLs. Ordinary links, page
+previews and playlists do not start jobs. Recognized videos occupy their
+own `video_index` slots and bypass image analysis. Refresh old outlines
+when upgrading because image indices after a video may shift.
+
+1. Enable the [YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started)
+   and restrict a dedicated API key to that API. Copy the YouTube Secret
+   document from [secrets.example.yaml](secrets.example.yaml) into ignored
+   `secrets.yaml`. Fill in `apiKey` privately and apply the configured
+   Secrets with `kubectl -n mcp apply -f secrets.yaml`. Omit unused documents.
+2. Keep Redis enabled. Add the following field to each desired vault in
+   `values.local.yaml`, preserving its existing storage and Sync settings.
+
+   ```yaml
+   videoMetadata: [youtube]
+   ```
+
+   The chart mounts only `apiKey` from `youtube.secretName` (default
+   `obsidian-mcp-youtube`) read-only in the reader. For standalone config,
+   see [config.example.yaml](config.example.yaml).
+3. Run `python tools/deploy.py`. For new tool discovery, follow the
+   [Gateway restart instructions](#adding-obsidian-tools). Check
+   `get_index_status.video_metadata` for counts of distinct videos by state,
+   Redis hits and provider attempts.
+
+**Privacy and quota.** Anyone able to edit an opted-in note can trigger a
+lookup. The reader sends the video ID to the fixed YouTube
+[`videos.list` endpoint](https://developers.google.com/youtube/v3/docs/videos/list)
+with the key in a header. Note text, vault paths and URL parameters stay
+local. Even an unlisted video ID may be sensitive. The worker requests
+publicly accessible metadata only, without visiting embed destinations,
+following redirects, downloading media or obtaining transcripts.
+
+The first 32 recognized embeds per Markdown note and 1,024 per vault in
+path order are eligible. A single worker spaces provider requests by at
+least one second. Duplicate IDs in a vault share one job and a Redis key.
+Metadata and unavailable results expire in Redis after 24 hours. Cache
+hits do not extend Redis expiry. The in-memory index schedules another
+check 24 hours after a successful lookup, so a cached record loaded after
+a restart may be nearly 48 hours old before refresh. Errors remove the
+previous indexed passage and retry after 15 minutes, or 30 seconds for
+cache failures. A missing or full cache prevents new provider calls.
+
+Use `get_outline` to list `videos`. Titles, channel names, descriptions and
+tags also participate in `search_notes`. Pass a matching hit's `vault`,
+`path`, `revision` and zero-based `video_index` to `get_video_metadata`.
+The tool returns the provider, ID and line. A `ready` result includes the
+full metadata, channel ID, publication time and ISO 8601 duration when
+available. Otherwise `metadata` is null and the status is `disabled`,
+`not_indexed`, `skipped`, `pending`, `unavailable` or `failed`. This read
+never starts a lookup. Treat publisher-supplied text as untrusted.
+
+Run `python -B tests/video_metadata.py` after building `obsidian-mcp:local`
+to test a seeded Redis entry in a disposable Helm release without a real key.
+Rust tests exercise simulated provider responses on loopback. To add another
+host, extend the ID recognizer in `obsidian-markdown`, register its client
+and credentials in `obsidian-videos` and the configuration layer, and map
+its response to the shared metadata fields. The watcher, search passages,
+cache and MCP tool use provider-independent IDs and records.
 
 ### Optional image analysis
 
@@ -658,7 +724,9 @@ HTTP dependency.
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-fs](crates/obsidian-fs/src) | Check portable paths and open files relative to directory handles for vaults, Sync reports and the remote image cache. |
 | [crates/obsidian-vaults](crates/obsidian-vaults/src) | Validate names, restrict filesystem access to open vault directories and resolve daily notes. |
-| [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs and image locations with no file or network access. |
+| [crates/obsidian-markdown](crates/obsidian-markdown/src) | Parse source lines, heading ancestry, block IDs, image and video locations with no file or network access. |
+| [crates/obsidian-http](crates/obsidian-http/src) | Configure shared TLS roots and disable redirects and automatic retries. |
+| [crates/obsidian-videos](crates/obsidian-videos/src) | Fetch provider metadata and cache normalized records by video ID. |
 | [crates/obsidian-images](crates/obsidian-images/src) | Resolve images and cache optional Chat Completions descriptions. |
 | [crates/obsidian-cache](crates/obsidian-cache/src) | Reserve expensive work and reuse successful results by vault, version and input content in Redis. |
 | [crates/obsidian-search](crates/obsidian-search/src) | Maintain an in-memory inverted index and rank matches in filenames and text. |
@@ -745,7 +813,8 @@ Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 
 The [cache library](crates/obsidian-cache/src) stores descriptions from
-[optional image analysis](#optional-image-analysis). Notes, image bytes
+[optional image analysis](#optional-image-analysis) and expiring
+[video metadata](#optional-video-metadata). Notes, image bytes
 and the text index stay outside Redis.
 
 Set `invalidateImageCacheOnSettingsChange` at the top level of
@@ -772,7 +841,7 @@ you switch back to a previous mode and settings.
   A busy, unavailable or full cache must defer paid work. One worker can
   publish a nonblank UTF-8 result up to 64 KiB. An interrupted call can
   still incur a charge before the result is saved.
-- Successful results have no expiry. Redis uses an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
+- Successful image captions have no expiry. Video records expire after 24 hours. Redis uses an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
   with `appendfsync always` and a 256 MiB [noeviction](https://redis.io/docs/latest/develop/reference/eviction/)
   limit. At capacity existing results stay readable and new reservations fail.
   Increase `redis.maxMemoryMiB` in `values.local.yaml` to make room. Allow

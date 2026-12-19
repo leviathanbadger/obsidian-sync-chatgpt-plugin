@@ -37,12 +37,14 @@ pub(crate) struct IndexStatus {
     image_analysis: bool,
     image_references: usize,
     image_descriptions: usize,
+    video_metadata: obsidian_search::VideoProgress,
 }
 
 impl GetIndexStatus {
     pub fn run(self, search: &WatchedIndex) -> Result<IndexStatus, String> {
         let status = search.status(&self.vault)?;
         Ok(IndexStatus {
+            video_metadata: search.video_progress(&self.vault)?,
             vault: self.vault,
             last_scan_at: timestamp(status.last_scan_at)?,
             last_complete_scan_at: status.last_complete_scan_at.map(timestamp).transpose()?,

@@ -11,12 +11,14 @@ exec:
 timeoutSeconds: 3
 {{- end -}}
 {{- $analysis := false -}}
+{{- $youtube := false -}}
 {{- $remote := false -}}
 {{- $claims := dict -}}
 {{- $redis := .Values.redis -}}
 {{- $cacheClaim := default (printf "%s-redis" .Release.Name) $redis.existingClaim -}}
 {{- $secrets := dict -}}
 {{- range .Values.vaults }}
+{{- if .videoMetadata }}{{ $youtube = true }}{{ end }}
 {{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
 {{- if .remoteImages }}{{ $remote = true }}{{ end }}
 {{- with .headless }}
@@ -25,6 +27,12 @@ timeoutSeconds: 3
 {{- end }}
 {{- $_ := set $claims .claimName true }}
 {{- $_ := set $secrets .secretName true }}
+{{- end }}
+{{- end }}
+{{- if $youtube }}
+{{- if not $redis.enabled }}{{ fail "Video metadata requires Redis" }}{{ end }}
+{{- if or (hasKey $secrets .Values.youtube.secretName) (eq .Values.youtube.secretName .Values.openai.secretName) }}
+{{- fail "YouTube needs a separate Secret" }}
 {{- end }}
 {{- end }}
 {{- if and $analysis (not $redis.enabled) }}
@@ -165,6 +173,11 @@ spec:
             - name: remote-images
               mountPath: /run/obsidian-images
             {{- end }}
+            {{- if $youtube }}
+            - name: youtube
+              mountPath: /run/obsidian-youtube
+              readOnly: true
+            {{- end }}
             {{- if $analysis }}
             - name: openai
               mountPath: /run/obsidian-openai
@@ -246,6 +259,15 @@ spec:
               mountPath: /data
         {{- end }}
       volumes:
+        {{- if $youtube }}
+        - name: youtube
+          secret:
+            secretName: {{ .Values.youtube.secretName | quote }}
+            defaultMode: 0440
+            items:
+              - key: apiKey
+                path: apiKey
+        {{- end }}
         {{- if $analysis }}
         - name: openai
           secret:

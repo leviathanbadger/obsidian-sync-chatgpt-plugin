@@ -26,10 +26,11 @@ pub(crate) struct Outline {
     path: String,
     revision: String,
     line_count: usize,
-    /// Entries are paged in groups, headings first, then blocks, then images.
+    /// Entries are paged in groups, headings, blocks, images, then videos.
     headings: Vec<Heading>,
     blocks: Vec<Block>,
     images: Vec<Image>,
+    videos: Vec<Video>,
     next_offset: Option<usize>,
 }
 
@@ -62,6 +63,16 @@ struct Image {
     end_line: usize,
 }
 
+#[derive(Serialize, schemars::JsonSchema)]
+struct Video {
+    /// Zero-based index for get_video_metadata, independent of image indices.
+    video_index: usize,
+    provider: &'static str,
+    video_id: String,
+    start_line: usize,
+    end_line: usize,
+}
+
 impl GetOutline {
     pub fn run(self, vault: &Vault, search: &WatchedIndex) -> Result<Outline, String> {
         let limit = self.limit.unwrap_or(100);
@@ -75,7 +86,8 @@ impl GetOutline {
         let note = Note::read(vault, search, file, self.revision)?;
         let doc = note.structure;
         let offset = self.offset.unwrap_or(0);
-        let total = doc.headings.len() + doc.blocks.len() + doc.images.len();
+        let video_start = doc.headings.len() + doc.blocks.len() + doc.images.len();
+        let total = video_start + doc.videos.len();
         if offset > total {
             return Err("Offset exceeds the outline length.".into());
         }
@@ -88,6 +100,7 @@ impl GetOutline {
             headings: Vec::new(),
             blocks: Vec::new(),
             images: Vec::new(),
+            videos: Vec::new(),
             next_offset: (end < total).then_some(end),
         };
         // Many embeds can share one reference definition. Bound the expanded
@@ -107,6 +120,16 @@ impl GetOutline {
                     block_id: b.id.clone(),
                     start_line: b.lines.start,
                     end_line: b.lines.end,
+                });
+            } else if i >= video_start {
+                let video_index = i - video_start;
+                let video = &doc.videos[video_index];
+                page.videos.push(Video {
+                    video_index,
+                    provider: video.id.provider(),
+                    video_id: video.id.id().to_owned(),
+                    start_line: video.lines.start,
+                    end_line: video.lines.end,
                 });
             } else {
                 let image_index = i - doc.headings.len() - doc.blocks.len();

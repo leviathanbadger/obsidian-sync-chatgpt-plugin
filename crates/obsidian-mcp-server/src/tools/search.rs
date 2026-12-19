@@ -68,6 +68,8 @@ struct Match {
     line: Option<usize>,
     /// Use with the note path and revision for get_image_description or read_image.
     image_index: Option<usize>,
+    /// Present for video metadata hits. Pass to get_video_metadata with the note path and revision.
+    video_index: Option<usize>,
     snippet: String,
 }
 
@@ -103,6 +105,7 @@ impl SearchNotes {
                 matched_terms: hit.matched_terms,
                 line: hit.line,
                 image_index: hit.image_index,
+                video_index: hit.video_index,
                 snippet: hit.snippet,
             })
             .collect();

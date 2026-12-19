@@ -17,3 +17,4 @@ pub(crate) mod status;
 pub(crate) mod sync;
 pub(crate) mod tasks;
 pub(crate) mod vaults;
+pub(crate) mod video;

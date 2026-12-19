@@ -69,6 +69,7 @@ def verify_health(test, call, port, pod, metrics_port):
             ("search_notes", {"folder": "Notes", "phrase": "Synthetic"}),
             ("list_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("read_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
+            ("get_video_metadata", {"path": path, "video_index": 0}),
             ("get_image_description", {"path": path, "image_index": 0}),
             ("read_image", {"path": "Notes/Test.png"}), ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
         ]:
@@ -148,6 +149,13 @@ def validate_chart(cli, vaults):
 
     first, second = vaults
     assert render(vaults) == 0
+    videos = [dict(first, videoMetadata=["youtube"]), second]
+    assert render(videos) == 0
+    assert render(videos, redis={"enabled": False}) != 0
+    assert render(videos, youtube={"secretName": second["headless"]["secretName"]}) != 0
+    assert render(videos, youtube={"secretName": "obsidian-mcp-openai"}) != 0
+    for invalid in [[], ["unknown"], ["youtube", "youtube"]]:
+        assert render([dict(first, videoMetadata=invalid)]) != 0
     analysis = {"provider": "openai"}
     enabled = [dict(first, imageAnalysis=analysis), second]
     assert render(enabled) == 0

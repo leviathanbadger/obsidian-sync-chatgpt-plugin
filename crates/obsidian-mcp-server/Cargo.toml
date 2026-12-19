@@ -13,6 +13,7 @@ obsidian-markdown.workspace = true
 obsidian-search.workspace = true
 obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
+obsidian-videos.workspace = true
 prometheus.workspace = true
 rmcp = { workspace = true, features = ["macros"] }
 serde.workspace = true

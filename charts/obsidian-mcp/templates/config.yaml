@@ -10,6 +10,7 @@ data:
     {{- $names := dict }}
     {{- $headless := list }}
     {{- $analysis := dict }}
+    {{- $videos := dict }}
     {{- $remote := dict }}
     {{- range .Values.vaults }}
     {{- $namesToCheck := list .name }}
@@ -40,6 +41,7 @@ data:
     {{- end }}
     {{- end }}
     {{- if .remoteImages }}{{ $_ := set $remote .name .remoteImages }}{{ end }}
+    {{- if .videoMetadata }}{{ $_ := set $videos .name .videoMetadata }}{{ end }}
     {{- if .imageAnalysis }}{{ $_ := set $analysis .name .imageAnalysis }}{{ end }}
     {{- if .headless }}{{ $headless = append $headless .name }}{{ end }}
     {{- if or (not (trim .name)) (hasKey $names .name) }}{{ fail "Vault names must be nonblank and unique" }}{{ end }}
@@ -49,6 +51,10 @@ data:
     headless: {{ $headless | toJson }}
     {{- if $remote }}
     remoteImages: {{ $remote | toJson }}
+    {{- end }}
+    {{- if $videos }}
+    youtubeApiKeyFile: /run/obsidian-youtube/apiKey
+    videoMetadata: {{ $videos | toJson }}
     {{- end }}
     {{- if $analysis }}
     invalidateImageCacheOnSettingsChange: {{ .Values.invalidateImageCacheOnSettingsChange }}

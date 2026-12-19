@@ -1,6 +1,11 @@
 vaults:
   - Example
 
+# Optional. Requires Redis and a YouTube Data API v3 key outside the vault.
+# youtubeApiKeyFile: /run/obsidian-youtube/apiKey
+# videoMetadata:
+#   Example: [youtube]
+
 # Optional read_image origins by vault. Mount a private transient volume
 # writable by the reader at /run/obsidian-images.
 # remoteImages:

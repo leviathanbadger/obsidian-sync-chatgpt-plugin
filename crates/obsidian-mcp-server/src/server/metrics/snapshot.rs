@@ -35,6 +35,7 @@ impl Samples<'_> {
         id: &str,
         index: &IndexStatus,
         images: &ImageProgress,
+        videos: &obsidian_search::VideoProgress,
         sync: &Observation,
         ready: bool,
     ) -> Result<()> {
@@ -83,6 +84,37 @@ impl Samples<'_> {
                 time.as_second(),
             )?;
         }
+        s.gauge(
+            "video_metadata_enabled",
+            "Automatic video metadata enabled.",
+            videos.enabled.into(),
+        )?;
+        for (state, count) in [
+            ("ready", videos.ready),
+            ("failed", videos.failed),
+            ("unavailable", videos.unavailable),
+            ("pending", videos.pending),
+        ] {
+            let gauge = IntGauge::with_opts(
+                s.opts(
+                    "video_metadata_videos",
+                    "Distinct video IDs by lookup state.",
+                )
+                .const_label("state", state),
+            )?;
+            gauge.set(count as i64);
+            registry.register(Box::new(gauge))?;
+        }
+        s.counter(
+            "video_cache_hits_total",
+            "Video metadata cache hits.",
+            videos.cache_hits,
+        )?;
+        s.counter(
+            "video_provider_attempts_total",
+            "Video metadata API requests.",
+            videos.provider_attempts,
+        )?;
         s.gauge(
             "image_analysis_enabled",
             "Automatic image analysis enabled.",

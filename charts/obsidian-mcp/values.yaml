@@ -5,6 +5,8 @@ metrics:
 # Supply vaults in a file outside the chart. The list replaces this example.
 vaults:
   - name: Example
+    # Optional. Look up embedded videos by ID in the YouTube Data API.
+    # videoMetadata: [youtube]
     # Optional per vault. Omit imageAnalysis to disable all paid requests.
     # Optional read_image allowlist. Use dedicated, trusted image servers only.
     # remoteImages:
@@ -23,9 +25,11 @@ vaults:
 # Set false to reuse captions across analysis setting changes in each vault.
 invalidateImageCacheOnSettingsChange: true
 
-# One pre-created Secret for all opted-in vaults. Only the reader mounts apiKey.
+# One pre-created Secret per provider shared by opted-in vaults. Only the reader mounts apiKey.
 openai:
   secretName: obsidian-mcp-openai
+youtube:
+  secretName: obsidian-mcp-youtube
 
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local

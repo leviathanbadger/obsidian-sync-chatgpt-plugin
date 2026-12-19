@@ -40,6 +40,10 @@ impl VideoId {
         {
             return None;
         }
+        Self::youtube(&url)
+    }
+
+    fn youtube(url: &url::Url) -> Option<Self> {
         let host = url.host_str()?;
         let path = url.path().trim_end_matches('/');
         let id = match host {

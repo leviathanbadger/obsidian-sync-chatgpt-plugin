@@ -71,7 +71,7 @@ pub(super) async fn serve(
     ip: Ipv4Addr,
     vaults: MountedVaults,
     headless: BTreeSet<String>,
-    analyzer: Option<obsidian_images::Analyzer>,
+    providers: super::config::Providers,
     remote: Option<obsidian_images::RemoteImages>,
     metrics: bool,
     shutdown: impl Future<Output = ()>,
@@ -81,7 +81,7 @@ pub(super) async fn serve(
     let server = tokio::select! {
         () = &mut shutdown => return Ok(()),
         result = tokio::task::spawn_blocking(move || {
-            Server::with_analysis(vaults, analyzer)
+            Server::with_enrichment(vaults, providers.images, providers.videos)
         }) => result??,
     }
     .with_sync_status(status, headless)

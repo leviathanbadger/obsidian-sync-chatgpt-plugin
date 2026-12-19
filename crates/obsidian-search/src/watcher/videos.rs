@@ -106,7 +106,12 @@ impl WatchedIndex {
         let Some(jobs) = state.videos.0.get(&file.vault) else {
             return Ok(result);
         };
-        if state.status[&file.vault].stale() {
+        if state
+            .status
+            .get(&file.vault)
+            .ok_or("Unknown vault")?
+            .stale()
+        {
             return Err("Video metadata unavailable during an incomplete scan");
         }
         if state

@@ -26,7 +26,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
     let config::Parsed {
         vaults,
         headless,
-        analyzer,
+        providers,
         remote,
         metrics,
     } = config::parse(&yaml)?;
@@ -37,7 +37,7 @@ async fn run() -> Result<(), Box<dyn Error>> {
         ip.parse()?,
         vaults,
         headless,
-        analyzer,
+        providers,
         remote,
         metrics,
         shutdown,

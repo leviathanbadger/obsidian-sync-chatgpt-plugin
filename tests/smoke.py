@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "get_image_description", "list_tasks", "list_changes",
+            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes",
         }, {tool["name"] for tool in tools})
         for tool in tools:
             self.assertTrue(tool["annotations"]["readOnlyHint"])
@@ -370,8 +370,31 @@ class LocalMcp(unittest.TestCase):
         self.check_links(call, vault)
         self.check_weekly_review(call, vault)
         self.check_excerpt_limits(call, vault)
+        self.check_videos(call, vault)
         if container:
             self.assertEqual(docker("logs", container), "")
+
+    def check_videos(self, call, vault):
+        path = "Videos.md"
+        note = vault / path
+        note.write_text("![](poster.png)\n![](https://youtu.be/aBc_1234-XY?t=8)\n"
+                        "![](https://youtube.com/shorts/abc12345-XY)\n", encoding="utf-8")
+        args = dict(vault="Example", path=path)
+        outline = call("get_outline", limit=1, **args)["structuredContent"]
+        self.assertEqual(len(outline["images"]), 1)
+        page = call("get_outline", offset=outline["next_offset"], **args)["structuredContent"]
+        self.assertEqual([v["video_index"] for v in page["videos"]], [0, 1])
+        self.assertEqual(page["videos"][0], dict(video_index=0, provider="youtube", video_id="aBc_1234-XY",
+                                                start_line=2, end_line=2))
+        args.update(video_index=0, revision=outline["revision"])
+        record = call("get_video_metadata", **args)["structuredContent"]
+        self.assertEqual((record["status"], record["metadata"], record["line"]), ("disabled", None, 2))
+        for invalid in [dict(video_index=2), dict(path="../Videos.md"), dict(path="https://youtu.be/aBc_1234-XY")]:
+            self.assertTrue(call("get_video_metadata", **(args | invalid))["isError"])
+        note.write_text("![](https://youtu.be/abc12345-XY)", encoding="utf-8")
+        self.assertTrue(call("get_video_metadata", **args)["isError"])
+        note.unlink()
+        self.assertTrue(call("get_video_metadata", **args)["isError"])
 
     def check_excerpt_limits(self, call, vault):
         def request(tool, **kwargs):
