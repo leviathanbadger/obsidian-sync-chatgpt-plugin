@@ -21,6 +21,13 @@ HTTP URL private.
 For an end-to-end ChatGPT connection test, use the separate
 [echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
 
+Run the Bash examples from the repository root in **Git Bash** on Windows.
+Use **WSL** for the direct `kubectl` commands, with the `docker-desktop`
+context available there. The Python helpers run on Windows and use the
+Windows installation of `kubectl`. If a helper asks for an interactive
+terminal in Git Bash, rerun that command with `winpty python` in place
+of `python` so the hidden prompt can read from the console.
+
 ## Read-only tools
 
 | Tool | Example arguments | Result |
@@ -174,7 +181,7 @@ The application uses moult's tables unchanged.
 Run the Rust checks from the repository root. They work without Docker or
 private configuration. Use `cargo test -p obsidian-vaults` to test one member.
 
-```powershell
+```bash
 cargo fmt --all --check
 cargo clippy --workspace --all-targets --locked -- -D warnings
 cargo test --workspace --locked
@@ -188,8 +195,10 @@ Kubernetes context, `kubectl` and Python 3.10+. Install Helm 4 or let the
 [Helm 4.1.4 Windows amd64 archive](https://github.com/helm/helm/releases/tag/v4.1.4)
 in `target/helm`. This version [supports Kubernetes 1.32](https://helm.sh/docs/topics/version_skew/).
 
-```powershell
-if (!(Test-Path values.local.yaml)) { Copy-Item charts/obsidian-mcp/values.yaml values.local.yaml }
+```bash
+if [[ ! -e values.local.yaml ]]; then
+  cp charts/obsidian-mcp/values.yaml values.local.yaml
+fi
 ```
 
 Edit the gitignored `values.local.yaml` at the repository root. Specify each
@@ -203,7 +212,7 @@ Keep credentials out of values and the chart directory.
 
 ## Run and verify
 
-```powershell
+```bash
 # Only when migrating from the previous Compose service
 docker compose stop mcp
 # Build, lint, install or upgrade, and start the private port-forward
@@ -222,13 +231,23 @@ single-replica deployment briefly interrupts requests. During
 requests before the Headless workers stop.
 
 Rerun `python tools/deploy.py` after code or values changes. After a reboot,
-restart just the forward. Run these commands independently as needed.
+restart just the forward in Git Bash.
 
-```powershell
+```bash
 python tools/forward.py start
+```
+
+To inspect the reader logs, run this in WSL.
+
+```bash
 kubectl --context docker-desktop -n mcp logs deployment/obsidian-mcp -c reader
+```
+
+To uninstall, stop the forward and remove the release in Git Bash.
+
+```bash
 python tools/forward.py stop
-.\target\helm\windows-amd64\helm.exe --kube-context docker-desktop -n mcp uninstall obsidian-mcp
+./target/helm/windows-amd64/helm.exe --kube-context docker-desktop -n mcp uninstall obsidian-mcp
 ```
 
 Use `helm` in place of the executable path for a system installation.
@@ -253,11 +272,11 @@ With Docker MCP CLI v0.44.3, copy the definition into Docker's local catalog
 directory and add it to an existing [profile](https://docs.docker.com/ai/mcp-catalog-and-toolkit/cli/).
 Use the profile ID from `docker mcp profile list`. This example uses `chatgpt`.
 
-```powershell
+```bash
 docker mcp profile list
-$catalog = Join-Path $HOME '.docker\mcp\catalogs'
-New-Item -ItemType Directory -Force -Path $catalog | Out-Null
-Copy-Item .\tools\obsidian-mcp.yaml $catalog
+catalog="$HOME/.docker/mcp/catalogs"
+mkdir -p "$catalog"
+cp tools/obsidian-mcp.yaml "$catalog/"
 docker mcp profile server add chatgpt --server file://obsidian-mcp.yaml
 docker mcp profile server ls --filter profile=chatgpt
 ```
@@ -272,9 +291,10 @@ following command scopes Docker's [development exception](https://github.com/doc
 to a child process. It applies to **all** remote URLs in that process.
 Keep it out of system and user environment settings.
 
-```powershell
+```bash
 docker mcp profile create --name Obsidian-Local --id obsidian-local --server file://obsidian-mcp.yaml
-cmd.exe /d /c "set DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1&&docker mcp gateway run --profile obsidian-local --watch=false --log-calls=false"
+DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS=1 \
+  docker mcp gateway run --profile obsidian-local --watch=false --log-calls=false
 ```
 
 The Gateway uses stdio and waits for an MCP client. Stop it with **Ctrl+C**.
@@ -303,25 +323,26 @@ This leaves the Helm deployment running.
   previous replica count before scaling down.
 
 To install on a fresh Docker Desktop cluster and inspect effective access,
-run the following from the repository root.
+run the following from the repository root in WSL.
 
-```powershell
-kubectl --context=docker-desktop create -f .\kubernetes\chatgpt-mcp.yaml
-$identity = @(
+```bash
+kubectl --context=docker-desktop create -f kubernetes/chatgpt-mcp.yaml
+identity=(
   '--as=system:serviceaccount:default:chatgpt-mcp'
   '--as-group=system:serviceaccounts'
   '--as-group=system:serviceaccounts:default'
   '--as-group=system:authenticated'
 )
-kubectl --context=docker-desktop @identity auth can-i --list -n default
-kubectl --context=docker-desktop @identity auth can-i list configmaps -A  # yes
-kubectl --context=docker-desktop @identity auth can-i list secrets -A  # no
-kubectl --context=docker-desktop @identity auth can-i patch deployments.apps --subresource=scale -n kube-system  # no
+kubectl --context=docker-desktop "${identity[@]}" auth can-i --list -n default
+kubectl --context=docker-desktop "${identity[@]}" auth can-i list configmaps -A  # yes
+kubectl --context=docker-desktop "${identity[@]}" auth can-i list secrets -A  # no
+kubectl --context=docker-desktop "${identity[@]}" auth can-i patch deployments.apps \
+  --subresource=scale -n kube-system  # no
 ```
 
 To revoke scaling while keeping read access, remove the scaler binding.
 
-```powershell
+```bash
 kubectl --context=docker-desktop -n default delete rolebinding chatgpt-deployment-scaler
 ```
 
@@ -337,14 +358,17 @@ has no scheduled expiry. Protect every kubeconfig containing the token.
 Deleting the backing Secret revokes all copies of that token.
 
 After installing the dedicated file and adding a `chatgpt-mcp` context to
-the main file, test both without changing the active context. Both identity
-checks should report `system:serviceaccount:default:chatgpt-mcp`.
+the main file, test both from WSL without changing the active context.
+Replace `example` with your Windows user folder to check the same files
+the Windows helpers use. Both identity checks should report
+`system:serviceaccount:default:chatgpt-mcp`.
 
-```powershell
-kubectl --kubeconfig="$HOME\.kube\config-chatgpt-mcp" auth whoami
-kubectl --context=chatgpt-mcp auth whoami
-kubectl --context=chatgpt-mcp get deployments -A
-kubectl --context=chatgpt-mcp auth can-i list secrets -A  # no
+```bash
+kube_dir='/mnt/c/Users/example/.kube'
+kubectl --kubeconfig="$kube_dir/config-chatgpt-mcp" auth whoami
+kubectl --kubeconfig="$kube_dir/config" --context=chatgpt-mcp auth whoami
+kubectl --kubeconfig="$kube_dir/config" --context=chatgpt-mcp get deployments -A
+kubectl --kubeconfig="$kube_dir/config" --context=chatgpt-mcp auth can-i list secrets -A  # no
 ```
 
 ## Secure MCP Tunnel probe
@@ -358,17 +382,20 @@ Leave the Obsidian HTTP endpoint out of this profile.
 1. In [Platform Tunnels](https://platform.openai.com/settings/organization/tunnels),
    associate the tunnel with the owning organization and intended ChatGPT
    workspace. The runtime key needs Tunnels Read and Use in that organization.
-2. From the repository root, build and test the probe. Set `$client` to the
-   verified executable. Create the profile once, using the actual tunnel ID.
+2. In Git Bash, build and test the probe. Set `client` to the verified
+   executable. Create the profile once, using the actual tunnel ID.
+   `cygpath -am` gives the Windows client an absolute path with forward slashes.
 
-```powershell
+```bash
 cargo build --locked -p tunnel-probe
 python tests/tunnel_probe.py
-$client = 'C:\path\to\tunnel-client.exe'
-& $client help quickstart
-$probe = (Resolve-Path .\target\debug\tunnel-probe.exe).Path.Replace('\', '/')
-& $client init --profile-dir .\target\tunnel-probe --profile obsidian-echo --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' --mcp-command $probe --health-listen-addr '127.0.0.1:0'
-python tools/run_tunnel_probe.py $client
+client='/c/path/to/tunnel-client.exe'
+"$client" help quickstart
+probe=$(cygpath -am target/debug/tunnel-probe.exe)
+"$client" init --profile-dir ./target/tunnel-probe --profile obsidian-echo \
+  --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' \
+  --mcp-command "$probe" --health-listen-addr '127.0.0.1:0'
+python tools/run_tunnel_probe.py "$client"
 ```
 
 3. Enter a runtime API key at the hidden prompt. The launcher supplies it
@@ -383,8 +410,8 @@ python tools/run_tunnel_probe.py $client
    `echo_probe` with a fresh non-sensitive nonce. Request both the nonce and
    the receipt ID. Compare the ID against a **new** entry on this machine.
 
-```powershell
-Get-Content .\target\debug\tunnel-probe.receipts.log -Tail 5
+```bash
+tail -n 5 target/debug/tunnel-probe.receipts.log
 ```
 
 Local tests also generate receipts. A successful health check or an echoed
@@ -407,21 +434,27 @@ and scale Deployments in `default`, including to zero.
 Start Docker Desktop and the local cluster. Stop any other client polling
 the same tunnel. From the repository root, use the verified client path.
 
-```powershell
+```bash
 python tools/forward.py start
-$client = '.\target\tunnel-probe\client-0.0.23\tunnel-client.exe'
-python tools/run_tunnel_probe.py $client --toolkit
+client='./target/tunnel-probe/client-0.0.23/tunnel-client.exe'
+python tools/run_tunnel_probe.py "$client" --toolkit
 ```
 
 Enter the runtime key in the hidden prompt. The launcher runs `doctor`
-before starting the poller. Keep the console open. Check local readiness
-with `Invoke-RestMethod "$(Get-Content .\target\tunnel-probe\toolkit-health.url)/readyz"`.
+before starting the poller. Keep the console open. Check tunnel readiness
+from a second Git Bash terminal at the repository root.
+
+```bash
+health_url=$(tr -d '\r\n' < target/tunnel-probe/toolkit-health.url)
+curl -fsS "$health_url/readyz"
+```
+
 After tool changes, open the connection in [ChatGPT Plugins](https://chatgpt.com/plugins),
 select **Refresh** and start a new chat. Test `list_vaults` and ask
 `kubectl_get` to list Deployments in `kube-system`.
 
 Stop with **Ctrl+C**. To roll back, start the saved echo profile with
-`python tools/run_tunnel_probe.py $client` and refresh the connection again.
+`python tools/run_tunnel_probe.py "$client"` and refresh the connection again.
 
 ### First-time setup or recovery
 
@@ -433,24 +466,29 @@ and sends the dedicated config as single-line JSON to Docker MCP's local
 secret store via stdin. Rerun the helper after credential rotation and
 restart the tunnel. Deleting a local file does not revoke the credential.
 
-```powershell
-$catalog = Join-Path $HOME '.docker\mcp\catalogs'
-New-Item -ItemType Directory -Force -Path $catalog | Out-Null
-Copy-Item .\tools\obsidian-mcp.yaml, .\tools\kubernetes-mcp.yaml $catalog
+```bash
+catalog="$HOME/.docker/mcp/catalogs"
+mkdir -p "$catalog"
+cp tools/obsidian-mcp.yaml tools/kubernetes-mcp.yaml "$catalog/"
 python tools/set_toolkit_secret.py
-docker mcp profile create --id chatgpt-tunnel --name "ChatGPT Tunnel" --server file://kubernetes-mcp.yaml --server file://obsidian-mcp.yaml
+docker mcp profile create --id chatgpt-tunnel --name "ChatGPT Tunnel" \
+  --server file://kubernetes-mcp.yaml --server file://obsidian-mcp.yaml
 python tests/toolkit_gateway.py
 ```
 
 The smoke test checks discovery, an echo nonce and the CoreDNS deployment.
 It makes no changes to workloads. Create the local tunnel profile once,
-using the same tunnel ID as the echo test. The command below assumes paths
-without spaces.
+using the same tunnel ID as the echo test. Set `client` to the verified
+executable in this shell. The command below assumes Python and the repository
+are installed in paths without spaces.
 
-```powershell
-$python = (Get-Command python.exe).Source.Replace('\', '/')
-$gateway = (Resolve-Path .\tools\toolkit_gateway.py).Path.Replace('\', '/')
-& $client init --profile-dir .\target\tunnel-probe --profile chatgpt-toolkit --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' --mcp-command "$python $gateway" --health-listen-addr '127.0.0.1:0'
+```bash
+client='/c/path/to/tunnel-client.exe'
+python_exe=$(cygpath -am "$(command -v python.exe)")
+gateway=$(cygpath -am tools/toolkit_gateway.py)
+"$client" init --profile-dir ./target/tunnel-probe --profile chatgpt-toolkit \
+  --sample sample_mcp_stdio_local --tunnel-id 'tunnel_REPLACE_ME' \
+  --mcp-command "$python_exe $gateway" --health-listen-addr '127.0.0.1:0'
 ```
 
 ### Adding Obsidian tools
