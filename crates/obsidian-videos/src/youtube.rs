@@ -1,7 +1,8 @@
-//! YouTube Data API v3. Only an ID reaches the fixed videos.list endpoint.
-use super::{Activity, Metadata};
+//! YouTube Data API v3. Only canonical IDs reach the fixed videos.list endpoint.
+use super::Metadata;
 use reqwest::header::HeaderValue;
 use serde::Deserialize;
+use std::collections::BTreeMap;
 use std::{
     io::Read,
     path::PathBuf,
@@ -10,7 +11,8 @@ use std::{
 
 const ENDPOINT: &str = "https://youtube.googleapis.com/youtube/v3/videos";
 const FIELDS: &str = "items(id,snippet(title,description,channelTitle,channelId,publishedAt,tags),contentDetails(duration))";
-const MAX_RESPONSE: usize = 64 * 1024;
+pub(super) const MAX_IDS: usize = 50;
+const MAX_BYTES_PER_ID: usize = 64 * 1024;
 
 pub(super) struct Client {
     key: PathBuf,
@@ -37,9 +39,9 @@ impl Client {
 
     pub(super) fn fetch(
         &mut self,
-        id: &str,
-        activity: &mut Activity,
-    ) -> Result<Option<Metadata>, &'static str> {
+        ids: &[&str],
+        requested: &mut bool,
+    ) -> Result<BTreeMap<String, Metadata>, &'static str> {
         if self.paused.is_some_and(|until| until > Instant::now()) {
             return Err("provider_paused");
         }
@@ -52,10 +54,10 @@ impl Client {
         }
         let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;
         secret.set_sensitive(true);
-        activity.requested = true;
+        *requested = true;
         let result = self
             .runtime
-            .block_on(request(&self.http, ENDPOINT, id, secret));
+            .block_on(request(&self.http, ENDPOINT, ids, secret));
         if let Err(error) = result {
             let seconds = if error == "authorization_or_quota" {
                 900
@@ -71,14 +73,18 @@ impl Client {
 async fn request(
     http: &reqwest::Client,
     endpoint: &str,
-    id: &str,
+    ids: &[&str],
     key: HeaderValue,
-) -> Result<Option<Metadata>, &'static str> {
+) -> Result<BTreeMap<String, Metadata>, &'static str> {
+    if !(1..=MAX_IDS).contains(&ids.len()) || ids.iter().any(|id| id.is_empty() || id.contains(','))
+    {
+        return Err("invalid_batch");
+    }
     let mut response = http
         .get(endpoint)
         .header("x-goog-api-key", key)
         .query(&[
-            ("id", id),
+            ("id", ids.join(",").as_str()),
             ("part", "snippet,contentDetails"),
             ("fields", FIELDS),
         ])
@@ -92,12 +98,12 @@ async fn request(
     }
     let mut data = Vec::new();
     while let Some(bytes) = response.chunk().await.map_err(|_| "transport_error")? {
-        if data.len() + bytes.len() > MAX_RESPONSE {
+        if data.len() + bytes.len() > MAX_BYTES_PER_ID * ids.len() {
             return Err("invalid_response");
         }
         data.extend_from_slice(&bytes);
     }
-    decode(id, &data)
+    decode(ids, &data)
 }
 
 #[derive(Deserialize)]
@@ -127,24 +133,29 @@ struct Snippet {
     tags: Vec<String>,
 }
 
-fn decode(id: &str, data: &[u8]) -> Result<Option<Metadata>, &'static str> {
-    let mut response: Response = serde_json::from_slice(data).map_err(|_| "invalid_response")?;
-    let Some(item) = response.items.pop() else {
-        return Ok(None);
-    };
-    if !response.items.is_empty() || item.id != id {
-        return Err("invalid_response");
+fn decode(ids: &[&str], data: &[u8]) -> Result<BTreeMap<String, Metadata>, &'static str> {
+    let response: Response = serde_json::from_slice(data).map_err(|_| "invalid_response")?;
+    // YouTube omits inaccessible videos and may reorder the remaining items.
+    let mut videos = BTreeMap::new();
+    for item in response.items {
+        if !ids.contains(&item.id.as_str()) || videos.contains_key(&item.id) {
+            return Err("invalid_response");
+        }
+        let s = item.snippet;
+        videos.insert(
+            item.id,
+            Metadata {
+                title: s.title,
+                description: s.description,
+                channel: s.channel_title,
+                channel_id: s.channel_id,
+                published_at: s.published_at,
+                tags: s.tags,
+                duration: item.content_details.duration,
+            },
+        );
     }
-    let s = item.snippet;
-    Ok(Some(Metadata {
-        title: s.title,
-        description: s.description,
-        channel: s.channel_title,
-        channel_id: s.channel_id,
-        published_at: s.published_at,
-        tags: s.tags,
-        duration: item.content_details.duration,
-    }))
+    Ok(videos)
 }
 
 #[cfg(test)]
@@ -180,7 +191,7 @@ mod tests {
                 let mut lines = BufReader::new(&stream).lines().map_while(Result::ok);
                 let line = lines.next().unwrap();
                 assert!(line.starts_with(
-                    "GET /youtube/v3/videos?id=aBc_1234-XY&part=snippet%2CcontentDetails&fields="
+                    "GET /youtube/v3/videos?id=aBc_1234-XY%2Cmissing1234&part=snippet%2CcontentDetails&fields="
                 ));
                 assert!(!line.contains("dummy"));
                 assert!(
@@ -193,7 +204,7 @@ mod tests {
             let result = request(
                 &http,
                 &endpoint,
-                "aBc_1234-XY",
+                &["aBc_1234-XY", "missing1234"],
                 HeaderValue::from_static("dummy"),
             )
             .await;
@@ -201,7 +212,9 @@ mod tests {
             if let Some(error) = expected {
                 assert_eq!(result.unwrap_err(), error);
             } else {
-                let data = result.unwrap().unwrap();
+                let videos = result.unwrap();
+                assert_eq!(videos.len(), 1);
+                let data = &videos["aBc_1234-XY"];
                 assert_eq!(data.searchable_text(), "Ocean\nDiving\nA reef\nfish");
                 assert_eq!(data.duration.as_deref(), Some("PT1M2S"));
             }
@@ -210,8 +223,38 @@ mod tests {
 
     #[test]
     fn distinguishes_absent_videos_from_mismatched_and_malformed_payloads() {
-        assert!(decode("other", br#"{"items":[]}"#).unwrap().is_none());
-        assert!(decode("other", VIDEO.as_bytes()).is_err());
-        assert!(decode("other", b"{}").is_err());
+        assert!(decode(&["other"], br#"{"items":[]}"#).unwrap().is_empty());
+        assert!(decode(&["other"], VIDEO.as_bytes()).is_err());
+        assert!(decode(&["other"], b"{}").is_err());
+    }
+
+    #[test]
+    fn maps_reordered_items_by_id_and_rejects_duplicates() {
+        let mut body: serde_json::Value = serde_json::from_str(VIDEO).unwrap();
+        let first = body["items"][0].clone();
+        let mut second = first.clone();
+        second["id"] = "second12345".into();
+        second["snippet"]["title"] = "Mountains".into();
+        let ids = ["aBc_1234-XY", "missing1234", "second12345"];
+        body["items"] = serde_json::json!([second, first]);
+        let videos = decode(&ids, &serde_json::to_vec(&body).unwrap()).unwrap();
+        assert_eq!(videos[ids[0]].title, "Ocean");
+        assert!(!videos.contains_key(ids[1]));
+        assert_eq!(videos[ids[2]].title, "Mountains");
+        body["items"] = serde_json::json!([first, first]);
+        assert!(decode(&ids, &serde_json::to_vec(&body).unwrap()).is_err());
+    }
+
+    #[tokio::test]
+    async fn rejects_invalid_batches_before_sending() {
+        let http = obsidian_http::client().unwrap().no_proxy().build().unwrap();
+        for ids in [vec![], vec!["id"; 51], vec!["a,b"]] {
+            assert_eq!(
+                request(&http, "unused", &ids, HeaderValue::from_static("dummy"))
+                    .await
+                    .unwrap_err(),
+                "invalid_batch"
+            );
+        }
     }
 }

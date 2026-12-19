@@ -399,7 +399,7 @@ when upgrading because image indices after a video may shift.
    Redis hits and provider attempts.
 
 **Privacy and quota.** Anyone able to edit an opted-in note can trigger a
-lookup. The reader sends the video ID to the fixed YouTube
+lookup. The reader sends video IDs to the fixed YouTube
 [`videos.list` endpoint](https://developers.google.com/youtube/v3/docs/videos/list)
 with the key in a header. Note text, vault paths and URL parameters stay
 local. Even an unlisted video ID may be sensitive. The worker requests
@@ -407,8 +407,16 @@ publicly accessible metadata only, without visiting embed destinations,
 following redirects, downloading media or obtaining transcripts.
 
 The first 32 recognized embeds per Markdown note and 1,024 per vault in
-path order are eligible. A single worker spaces provider requests by at
-least one second. Duplicate IDs in a vault share one job and a Redis key.
+path order are eligible. Duplicate IDs in a vault share one job and a Redis
+key. Cache hits bypass batching. The first uncached lookup opens a fixed
+10-second window for that vault and provider. Later misses join without
+resetting the timer. When the window closes, the worker sends up to 50
+YouTube IDs per request, even if only one ID is waiting. For example,
+101 distinct misses need three requests (50, 50 and 1) and no second
+window. The worker spaces requests by at least one second, so processing
+a backlog and network time can add to the delay. In index status and
+Prometheus, provider attempts count requests and cache hits count videos.
+
 Metadata and unavailable results expire in Redis after 24 hours. Cache
 hits do not extend Redis expiry. The in-memory index schedules another
 check 24 hours after a successful lookup, so a cached record loaded after

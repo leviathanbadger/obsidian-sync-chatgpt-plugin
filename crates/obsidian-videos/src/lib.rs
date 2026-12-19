@@ -1,7 +1,7 @@
 //! Provider-independent metadata and expiring, vault-scoped cache.
 mod youtube;
 
-use obsidian_cache::{CacheKey, ResultCache};
+use obsidian_cache::{CacheKey, Entry, Reservation, ResultCache};
 use obsidian_markdown::VideoId;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, time::Duration};
@@ -41,10 +41,46 @@ impl Metadata {
     }
 }
 
+pub type Lookup = Result<Option<Metadata>, &'static str>;
+
 #[derive(Default)]
-pub struct Activity {
+pub struct Batch {
     pub requested: bool,
-    pub cache_hit: bool,
+    pub cache_hits: u64,
+    pub results: Vec<(VideoId, Lookup)>,
+}
+
+fn key(vault: &str, video: &VideoId) -> CacheKey {
+    CacheKey::new(
+        vault,
+        "video-metadata:v1",
+        video.provider(),
+        video.id().as_bytes(),
+    )
+}
+
+fn decode_cached(value: &str) -> Lookup {
+    let data: Option<Metadata> = serde_json::from_str(value).map_err(|_| "invalid_cache")?;
+    if data.as_ref().is_some_and(|m| !m.valid()) {
+        return Err("invalid_cache");
+    }
+    Ok(data)
+}
+
+fn publish(lease: Reservation, result: Lookup) -> Lookup {
+    let result = match result {
+        Ok(Some(ref data)) if !data.valid() => Err("invalid_response"),
+        other => other,
+    };
+    // Cache unavailable videos as null. Release the lease on provider errors.
+    let value = result
+        .as_ref()
+        .ok()
+        .and_then(|data| serde_json::to_string(data).ok());
+    let stored = lease.finish(value, NonZeroU64::new(TTL.as_secs()));
+    let data = result?;
+    stored.map_err(|_| "cache_unavailable")?;
+    Ok(data)
 }
 
 pub struct Fetcher {
@@ -65,46 +101,88 @@ impl Fetcher {
         })
     }
 
-    /// Only the background worker calls this. Cache an absent video, never API errors.
-    pub fn fetch(
-        &mut self,
-        vault: &str,
-        video: &VideoId,
-        activity: &mut Activity,
-    ) -> Result<Option<Metadata>, &'static str> {
-        let key = CacheKey::new(
-            vault,
-            "video-metadata:v1",
-            video.provider(),
-            video.id().as_bytes(),
-        );
-        let mut failure = "cache_unavailable";
-        let value = self
-            .cache
-            .get_or_compute_with_ttl(&key, NonZeroU64::new(TTL.as_secs()), || {
-                let result = match video {
-                    VideoId::Youtube(id) => self.youtube.fetch(id, activity),
-                };
-                match result {
-                    Ok(data) if data.as_ref().is_none_or(Metadata::valid) => {
-                        serde_json::to_string(&data).ok()
-                    }
-                    Ok(_) => {
-                        failure = "invalid_response";
-                        None
-                    }
-                    Err(code) => {
-                        failure = code;
-                        None
-                    }
-                }
-            })
-            .map_err(|_| failure)?;
-        activity.cache_hit = !activity.requested;
-        let data: Option<Metadata> = serde_json::from_str(&value).map_err(|_| "invalid_cache")?;
-        if data.as_ref().is_some_and(|m| !m.valid()) {
-            return Err("invalid_cache");
+    /// None means a cache miss. A cached unavailable video is Some(Ok(None)).
+    pub fn cached(&self, vault: &str, video: &VideoId) -> Option<Lookup> {
+        match self.cache.get(&key(vault, video)) {
+            Ok(value) => value.map(|s| decode_cached(&s)),
+            Err(_) => Some(Err("cache_unavailable")),
         }
-        Ok(data)
+    }
+
+    /// Process one request from a vault/provider window. The scheduler keeps
+    /// unprocessed IDs due until all of the window's batches have drained.
+    pub fn fetch_batch(&mut self, vault: &str, videos: Vec<VideoId>) -> Batch {
+        let mut batch = Batch::default();
+        let pending = take_batch(videos, |video| {
+            let result = match self.cache.reserve(&key(vault, &video)) {
+                Ok(Entry::Reserved(lease)) => return Some((video, lease)),
+                Ok(Entry::Cached(value)) => {
+                    let result = decode_cached(&value);
+                    batch.cache_hits += u64::from(result.is_ok());
+                    result
+                }
+                Err(_) => Err("cache_unavailable"),
+            };
+            batch.results.push((video, result));
+            None
+        });
+        if let Some((first, _)) = pending.first() {
+            let ids: Vec<_> = pending.iter().map(|(video, _)| video.id()).collect();
+            let mut response = match first {
+                VideoId::Youtube(_) => self.youtube.fetch(&ids, &mut batch.requested),
+            };
+            for (video, lease) in pending {
+                let result = match &mut response {
+                    Ok(data) => Ok(data.remove(video.id())),
+                    Err(code) => Err(*code),
+                };
+                batch.results.push((video, publish(lease, result)));
+            }
+        }
+        batch
+    }
+}
+
+// Recheck the cache before applying the provider limit. Results published
+// during the window free up slots for the next misses in that same window.
+fn take_batch<T>(videos: Vec<VideoId>, reserve: impl FnMut(VideoId) -> Option<T>) -> Vec<T> {
+    let Some(first) = videos.first() else {
+        return vec![];
+    };
+    let provider = first.provider();
+    let limit = match first {
+        VideoId::Youtube(_) => youtube::MAX_IDS,
+    };
+    videos
+        .into_iter()
+        .take_while(|video| video.provider() == provider)
+        .filter_map(reserve)
+        .take(limit)
+        .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn batches_only_remaining_misses_and_stops_reserving_at_capacity() {
+        let mut queued: Vec<_> = (0..103)
+            .map(|n| VideoId::Youtube(format!("{n:011}")))
+            .collect();
+        let mut sizes = Vec::new();
+        while !queued.is_empty() {
+            let mut checked = 0;
+            let request = take_batch(queued.clone(), |id| {
+                checked += 1;
+                // A positive and a negative result appeared during the window.
+                (!matches!(id.id(), "00000000000" | "00000000004")).then_some(id)
+            });
+            sizes.push(request.len());
+            queued.drain(..checked);
+        }
+        assert_eq!(sizes, [50, 50, 1]);
+        assert!(decode_cached("null").unwrap().is_none());
+        assert!(decode_cached("{}").is_err());
     }
 }

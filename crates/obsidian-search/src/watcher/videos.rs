@@ -3,11 +3,12 @@
 use super::*;
 use crate::index::Passage;
 use obsidian_markdown::VideoId;
-use obsidian_videos::{Activity, Fetcher, Metadata, TTL};
+use obsidian_videos::{Batch, Fetcher, Lookup, Metadata, TTL};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::BTreeMap;
 
+const WINDOW: Duration = Duration::from_secs(10);
 const PER_NOTE: usize = 32;
 const PER_VAULT: usize = 1024;
 
@@ -24,7 +25,50 @@ struct Jobs {
 struct Job {
     locations: Vec<(Arc<FileId>, usize)>,
     next: Instant,
+    queued: bool,
     outcome: Outcome,
+}
+
+enum Work {
+    Check(VideoId),
+    Fetch(Vec<VideoId>),
+}
+
+impl Jobs {
+    fn queue_miss(&mut self, id: &VideoId) {
+        let Some(job) = self.entries.get(id) else {
+            return;
+        };
+        // Anchor to the first due lookup, including time spent probing Redis.
+        // Joining a window never extends its deadline, even during a burst.
+        let deadline = self
+            .entries
+            .iter()
+            .filter(|(other, j)| {
+                j.queued && other.provider() == id.provider() && j.next >= job.next
+            })
+            .map(|(_, j)| j.next)
+            .min()
+            .unwrap_or(job.next + WINDOW);
+        let job = self.entries.get_mut(id).unwrap();
+        job.next = deadline;
+        job.queued = true;
+    }
+
+    fn work(&self, id: &VideoId, job: &Job) -> Work {
+        if !job.queued {
+            return Work::Check(id.clone());
+        }
+        Work::Fetch(
+            self.entries
+                .iter()
+                .filter(|(other, j)| {
+                    j.queued && other.provider() == id.provider() && j.next == job.next
+                })
+                .map(|(id, _)| id.clone())
+                .collect(),
+        )
+    }
 }
 
 enum Outcome {
@@ -44,6 +88,7 @@ pub struct VideoProgress {
     pub unavailable: usize,
     pub failed: usize,
     pub cache_hits: u64,
+    /// HTTP requests, including failed attempts. One batch counts once.
     pub provider_attempts: u64,
 }
 
@@ -176,6 +221,7 @@ impl State {
                     let mut job = previous.remove(&video.id).unwrap_or_else(|| Job {
                         locations: vec![],
                         next: Instant::now(),
+                        queued: false,
                         outcome: Outcome::Pending,
                     });
                     job.locations.clear();
@@ -197,30 +243,32 @@ impl State {
         }
     }
 
-    fn next_video(&self) -> Option<(String, VideoId)> {
-        let now = Instant::now();
+    fn next_video(&self, now: Instant) -> Option<(String, Work)> {
         self.videos
             .0
             .iter()
             .filter(|(name, _)| self.status.get(*name).is_some_and(|s| !s.stale()))
-            .flat_map(|(name, jobs)| jobs.entries.iter().map(move |(id, j)| (name, id, j.next)))
-            .filter(|(_, _, next)| *next <= now)
-            .min_by_key(|(_, _, next)| *next)
-            .map(|(name, id, _)| (name.clone(), id.clone()))
+            .flat_map(|(name, jobs)| jobs.entries.iter().map(move |(id, j)| (name, jobs, id, j)))
+            .filter(|(_, _, _, job)| job.next <= now)
+            .min_by_key(|(_, _, _, job)| job.next)
+            .map(|(name, jobs, id, job)| (name.clone(), jobs.work(id, job)))
     }
 
-    fn finish_video(
-        &mut self,
-        name: &str,
-        video: &VideoId,
-        result: Result<Option<Metadata>, &'static str>,
-        activity: &Activity,
-    ) {
+    fn finish_batch(&mut self, name: &str, batch: Batch) {
         let Some(jobs) = self.videos.0.get_mut(name) else {
             return;
         };
-        jobs.requests += u64::from(activity.requested);
-        jobs.hits += u64::from(activity.cache_hit);
+        jobs.requests += u64::from(batch.requested);
+        jobs.hits += batch.cache_hits;
+        for (id, result) in batch.results {
+            self.finish_video(name, &id, result);
+        }
+    }
+
+    fn finish_video(&mut self, name: &str, video: &VideoId, result: Lookup) {
+        let Some(jobs) = self.videos.0.get_mut(name) else {
+            return;
+        };
         let Some(job) = jobs.entries.get_mut(video) else {
             return;
         };
@@ -229,6 +277,7 @@ impl State {
             Err("cache_unavailable") => Duration::from_secs(30),
             Err(_) => Duration::from_secs(900),
         };
+        job.queued = false;
         job.next = Instant::now() + delay;
         job.outcome = match result {
             Ok(Some(data)) => Outcome::Ready(data),
@@ -267,21 +316,35 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Res
         .spawn(move || {
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                let work = state.read().unwrap().next_video();
+                let work = state.read().unwrap().next_video(Instant::now());
                 drop(state);
-                let Some((name, id)) = work else {
-                    thread::sleep(Duration::from_secs(1));
+                let Some((name, work)) = work else {
+                    thread::sleep(Duration::from_millis(200));
                     continue;
                 };
-                let mut activity = Activity::default();
-                let result = fetcher.fetch(&name, &id, &mut activity);
+                let batch = match work {
+                    Work::Check(id) => {
+                        let Some(result) = fetcher.cached(&name, &id) else {
+                            if let Some(state) = weak.upgrade()
+                                && let Some(jobs) = state.write().unwrap().videos.0.get_mut(&name)
+                            {
+                                jobs.queue_miss(&id);
+                            }
+                            continue;
+                        };
+                        Batch {
+                            cache_hits: u64::from(result.is_ok()),
+                            results: vec![(id, result)],
+                            requested: false,
+                        }
+                    }
+                    Work::Fetch(ids) => fetcher.fetch_batch(&name, ids),
+                };
+                let requested = batch.requested;
                 if let Some(state) = weak.upgrade() {
-                    state
-                        .write()
-                        .unwrap()
-                        .finish_video(&name, &id, result, &activity);
+                    state.write().unwrap().finish_batch(&name, batch);
                 }
-                if activity.requested {
+                if requested {
                     thread::sleep(Duration::from_secs(1));
                 }
             }
@@ -307,6 +370,96 @@ mod tests {
         }
     }
 
+    fn enqueue(state: &mut State, name: &str, id: &VideoId, now: Instant) {
+        let jobs = state.videos.0.entry(name.into()).or_default();
+        jobs.entries.insert(
+            id.clone(),
+            Job {
+                locations: vec![],
+                next: now,
+                queued: false,
+                outcome: Outcome::Pending,
+            },
+        );
+        assert!(
+            matches!(state.next_video(now), Some((vault, Work::Check(video))) if vault == name && video == *id)
+        );
+        state.videos.0.get_mut(name).unwrap().queue_miss(id);
+    }
+
+    #[test]
+    fn fixed_windows_isolate_vaults_and_dispatch_singletons() {
+        let (_tmp, vaults, mut watcher, search) = super::super::tests::fixture();
+        watcher.refresh(&vaults);
+        let mut state = search.state.write().unwrap();
+        let start = Instant::now();
+        let first = VideoId::Youtube("00000000001".into());
+        let late = VideoId::Youtube("00000000002".into());
+        enqueue(&mut state, "A", &first, start);
+        enqueue(&mut state, "B", &first, start + Duration::from_secs(1));
+        enqueue(&mut state, "A", &late, start + Duration::from_secs(9));
+        let due = start + Duration::from_secs(10);
+        assert!(state.next_video(due - Duration::from_millis(1)).is_none());
+        let Some((name, Work::Fetch(ids))) = state.next_video(due) else {
+            panic!()
+        };
+        assert_eq!(name, "A");
+        assert_eq!(ids, [first.clone(), late]);
+        state.finish_batch(
+            "A",
+            Batch {
+                requested: true,
+                cache_hits: 0,
+                results: ids.into_iter().map(|id| (id, Ok(None))).collect(),
+            },
+        );
+        assert_eq!(state.videos.0["A"].requests, 1);
+        assert!(state.next_video(due).is_none());
+        let Some((name, Work::Fetch(ids))) = state.next_video(due + Duration::from_secs(1)) else {
+            panic!()
+        };
+        assert_eq!(name, "B");
+        assert_eq!(ids, [first]);
+    }
+
+    #[test]
+    fn remainder_is_due_immediately_and_removals_during_window_are_skipped() {
+        let (_tmp, vaults, mut watcher, search) = super::super::tests::fixture();
+        watcher.refresh(&vaults);
+        let mut state = search.state.write().unwrap();
+        let start = Instant::now();
+        for i in 0..52 {
+            enqueue(
+                &mut state,
+                "A",
+                &VideoId::Youtube(format!("{i:011}")),
+                start + Duration::from_millis(i),
+            );
+        }
+        state
+            .videos
+            .0
+            .get_mut("A")
+            .unwrap()
+            .entries
+            .remove(&VideoId::Youtube("00000000000".into()));
+        let due = start + WINDOW;
+        let Some((_, Work::Fetch(mut ids))) = state.next_video(due) else {
+            panic!()
+        };
+        assert_eq!(ids.len(), 51);
+        let last = ids.pop().unwrap();
+        state.finish_batch(
+            "A",
+            Batch {
+                requested: true,
+                cache_hits: 0,
+                results: ids.into_iter().map(|id| (id, Ok(None))).collect(),
+            },
+        );
+        assert!(matches!(state.next_video(due), Some((_, Work::Fetch(ids))) if ids == [last]));
+    }
+
     #[test]
     fn one_job_per_vault_and_id_retargets_edits_and_drops_stale_results() {
         let (tmp, vaults, mut watcher, search) = super::super::tests::fixture();
@@ -328,17 +481,19 @@ mod tests {
             .entry("A".into())
             .or_default();
         watcher.refresh(&vaults);
-        let (name, id) = search.state.read().unwrap().next_video().unwrap();
+        let (name, Work::Check(id)) = search
+            .state
+            .read()
+            .unwrap()
+            .next_video(Instant::now())
+            .unwrap()
+        else {
+            panic!()
+        };
         assert_eq!(name, "A");
         assert_eq!(search.video_progress("A").unwrap().pending, 1);
         assert!(!search.video_progress("B").unwrap().enabled);
-        let publish = |result| {
-            search
-                .state
-                .write()
-                .unwrap()
-                .finish_video("A", &id, result, &Activity::default())
-        };
+        let publish = |result| search.state.write().unwrap().finish_video("A", &id, result);
         let status = |source: &str| {
             search
                 .video_metadata(&file, &content_revision(source), 0, &id)
@@ -348,7 +503,14 @@ mod tests {
         assert_eq!(status(text), VideoStatus::Pending);
         publish(Ok(Some(sample())));
         assert_eq!(status(text), VideoStatus::Ready);
-        assert!(search.state.read().unwrap().next_video().is_none());
+        assert!(
+            search
+                .state
+                .read()
+                .unwrap()
+                .next_video(Instant::now())
+                .is_none()
+        );
         {
             let mut state = search.state.write().unwrap();
             state

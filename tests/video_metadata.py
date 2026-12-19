@@ -20,14 +20,14 @@ DATA = {
 }
 
 
-def seed(deployment):
+def seed(deployment, video=VIDEO, data=DATA):
     digest = hashlib.sha256()
-    for part in [b"compute", b"Fixture", b"video-metadata:v1", b"youtube", VIDEO.encode()]:
+    for part in [b"compute", b"Fixture", b"video-metadata:v1", b"youtube", video.encode()]:
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
     result = smoke.kube("exec", deployment, "-c", "redis", "--", "redis-cli", "-s",
                         "/run/obsidian-cache/redis.sock", "SET", "obsidian:result:v1:" + digest.hexdigest(),
-                        "ready:" + json.dumps(DATA), "EX", "3600")
+                        "ready:" + json.dumps(data), "EX", "3600")
     assert result.strip() == "OK"
 
 
@@ -69,12 +69,33 @@ def check(deployment, note):
         assert 'obsidian_mcp_video_cache_hits_total{vault="1"} 1\n' in samples
         assert 'obsidian_mcp_video_provider_attempts_total{vault="1"} 0\n' in samples
         assert VIDEO not in samples
+        started = time.monotonic()
         note.write_text("![](https://youtu.be/abcdefghijk)", encoding="utf-8")
+        wait_for(lambda: progress()["pending"] == 1)
         wait_for(lambda: progress()["failed"] == 1)
+        assert time.monotonic() - started >= 9.9, "Single cache miss skipped the batch window"
         assert not read("search_notes", query="cuttlefish")["results"]
         missing = read("get_video_metadata", path=note.name, video_index=0)
         assert missing["error"] == "key_unavailable" and progress()["provider_attempts"] == 0
         note.unlink()
+        wait_for(lambda: progress()["tracked"] == 0)
+
+        # Two notes exceed a single YouTube batch. Simulate a competing worker
+        # filling one key after the initial Redis probes but before dispatch.
+        burst = [note.with_name(f"Burst{i}.md") for i in range(2)]
+        for index, path in enumerate(burst):
+            ids = [f"{n:011}" for n in range(index * 26, (index + 1) * 26)]
+            if index == 1:
+                ids.append(VIDEO)
+            path.write_text("\n".join(f"![](https://youtu.be/{v})" for v in ids), encoding="utf-8")
+        wait_for(lambda: progress()["pending"] == 52 and progress()["ready"] == 1)
+        seed(deployment, "00000000000", None)
+        wait_for(lambda: progress()["failed"] == 51)
+        result = progress()
+        assert result["unavailable"] == 1 and result["cache_hits"] == 3
+        assert result["provider_attempts"] == 0 and result["pending"] == 0
+        for path in burst:
+            path.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
 
 
@@ -103,7 +124,7 @@ def main():
         note.write_text(f"# Video\n![](https://youtu.be/{VIDEO}?t=7)\n![](https://youtube.com/watch?v={VIDEO})",
                         encoding="utf-8")
         check(deployment, note)
-        print("Verified search, deduplication, metadata, metrics, cache miss and removal without API calls.")
+        print("Verified search, deduplication, metadata, metrics, timed batching, cache rechecks and removal without API calls.")
 
 
 if __name__ == "__main__":
