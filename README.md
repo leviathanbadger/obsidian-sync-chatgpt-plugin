@@ -125,13 +125,15 @@ returned `vault` and `path` with `read_file` to read the full text.
 
 ### Daily notes
 
-At startup the server reads the core Daily Notes plugin's `folder` and
-`format` from each vault's `.obsidian/daily-notes.json`. The default is
+At startup the server reads `folder` and `format` from each vault's
+`.obsidian/daily-notes.json`. Desktop mounts use the core plugin settings.
+For Headless, set [`headless.dailyNotes`](docs/helm-headless.md#daily-note-layout)
+per vault in `values.local.yaml` and redeploy after changes. The default is
 `YYYY-MM-DD.md` at the vault root. Numeric patterns containing `YYYY`,
 `MM` and `DD` are supported, including `YYYY/MM/YYYY-MM-DD`. Use
 `read_file` for other formats or third-party plugin layouts. The date
 argument always uses `YYYY-MM-DD`. A missing note returns an error and
-is never created. Restart the service after changing daily note settings.
+is never created. Restart the reader after changing desktop mount settings.
 
 ## Rust workspace
 

@@ -79,7 +79,6 @@ function pull() {
   if (!output.split(/\r?\n/).some(line => line.trim() === "Fully synced")) {
     throw new Error("No sync confirmation");
   }
-  mkdirSync("/export/.obsidian", { recursive: true });
   exportNotes(replica, "/export");
 }
 
@@ -98,5 +97,12 @@ function tick() {
     delay = Math.min(90, delay * 2);
   }
   setTimeout(tick, delay * 1000);
+}
+// The reader loads the layout once at startup. Never copy the replica's
+// settings, plugins or templates into the shared volume.
+mkdirSync("/export/.obsidian", { recursive: true });
+if (process.env.DAILY_NOTES) {
+  const { folder, format } = JSON.parse(process.env.DAILY_NOTES);
+  atomic("/export/.obsidian/daily-notes.json", JSON.stringify({ folder, format }));
 }
 tick();

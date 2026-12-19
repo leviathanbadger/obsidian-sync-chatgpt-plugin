@@ -50,6 +50,10 @@ spec:
               value: {{ $vault.name | quote }}
             - name: HOME
               value: /private
+            {{- with $vault.headless.dailyNotes }}
+            - name: DAILY_NOTES
+              value: {{ . | toJson | replace "$" "$$" | quote }}
+            {{- end }}
           securityContext:
             runAsUser: 1000
             runAsGroup: 1000

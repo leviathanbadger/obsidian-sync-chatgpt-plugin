@@ -12,3 +12,6 @@ headlessImage: obsidian-mcp-headless:local
 #   headless:
 #     secretName: obsidian-headless-proof
 #     claimName: obsidian-headless-proof
+#     dailyNotes:
+#       folder: Daily Notes
+#       format: YYYY-MM-DD

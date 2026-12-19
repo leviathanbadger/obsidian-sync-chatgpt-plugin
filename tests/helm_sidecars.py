@@ -32,6 +32,9 @@ def validate_chart(cli, vaults):
     for key in ("secretName", "claimName"):
         duplicate = {**second["headless"], key: first["headless"][key]}
         assert render([first, dict(second, headless=duplicate)]) != 0
+    for layout in ({"folder": "../outside"}, {"folder": ".obsidian"}, {"folder": "/absolute"},
+                   {"format": "YYYY-MM"}, {"format": "DD MMM YYYY"}, {"template": "private"}):
+        assert render([dict(first, headless={**first["headless"], "dailyNotes": layout})]) != 0
 
 
 def main():
@@ -42,6 +45,7 @@ def main():
     for name in ("First", "Second"):
         resource = release + "-" + name.lower()
         vaults.append({"name": name, "headless": {"secretName": resource, "claimName": resource}})
+    vaults[1]["headless"]["dailyNotes"] = {"folder": "Daily Notes", "format": "YYYY/MM/YYYY-MM-DD"}
     validate_chart(cli, vaults)
     deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
     worker = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
@@ -86,10 +90,17 @@ def main():
             def read(tool, **params):
                 return call(tool, vault=name, **params)["structuredContent"]
             assert read("get_sync_status")["state"] == "synced"
-            assert read("get_index_status")["eligible_files"] == 1
+            nested = name == "Second"
+            assert read("get_index_status")["eligible_files"] == (3 if nested else 2)
             assert read("read_file", path="Notes/Example.md")["content"] == "Synthetic " + name
-            assert [e["path"] for e in read("list_directory")["entries"]] == ["Notes"]
-        print("Distinct sessions and encryption passwords, read-only exports and status verified.")
+            root = {e["path"] for e in read("list_directory")["entries"]}
+            assert root == ({"Notes", "2024-02-29.md"} | ({"Daily Notes"} if nested else set()))
+            path = ("Daily Notes/2024/02/" if nested else "") + "2024-02-29.md"
+            daily = read("read_daily_note", date="2024-02-29")
+            assert daily == read("read_file", path=path)
+            assert daily["content"] == ("Nested Second" if nested else "Root First")
+            assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
+        print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
 
 
 if __name__ == "__main__":

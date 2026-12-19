@@ -115,14 +115,39 @@ the reader. The pinned Node bootstrap supplies CLI flags in process memory
 and suppresses CLI output. A trusted sidecar can reach the reader on pod
 loopback. Pods are not an isolation boundary between their containers.
 
+## Daily note layout
+
+Headless runs with settings sync disabled. For a non-default layout, copy
+just the Daily Notes folder and numeric date pattern from the desktop vault
+into the corresponding entry in `values.local.yaml`. For example, this entry
+resolves `2024-02-29` to `Daily Notes/2024-02-29.md`.
+
+```yaml
+vaults:
+  - name: Proof
+    headless:
+      secretName: obsidian-headless-proof
+      claimName: obsidian-headless-proof
+      dailyNotes:
+        folder: Daily Notes
+        format: YYYY-MM-DD
+```
+
+Both fields are optional. The defaults are the vault root and `YYYY-MM-DD`.
+Use a visible, vault-relative folder and a [supported numeric date pattern](../README.md#daily-notes).
+The worker generates only these fields in the export's hidden
+`.obsidian/daily-notes.json` before the reader starts. It never copies
+desktop settings, templates or plugin code. A later change to the desktop
+layout requires updating this entry and rerunning `python tools/deploy.py`.
+Verify that `read_daily_note` returns the same path and content as `read_file`.
+
 ## Behavior and failure modes
 
 The [worker](../tools/headless/worker.mjs) checks remote ID, path, device
 and pull-only mode before every one-shot sync. It checks the CLI result
 and completion message, then [exports](../tools/headless/export.mjs) only
 visible UTF-8 Markdown up to 256 KiB, excluding links, hidden directories,
-settings and attachments. The clean `.obsidian` directory gives these replicas
-the default root `YYYY-MM-DD.md` daily layout. The export is atomic per file.
+settings and attachments. The export is atomic per file.
 Status describes the last attempt. Search can lag a completed pull.
 
 After success the worker waits 30 seconds. Failures back off to 90 seconds
@@ -144,8 +169,9 @@ python -B tests/helm_sidecars.py
 
 The Kubernetes test uses the deployed reader image and two synthetic
 clients in a temporary release with separate fake credentials and PVCs.
-It checks distinct session tokens and encryption passwords, exports, hidden files, symlinks,
-status and invalid chart configurations. It removes its own resources.
+It checks distinct session tokens and encryption passwords, exports, hidden
+files, symlinks, per-vault daily layouts, status and invalid chart configurations.
+It removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.
 Live unattended authentication through this chart still needs a pilot.

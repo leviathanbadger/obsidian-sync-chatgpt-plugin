@@ -20,6 +20,22 @@
             "additionalProperties": false,
             "required": ["secretName", "claimName"],
             "properties": {
+              "dailyNotes": {
+                "type": "object",
+                "additionalProperties": false,
+                "properties": {
+                  "folder": {
+                    "type": "string",
+                    "pattern": "^([^./:\\\\\\x00-\\x1F][^/:\\\\\\x00-\\x1F]*/)*([^./:\\\\\\x00-\\x1F][^/:\\\\\\x00-\\x1F]*)?$"
+                  },
+                  "format": {
+                    "type": "string",
+                    "pattern": "^([0-9 _-]|YYYY|MM|DD)([0-9 ._-]|YYYY|MM|DD)*(/([0-9 _-]|YYYY|MM|DD)([0-9 ._-]|YYYY|MM|DD)*)*$",
+                    "allOf": [{ "pattern": "YYYY" }, { "pattern": "MM" }, { "pattern": "DD" }],
+                    "not": { "pattern": "MMM|DDD" }
+                  }
+                }
+              },
               "secretName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" },
               "claimName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" }
             }

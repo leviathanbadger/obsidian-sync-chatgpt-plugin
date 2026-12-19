@@ -33,6 +33,12 @@ switch (args[0]) {
     fs.writeFileSync("credentials.json", "hidden");
     fs.mkdirSync(".obsidian", { recursive: true });
     fs.writeFileSync(".obsidian/Hidden.md", "hidden");
+    fs.writeFileSync(".obsidian/daily-notes.json", JSON.stringify({ folder: "Untrusted" }));
+    fs.writeFileSync("2024-02-29.md", "Root " + name);
+    if (name === "Second") {
+      fs.mkdirSync("Daily Notes/2024/02", { recursive: true });
+      fs.writeFileSync("Daily Notes/2024/02/2024-02-29.md", "Nested Second");
+    }
     if (!fs.existsSync("link.md")) fs.symlinkSync("/credentials/authToken", "link.md");
     console.log("Fully synced");
     break;
