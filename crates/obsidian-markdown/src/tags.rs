@@ -107,12 +107,15 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn merges_distinct_tags_and_skips_non_prose() {
         let text = concat!(
-            "\u{feff}---\r\ntags: ['#Project/Rust', Café, Project]\r\nother: '#not-a-tag'\r\n---\r\n",
+            "\u{feff}---\r\ntags: ['#Project/Rust', Café, Project]\r\n",
+            "other: '#not-a-tag'\r\n---\r\n",
             "# Header #PROJECT/rust #Cafe\u{301} #文書/一 #123 #v2 #tag_name #two-words\n",
-            "%% #secret %% (#week) \\#escaped https://example.org/#fragment [#link](#target) ![#alt](file.png)\n",
+            "%% #secret %% (#week) \\#escaped https://example.org/#fragment ",
+            "[#link](#target) ![#alt](file.png)\n",
             "~~~\n#example\n~~~\n",
             "\x60#code\x60 $x #math$ <!-- #comment --> [[#heading]]\n",
             "%% hidden\n#still-hidden\n%% #visible"

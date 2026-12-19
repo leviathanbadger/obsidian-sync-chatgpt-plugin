@@ -95,7 +95,7 @@ fn filters_alone_support_exact_tags_and_typed_structures() {
     let props = Filters {
         properties: [
             ("blank".into(), json!(null)),
-            ("meta".into(), json!({"plan":[true,2]})),
+            ("meta".into(), json!({"plan": [true, 2]})),
         ]
         .into(),
         ..Default::default()
@@ -113,7 +113,9 @@ fn phrases_are_literal_and_never_include_skipped_data() {
         &mut index,
         "A",
         "A.md",
-        "![alt](data:image/png;base64,QUJDREVG)\nα.X\n%% ![hidden](data:image/png;base64,QkJCQkJC) %%\n![[data:image/png;base64,Q0NDQ0ND|caption]]",
+        "![alt](data:image/png;base64,QUJDREVG)\nα.X\n\
+         %% ![hidden](data:image/png;base64,QkJCQkJC) %%\n\
+         ![[data:image/png;base64,Q0NDQ0ND|caption]]",
     );
     let count = |s: &str| {
         index

@@ -101,7 +101,9 @@ fn source_spans_keep_unicode_crlf_ancestry_and_sibling_boundaries() {
 
 #[test]
 fn retains_each_image_location_including_wiki_sizes_and_reference_destinations() {
-    let text = "# Notes\n![[Art/猫.PNG|320x120]] ![alt](<a b.jpg> \"caption\")\n![ref][map]\n\n[map]: https://example.org/map?q=1\n\n![[Other Note]] ![[report.pdf]] [[link.png]]";
+    let text = "# Notes\n![[Art/猫.PNG|320x120]] ![alt](<a b.jpg> \"caption\")\n\
+                ![ref][map]\n\n[map]: https://example.org/map?q=1\n\n\
+                ![[Other Note]] ![[report.pdf]] [[link.png]]";
     let note = Structure::parse(text);
     let found: Vec<_> = note
         .images

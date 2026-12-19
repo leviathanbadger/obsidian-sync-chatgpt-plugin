@@ -129,13 +129,18 @@ mod tests {
     #[test]
     fn preserves_json_types_and_quoted_scalars() {
         let meta = Frontmatter::parse(
-            "---\namount: 3.5\ndate: 2026-01-01\npublished: false\nempty:\nids: [42, '42']\nreview:\n  passed: true\n---",
+            "---\namount: 3.5\ndate: 2026-01-01\npublished: false\nempty:\n\
+             ids: [42, '42']\nreview:\n  passed: true\n---",
         );
         assert_eq!(
             serde_json::Value::Object(meta.properties),
             serde_json::json!({
-                "amount":3.5,"date":"2026-01-01","published":false,"empty":null,
-                "ids":[42,"42"],"review":{"passed":true}
+                "amount": 3.5,
+                "date": "2026-01-01",
+                "published": false,
+                "empty": null,
+                "ids": [42, "42"],
+                "review": {"passed": true}
             })
         );
     }

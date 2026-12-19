@@ -5,13 +5,12 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-obsidian-images.workspace = true
+axum.workspace = true
 obsidian-cache.workspace = true
+obsidian-images.workspace = true
 obsidian-mcp-server.workspace = true
 obsidian-sync.workspace = true
 obsidian-vaults.workspace = true
-
-axum.workspace = true
 rmcp = { workspace = true, features = ["transport-streamable-http-server"] }
 serde.workspace = true
 tokio = { workspace = true, features = ["signal", "sync", "time"] }

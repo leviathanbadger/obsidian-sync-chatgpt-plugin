@@ -63,28 +63,47 @@ struct Alternative {
 
 impl ReadSection {
     fn matches(&self, doc: &Structure) -> Result<Vec<Lines>, String> {
-        match (&self.heading_path, &self.block_id, self.start_line, self.end_line) {
-            (Some(path), None, None, None) if (1..=6).contains(&path.len()) => {
-                Ok(doc.headings.iter().filter(|h| {
+        match (
+            &self.heading_path,
+            &self.block_id,
+            self.start_line,
+            self.end_line,
+        ) {
+            (Some(path), None, None, None) if (1..=6).contains(&path.len()) => Ok(doc
+                .headings
+                .iter()
+                .filter(|h| {
                     if path.len() == 1 {
                         h.title == path[0]
                     } else {
                         doc.heading_path(h.lines.start) == *path
                     }
-                }).map(|h| h.lines).collect())
-            }
+                })
+                .map(|h| h.lines)
+                .collect()),
             (None, Some(id), None, None) => {
                 let id = id.strip_prefix('^').unwrap_or(id);
-                Ok(doc.blocks.iter().filter(|b| b.id == id).map(|b| b.lines).collect())
+                Ok(doc
+                    .blocks
+                    .iter()
+                    .filter(|b| b.id == id)
+                    .map(|b| b.lines)
+                    .collect())
             }
             (None, None, Some(start), end) => {
                 let end = end.unwrap_or(start);
                 if start == 0 || start > end || end > doc.line_count() {
-                    return Err("Invalid line range. Use one-based inclusive lines within the note.".into());
+                    return Err(
+                        "Invalid line range. Use one-based inclusive lines within the note.".into(),
+                    );
                 }
                 Ok(vec![Lines { start, end }])
             }
-            _ => Err("Choose one selector: heading_path (1-6 titles), block_id, or start_line with optional end_line.".into()),
+            _ => Err(
+                "Choose one selector: heading_path (1-6 titles), block_id, or start_line \
+                 with optional end_line."
+                    .into(),
+            ),
         }
     }
 

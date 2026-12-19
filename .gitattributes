@@ -1,2 +1,7 @@
 * text=auto
+/apps/**/*.rs text eol=lf
+/apps/**/Cargo.toml text eol=lf
+/crates/**/*.rs text eol=lf
+/crates/**/Cargo.toml text eol=lf
+/rustfmt.toml text eol=lf
 /tests/headless-fixture/cli.js text eol=lf

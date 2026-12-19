@@ -79,7 +79,9 @@ pub(super) async fn serve(
     tokio::pin!(shutdown);
     let server = tokio::select! {
         () = &mut shutdown => return Ok(()),
-        result = tokio::task::spawn_blocking(move || Server::with_analysis(vaults,analyzer)) => result??,
+        result = tokio::task::spawn_blocking(move || {
+            Server::with_analysis(vaults, analyzer)
+        }) => result??,
     }
     .with_sync_status(status, headless);
     let (server, monitor) = if metrics {
@@ -126,7 +128,9 @@ pub(super) async fn serve(
     tokio::pin!(serving);
     tokio::select! {
         result = &mut serving => return result,
-        () = shutdown => { let _ = stop.send(()); }
+        () = shutdown => {
+            let _ = stop.send(());
+        }
     }
     // A stalled HTTP body or long-lived connection must not consume the
     // entire pod grace period before Kubernetes can stop the sidecars.

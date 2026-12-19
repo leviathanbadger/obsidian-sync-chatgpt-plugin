@@ -50,9 +50,18 @@ impl RedisStats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn incomplete_or_invalid_stats_are_not_reported_as_zero() {
-        let info = "# Stats\r\nused_memory:250\r\nmaxmemory:1000\r\nconnected_clients:2\r\nkeyspace_hits:5\r\nkeyspace_misses:4\r\nevicted_keys:3\r\ntotal_commands_processed:99\r\naof_last_write_status:err\r\n";
+        let info = "# Stats\r\n\
+                    used_memory:250\r\n\
+                    maxmemory:1000\r\n\
+                    connected_clients:2\r\n\
+                    keyspace_hits:5\r\n\
+                    keyspace_misses:4\r\n\
+                    evicted_keys:3\r\n\
+                    total_commands_processed:99\r\n\
+                    aof_last_write_status:err\r\n";
         let data = RedisStats::parse(info, 42).unwrap();
         assert_eq!((data.memory, data.keys, data.hits), (250, 42, 5));
         assert!(!data.aof_write_ok);

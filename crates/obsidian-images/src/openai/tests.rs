@@ -27,8 +27,12 @@ fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
             let updated = serde_json::from_value(changed).unwrap();
             assert_eq!(original != key(&updated, policy), policy, "{field}");
         }
-        let explicit = serde_json::from_value(json!({"model":"gpt-6-luna","prompt":DEFAULT_PROMPT,
-            "detail":"auto","maxCompletionTokens":4096}))
+        let explicit = serde_json::from_value(json!({
+            "model": "gpt-6-luna",
+            "prompt": DEFAULT_PROMPT,
+            "detail": "auto",
+            "maxCompletionTokens": 4096
+        }))
         .unwrap();
         assert!(original == key(&explicit, policy));
     }
@@ -36,8 +40,11 @@ fn cache_policy_covers_every_effective_option_and_always_isolates_vaults() {
 
 fn settings() -> ChatCompletions {
     let Settings::OpenAi(chat) = serde_json::from_value(json!({
-        "provider":"openai", "model":"vision", "detail":"low",
-        "prompt":"Extract labels", "maxCompletionTokens":90
+        "provider": "openai",
+        "model": "vision",
+        "detail": "low",
+        "prompt": "Extract labels",
+        "maxCompletionTokens": 90
     }))
     .unwrap();
     assert!(chat.valid());
@@ -46,11 +53,16 @@ fn settings() -> ChatCompletions {
 
 fn expected_request(url: &str) -> Value {
     json!({
-        "model":"vision", "store":false, "max_completion_tokens":90,
-        "messages":[{"role":"user","content":[
-            {"type":"text","text":"Extract labels"},
-            {"type":"image_url","image_url":{"url":url,"detail":"low"}}
-        ]}]
+        "model": "vision",
+        "store": false,
+        "max_completion_tokens": 90,
+        "messages": [{
+            "role": "user",
+            "content": [
+                {"type": "text", "text": "Extract labels"},
+                {"type": "image_url", "image_url": {"url": url, "detail": "low"}}
+            ]
+        }]
     })
 }
 
@@ -77,7 +89,7 @@ fn image_limits_bound_scheduling_without_changing_requests_or_cache_keys() {
 
 #[test]
 fn provider_only_uses_luna_and_leaves_reasoning_and_sampling_to_the_model() {
-    let Settings::OpenAi(defaults) = serde_json::from_value(json!({"provider":"openai"})).unwrap();
+    let Settings::OpenAi(defaults) = serde_json::from_value(json!({"provider": "openai"})).unwrap();
     assert!(defaults.valid());
     let mut expected = expected_request("");
     expected["model"] = json!("gpt-6-luna");
@@ -88,7 +100,9 @@ fn provider_only_uses_luna_and_leaves_reasoning_and_sampling_to_the_model() {
     for field in ["temperature", "reasoningEffort"] {
         assert!(
             serde_json::from_value::<Settings>(json!({
-                "provider":"openai", "model":"vision", (field):0.5
+                "provider": "openai",
+                "model": "vision",
+                (field): 0.5
             }))
             .is_err()
         );
@@ -97,8 +111,15 @@ fn provider_only_uses_luna_and_leaves_reasoning_and_sampling_to_the_model() {
 
 fn success() -> Value {
     json!({
-        "id":"fixture","object":"chat.completion","created":0,"model":"vision",
-        "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":" A train "}}]
+        "id": "fixture",
+        "object": "chat.completion",
+        "created": 0,
+        "model": "vision",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {"role": "assistant", "content": " A train "}
+        }]
     })
 }
 
@@ -129,10 +150,15 @@ fn serve(listener: &TcpListener, key: &str, url: &str, status: u16, response: &s
     } else {
         ""
     };
-    write!(socket,
-        "HTTP/1.1 {status} Fixture\r\n{location}Content-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}",
+    write!(
+        socket,
+        "HTTP/1.1 {status} Fixture\r\n\
+         {location}Content-Type: application/json\r\n\
+         Connection: close\r\n\
+         Content-Length: {}\r\n\r\n{response}",
         response.len()
-    ).unwrap();
+    )
+    .unwrap();
 }
 
 const REMOTE: &str = "https://example.org/image.png";
@@ -207,7 +233,7 @@ async fn errors_expose_only_known_codes_without_redirects_or_retries() {
         "rate_limit_exceeded",
         "private",
     ] {
-        let body = json!({"error":{"code":code,"message":"private"}}).to_string();
+        let body = json!({"error": {"code": code, "message": "private"}}).to_string();
         assert_eq!(
             failure(429, body).await,
             if code == "private" { "http_429" } else { code }
@@ -237,7 +263,7 @@ async fn rejects_truncation_refusals_and_invalid_or_oversized_responses() {
     oversized["padding"] = json!("x".repeat(128 * 1024));
     let mut blank = success();
     blank["choices"][0]["message"]["content"] = json!(" ");
-    for body in [oversized, blank, json!({"private":true})] {
+    for body in [oversized, blank, json!({"private": true})] {
         assert_eq!(failure(200, body.to_string()).await, "invalid_response");
     }
 }

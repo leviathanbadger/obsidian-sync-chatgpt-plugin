@@ -475,7 +475,9 @@ from [Open English WordNet 2026](https://en-word.net/) by the Open English
 WordNet project, licensed under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 The application uses moult's tables unchanged.
 
-Run the Rust checks from the repository root. They work without Docker or
+Run `cargo fmt --all` to format the workspace using [rustfmt.toml](rustfmt.toml).
+The shared Rust 2024 style uses four spaces, a 100-column target and LF line
+endings. Run the following checks from the repository root. They work without Docker or
 private configuration. Use `cargo test -p obsidian-vaults` to test one member.
 
 ```bash

@@ -17,7 +17,8 @@ struct ProbeServer {
 #[tool_router]
 impl ProbeServer {
     #[tool(
-        description = "Echo a non-sensitive nonce of 1 to 64 characters and return a fresh local receipt ID.",
+        description = "Echo a non-sensitive nonce of 1 to 64 characters and return a fresh local \
+                       receipt ID.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn echo_probe(&self, Parameters(probe): Parameters<Probe>) -> Result<Json<Receipt>, String> {
