@@ -58,6 +58,7 @@ pub struct Report {
 pub(super) struct JobAnalysis {
     seconds: Option<u32>,
     next: Option<Instant>,
+    network_retries: usize,
     pub(super) report: Report,
 }
 
@@ -76,6 +77,9 @@ impl JobAnalysis {
                     ..Default::default()
                 }
             }
+            // Losing metadata and recovering it must not rearm a terminal
+            // analysis for the same video and duration.
+            Err(_) if self.report.status == Status::Failed && self.next.is_none() => (),
             Err(reason) => {
                 *self = Self {
                     report: Report {
@@ -87,6 +91,34 @@ impl JobAnalysis {
                 }
             }
         }
+    }
+
+    fn fail(&mut self, code: &'static str, attempt: &Attempt) {
+        // Budget waits, provider cooldowns and Redis reservations defer the
+        // first call. Never repeat a paid request after a cache write failure.
+        let (status, delay) = match code {
+            "daily_limit" | "daily_duration_limit" | "provider_paused" if !attempt.requested => {
+                (Status::Deferred, attempt.retry_after)
+            }
+            "cache_unavailable" if !attempt.requested => {
+                (Status::Deferred, Some(Duration::from_secs(30)))
+            }
+            "transient_network_error" => {
+                let delay = [60, 900]
+                    .get(self.network_retries)
+                    .copied()
+                    .map(Duration::from_secs);
+                self.network_retries += usize::from(delay.is_some());
+                (Status::Failed, delay)
+            }
+            _ => (Status::Failed, None),
+        };
+        self.next = delay.map(|wait| Instant::now() + wait);
+        self.report = Report {
+            status,
+            text: None,
+            reason: Some(code),
+        };
     }
 }
 
@@ -174,30 +206,7 @@ impl State {
                     reason: Some("exceeds_daily_duration"),
                 };
             }
-            Err(code) => {
-                let status = if matches!(
-                    code,
-                    "daily_limit" | "daily_duration_limit" | "provider_paused"
-                ) {
-                    Status::Deferred
-                } else {
-                    Status::Failed
-                };
-                let delay = attempt.retry_after.unwrap_or(match code {
-                    "cache_unavailable" => Duration::from_secs(30),
-                    "key_unavailable"
-                    | "authorization_or_quota"
-                    | "transport_error"
-                    | "provider_error" => Duration::from_secs(900),
-                    _ => TTL,
-                });
-                analysis.next = Some(Instant::now() + delay);
-                analysis.report = Report {
-                    status,
-                    text: None,
-                    reason: Some(code),
-                };
-            }
+            Err(code) => analysis.fail(code, &attempt),
         }
         self.publish_video(&task.vault, &task.id);
     }
@@ -250,6 +259,64 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::R
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_transient_network_failures_reschedule_submitted_analysis() {
+        let submitted = Attempt {
+            requested: true,
+            retry_after: Some(Duration::from_secs(1)),
+            ..Default::default()
+        };
+        let metadata = Outcome::Ready(super::super::tests::sample());
+        for code in [
+            "permission_denied",
+            "authorization_or_quota",
+            "provider_error",
+            "transport_error",
+            "invalid_request",
+            "invalid_response",
+            "no_analysis",
+            "truncated",
+            "key_unavailable",
+            "cache_unavailable",
+            "invalid_cache",
+            "unknown",
+        ] {
+            let mut job = JobAnalysis::default();
+            job.update(&metadata, 600);
+            job.fail(code, &submitted);
+            job.update(&Outcome::Failed("transport_error"), 600);
+            job.update(&metadata, 600);
+            assert!(job.next.is_none(), "{code}");
+            assert_eq!(job.report.status, Status::Failed);
+            assert_eq!(job.report.reason, Some(code));
+        }
+        let mut job = JobAnalysis::default();
+        job.update(&metadata, 600);
+        for delay in [60, 900] {
+            let now = Instant::now();
+            job.fail("transient_network_error", &submitted);
+            assert!(job.next.unwrap() >= now + Duration::from_secs(delay));
+            for code in [
+                "daily_limit",
+                "daily_duration_limit",
+                "provider_paused",
+                "cache_unavailable",
+            ] {
+                job.fail(
+                    code,
+                    &Attempt {
+                        retry_after: Some(Duration::from_secs(10)),
+                        ..Default::default()
+                    },
+                );
+                assert_eq!(job.report.status, Status::Deferred);
+                assert!(job.next.is_some());
+            }
+        }
+        job.fail("transient_network_error", &submitted);
+        assert!(job.next.is_none());
+    }
 
     #[test]
     fn only_public_short_recordings_can_reach_the_worker() {

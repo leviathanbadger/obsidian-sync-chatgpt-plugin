@@ -27,6 +27,12 @@ def seed(deployment, video=VIDEO, data=DATA):
           json.dumps(data))
 
 
+def seed_analysis(deployment, video, result):
+    store(deployment, [b"gemini-video:v2", b"Fixture", b"youtube", b"gemini-3.8-flash", b"AUTO",
+                       b"Describe", struct.pack(">I", 8192), struct.pack(">I", 180), video.encode()],
+          json.dumps(result))
+
+
 def store(deployment, fields, value):
     digest = hashlib.sha256()
     for part in fields:
@@ -99,6 +105,21 @@ def check(deployment, note):
         note.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
 
+        # A denied analysis stays terminal after removing and re-adding the embed.
+        denied = "denied12345"
+        seed(deployment, denied)
+        seed_analysis(deployment, denied, "permission_denied")
+        for _ in range(2):
+            note.write_text(f"![](https://youtu.be/{denied})", encoding="utf-8")
+            wait_for(lambda: progress()["analysis"]["failed"] == 1)
+            result = read("get_video_metadata", path=note.name, video_index=0)
+            assert result["analysis"]["reason"] == "permission_denied"
+            assert result["analysis"]["text"] is None
+            assert read("search_notes", query="cuttlefish")["results"]
+            assert progress()["analysis"]["provider_attempts"] == 0
+            note.unlink()
+            wait_for(lambda: progress()["tracked"] == 0)
+
         # Old metadata lacking visibility and overlong videos must not reach Gemini.
         for record, reason in [(dict(DATA, public_recording=None), "public_recording_required"),
                                (dict(DATA, duration="PT2H1S"), "duration_limit"),
@@ -159,8 +180,7 @@ def main():
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         seed(deployment)
-        store(deployment, [b"gemini-video:v2", b"Fixture", b"youtube", b"gemini-3.8-flash", b"AUTO",
-                           b"Describe", struct.pack(">I", 8192), struct.pack(">I", 180), VIDEO.encode()], SUMMARY)
+        seed_analysis(deployment, VIDEO, {"description": SUMMARY})
         note = folder / "Test.md"
         note.write_text(f"# Video\n![](https://youtu.be/{VIDEO}?t=7)\n![](https://youtube.com/watch?v={VIDEO})",
                         encoding="utf-8")

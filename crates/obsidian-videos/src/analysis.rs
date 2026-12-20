@@ -1,6 +1,6 @@
 //! Per-vault policy, cache identity and daily spending guards.
 use super::{Metadata, gemini, read_key};
-use obsidian_cache::{CacheKey, DailyLimit, KeyPrefix, ResultCache};
+use obsidian_cache::{CacheError, CacheKey, DailyLimit, KeyPrefix, ResultCache};
 use obsidian_markdown::VideoId;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -152,6 +152,29 @@ pub struct Attempt {
     pub retry_after: Option<Duration>,
 }
 
+// Keep deterministic video-specific failures across restarts. Never store
+// provider error bodies, or mistake model-generated text for an error code.
+#[derive(Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CachedAnalysis {
+    Description(String),
+    PermissionDenied,
+    Truncated,
+    NoAnalysis,
+}
+
+impl CachedAnalysis {
+    fn result(value: &str) -> Result<String, &'static str> {
+        match serde_json::from_str(value) {
+            Ok(Self::Description(text)) if valid_text(&text) => Ok(text),
+            Ok(Self::PermissionDenied) => Err("permission_denied"),
+            Ok(Self::Truncated) => Err("truncated"),
+            Ok(Self::NoAnalysis) => Err("no_analysis"),
+            _ => Err("invalid_cache"),
+        }
+    }
+}
+
 pub struct Analyzer {
     settings: BTreeMap<String, Settings>,
     key: PathBuf,
@@ -189,8 +212,8 @@ impl Analyzer {
             return Err("duration_limit");
         }
         let key = settings.key(vault, id, seconds);
-        let mut failure = "cache_unavailable";
-        let text = self
+        let mut failure = None;
+        let cached = self
             .cache
             .get_or_compute(&key, || {
                 let mut run = || -> Result<String, &'static str> {
@@ -230,13 +253,13 @@ impl Analyzer {
                             .generate(settings, id, seconds, secret, activity),
                     }
                 };
-                match run() {
-                    Ok(text) => Some(text),
+                let outcome = match run() {
+                    Ok(text) => CachedAnalysis::Description(text),
                     Err(code) => {
-                        failure = code;
+                        failure = Some(code);
                         if matches!(
                             code,
-                            "authorization_or_quota" | "transport_error" | "provider_error"
+                            "authorization_or_quota" | "transient_network_error" | "provider_error"
                         ) {
                             self.paused = Some(
                                 Instant::now()
@@ -247,16 +270,24 @@ impl Analyzer {
                                     }),
                             );
                         }
-                        None
+                        match code {
+                            "permission_denied" => CachedAnalysis::PermissionDenied,
+                            "truncated" => CachedAnalysis::Truncated,
+                            "no_analysis" => CachedAnalysis::NoAnalysis,
+                            _ => return None,
+                        }
                     }
-                }
+                };
+                serde_json::to_string(&outcome).ok()
             })
-            .map_err(|_| failure)?;
-        if !valid_text(&text) {
-            return Err("invalid_cache");
-        }
+            .map_err(|err| {
+                failure.unwrap_or(match err {
+                    CacheError::Busy | CacheError::Unavailable => "cache_unavailable",
+                    _ => "invalid_cache",
+                })
+            })?;
         activity.cache_hit = !activity.requested;
-        Ok(text)
+        CachedAnalysis::result(&cached)
     }
 }
 
@@ -267,6 +298,22 @@ pub(super) fn valid_text(s: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cached_failures_cannot_be_indexed_or_forged_by_descriptions() {
+        for (entry, code) in [
+            (CachedAnalysis::PermissionDenied, "permission_denied"),
+            (CachedAnalysis::Truncated, "truncated"),
+            (CachedAnalysis::NoAnalysis, "no_analysis"),
+        ] {
+            let stored = serde_json::to_string(&entry).unwrap();
+            assert_eq!(CachedAnalysis::result(&stored), Err(code));
+            let text = serde_json::to_string(&CachedAnalysis::Description(stored.clone())).unwrap();
+            assert_eq!(CachedAnalysis::result(&text), Ok(stored));
+        }
+        assert_eq!(CachedAnalysis::result("invalid"), Err("invalid_cache"));
+    }
+
     #[test]
     fn durations_fail_closed() {
         assert_eq!(seconds("PT1H2M3S"), Some(3723));

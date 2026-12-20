@@ -526,7 +526,10 @@ and duration from YouTube metadata. Missing visibility in older cache
 entries delays eligibility until the next successful metadata refresh.
 Unknown, zero and over-limit durations are skipped. The
 [Gemini API](https://ai.google.dev/gemini-api/docs/video-understanding#youtube)
-receives a canonical public YouTube URL, duration bound and prompt.
+receives a canonical public YouTube URL, processing mode and prompt.
+All modes check the duration reported by YouTube before submission. Only
+`static` sends an end offset. `auto` and `agentic` request the full video,
+so stale metadata can make the duration estimate inaccurate.
 Note contents, original URL parameters and paths stay local. Google lists
 different data-use terms for free and paid tiers on its
 [pricing page](https://ai.google.dev/gemini-api/docs/pricing).
@@ -569,6 +572,20 @@ a fresh entry. Results from before explicit mode selection are recomputed
 on the next eligible scan and count toward the daily limits.
 A same-length edit to a video with an unchanged ID can leave a cached result
 stale. Removing an embed drops its search passage but keeps the cached result.
+
+Only transient network failures such as timeouts and connection resets
+schedule another Gemini request. A job can retry twice, after one minute
+and then 15 minutes. Each retry uses the same daily budget checks. A timeout
+can happen after Google received a request, so both calls could be billed.
+HTTP errors (including 403, 429 and 5xx), invalid responses and missing
+credentials stop the job. Waiting for budget, Redis or a provider cooldown
+before submission consumes no Gemini request.
+
+Redis also remembers `permission_denied`, `truncated` and `no_analysis` for
+the same analysis inputs. They survive a pod restart or re-added embed.
+Changing just the API key or spending limits leaves these entries in place.
+Other failures remain stopped for the current job. Recreating that job
+after fixing credentials or provider availability lets it run again.
 
 Use `search_notes` and pass the result's `video_index` to `get_video_metadata`.
 Its `analysis` field contains `status`, `text` and `reason` for tracked,

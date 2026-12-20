@@ -1,9 +1,9 @@
 //! Gemini Developer API. No configurable hosts, redirects, tools or note context.
-use super::{Attempt, Settings, analysis::valid_text};
+use super::{Attempt, ReferenceMode, Settings, analysis::valid_text};
 use obsidian_markdown::VideoId;
 use reqwest::header::HeaderValue;
 use serde_json::{Value, json};
-use std::time::Duration;
+use std::{error::Error, io, time::Duration};
 
 pub(super) struct Client {
     runtime: tokio::runtime::Handle,
@@ -54,15 +54,67 @@ fn payload(settings: &Settings, id: &VideoId, seconds: u32) -> Result<Value, &'s
         }
         _ => return Err("invalid_video"),
     };
+    let mut video = json!({
+        "fileData": {"fileUri":uri, "mimeType":"video/mp4"},
+        "mediaProcessing": settings.reference_mode.api_value(),
+    });
+    // Clipping is a static-only option. AUTO and AGENTIC receive the full
+    // recording after the same metadata duration and daily budget checks.
+    if settings.reference_mode == ReferenceMode::Static {
+        video["videoMetadata"] = json!({"endOffset":format!("{seconds}s")});
+    }
     Ok(json!({
         "contents":[{"role":"user","parts":[
-            {"fileData":{"fileUri":uri, "mimeType":"video/mp4"},
-             "mediaProcessing":settings.reference_mode.api_value(),
-             "videoMetadata":{"endOffset":format!("{seconds}s")}},
+            video,
             {"text":settings.prompt}
         ]}],
         "generationConfig":{"maxOutputTokens":settings.max_output_tokens,"candidateCount":1}
     }))
+}
+
+// Only retry known transient transport failures. A generic connect error can
+// also mean a certificate, policy or configuration problem.
+fn transport_error(error: reqwest::Error) -> &'static str {
+    if error.is_timeout() || transient_io(&error) {
+        "transient_network_error"
+    } else {
+        "transport_error"
+    }
+}
+
+fn transient_io(mut source: &(dyn Error + 'static)) -> bool {
+    use io::ErrorKind::*;
+    loop {
+        if let Some(error) = source.downcast_ref::<io::Error>() {
+            return matches!(
+                error.kind(),
+                TimedOut
+                    | ConnectionReset
+                    | ConnectionRefused
+                    | ConnectionAborted
+                    | NetworkUnreachable
+                    | HostUnreachable
+                    | NetworkDown
+                    | BrokenPipe
+                    | Interrupted
+                    | UnexpectedEof
+            );
+        }
+        let Some(cause) = source.source() else {
+            return false;
+        };
+        source = cause;
+    }
+}
+
+fn check_status(status: u16) -> Result<(), &'static str> {
+    match status {
+        200 => Ok(()),
+        403 => Err("permission_denied"),
+        401 | 429 => Err("authorization_or_quota"),
+        400 | 404 => Err("invalid_request"),
+        _ => Err("provider_error"),
+    }
 }
 
 async fn request(
@@ -79,15 +131,10 @@ async fn request(
         .body(body.to_string())
         .send()
         .await
-        .map_err(|_| "transport_error")?;
-    match response.status().as_u16() {
-        200 => (),
-        401 | 403 | 429 => return Err("authorization_or_quota"),
-        400 | 404 => return Err("invalid_request"),
-        _ => return Err("provider_error"),
-    }
+        .map_err(transport_error)?;
+    check_status(response.status().as_u16())?;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|_| "transport_error")? {
+    while let Some(chunk) = response.chunk().await.map_err(transport_error)? {
         if bytes.len() + chunk.len() > 128 * 1024 {
             return Err("invalid_response");
         }
@@ -98,6 +145,11 @@ async fn request(
 
 fn decode(bytes: &[u8], attempt: &mut Attempt) -> Result<String, &'static str> {
     let body: Value = serde_json::from_slice(bytes).map_err(|_| "invalid_response")?;
+    if body["error"]["status"] == "PERMISSION_DENIED"
+        || matches!(body["error"]["code"].as_u64(), Some(7 | 403))
+    {
+        return Err("permission_denied");
+    }
     attempt.tokens = body["usageMetadata"]["totalTokenCount"]
         .as_u64()
         .unwrap_or_default();
@@ -130,7 +182,7 @@ mod tests {
     };
 
     #[tokio::test]
-    async fn sends_only_prompt_and_bounded_public_url() {
+    async fn sends_only_prompt_and_public_video_part() {
         let settings: Settings =
             serde_json::from_str(r#"{"provider":"gemini","prompt":"Describe"}"#).unwrap();
         assert!(payload(&settings, &VideoId::Youtube("bad?x".into()), 120).is_err());
@@ -164,7 +216,7 @@ mod tests {
                 payload["contents"][0]["parts"],
                 json!([
                 {"fileData":{"fileUri":"https://www.youtube.com/watch?v=aBc_1234-XY","mimeType":"video/mp4"},
-                 "mediaProcessing":"AUTO","videoMetadata":{"endOffset":"120s"}},
+                 "mediaProcessing":"AUTO"},
                 {"text":"Describe"}])
             );
             assert_eq!(payload["generationConfig"]["maxOutputTokens"], 8192);
@@ -193,6 +245,46 @@ mod tests {
     }
 
     #[test]
+    fn permission_denials_and_provider_responses_are_not_network_failures() {
+        assert_eq!(check_status(403), Err("permission_denied"));
+        for status in [400, 401, 404, 408, 429, 500, 502, 503, 504] {
+            assert_ne!(check_status(status).unwrap_err(), "transient_network_error");
+        }
+        for error in [
+            json!({"code": 7}),
+            json!({"code": 403}),
+            json!({"status": "PERMISSION_DENIED"}),
+        ] {
+            assert_eq!(
+                decode(
+                    json!({"error":error}).to_string().as_bytes(),
+                    &mut Attempt::default()
+                ),
+                Err("permission_denied")
+            );
+        }
+        use std::io::ErrorKind::*;
+        for kind in [
+            PermissionDenied,
+            InvalidInput,
+            InvalidData,
+            Unsupported,
+            Other,
+        ] {
+            assert!(!transient_io(&io::Error::from(kind)));
+        }
+        for kind in [
+            TimedOut,
+            ConnectionRefused,
+            ConnectionReset,
+            BrokenPipe,
+            NetworkUnreachable,
+        ] {
+            assert!(transient_io(&io::Error::from(kind)));
+        }
+    }
+
+    #[test]
     fn reference_mode_applies_to_the_video_part_only() {
         for mode in ["auto", "static", "agentic", "unknown"] {
             let result = serde_json::from_value::<Settings>(json!({
@@ -210,6 +302,11 @@ mod tests {
             .unwrap();
             let parts = &body["contents"][0]["parts"];
             assert_eq!(parts[0]["mediaProcessing"], mode.to_ascii_uppercase());
+            if mode == "static" {
+                assert_eq!(parts[0]["videoMetadata"]["endOffset"], "60s");
+            } else {
+                assert!(parts[0].get("videoMetadata").is_none());
+            }
             assert!(parts[1].get("mediaProcessing").is_none());
             assert_eq!(body["generationConfig"]["maxOutputTokens"], 2048);
         }
