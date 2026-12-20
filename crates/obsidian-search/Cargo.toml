@@ -6,6 +6,8 @@ publish.workspace = true
 
 [dependencies]
 jiff.workspace = true
+obsidian-cache.workspace = true
+uuid.workspace = true
 moult.workspace = true
 obsidian-images.workspace = true
 obsidian-markdown.workspace = true

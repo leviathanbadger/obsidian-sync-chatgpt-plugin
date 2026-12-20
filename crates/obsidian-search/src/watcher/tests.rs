@@ -228,7 +228,7 @@ pub(super) fn fixture() -> (tempfile::TempDir, MountedVaults, Watcher, WatchedIn
         .unwrap();
     let search = WatchedIndex {
         state: Arc::default(),
-        _lifetime: Arc::new(Worker(mpsc::channel().0)),
+        _lifetime: Arc::new(Worker(mpsc::sync_channel(1).0)),
     };
     let watcher = Watcher::new(Arc::clone(&search.state));
     (tmp, vaults, watcher, search)

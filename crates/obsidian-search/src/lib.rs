@@ -1,5 +1,6 @@
 //! Local, in-memory full-text search. No file or network access is needed to query.
 
+pub mod comments;
 mod discovery;
 mod filters;
 mod index;

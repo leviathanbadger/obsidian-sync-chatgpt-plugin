@@ -18,6 +18,8 @@ pub struct Hit {
     pub line: Option<usize>,
     pub image_index: Option<usize>,
     pub video_index: Option<usize>,
+    pub comment_id: Option<String>,
+    pub comment_count: usize,
 }
 
 #[derive(Default)]
@@ -270,7 +272,12 @@ impl Index {
                 let document = &self.docs[file];
                 let matched = score.offset.unwrap_or(0);
                 let passage = document.metadata.passage_at(document.text.len(), matched);
+                let comment = passage.and_then(|(_, p, _)| document.metadata.comment_at(p));
                 let (text, offset, image_index, video_index) = match passage {
+                    Some((base, _, text)) if comment.is_some() => {
+                        (text, matched - base, None, None)
+                    }
+                    Some((_, Passage::Comment(_), _)) => unreachable!(),
                     Some((base, Passage::Image(i), text)) => (text, matched - base, Some(i), None),
                     Some((base, Passage::Video(i), text)) => (text, matched - base, None, Some(i)),
                     None => {
@@ -287,19 +294,24 @@ impl Index {
                     revision: document.metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
+                    comment_id: comment.map(|c| c.id.clone()),
+                    comment_count: document.metadata.comments.len(),
                     image_index,
                     video_index,
                     snippet: snippet(text, offset, filters.phrase.as_deref(), excerpt_length)
                         .to_owned(),
-                    line: score.offset.map(|i| match &document.metadata.structure {
-                        Some(note) => match passage {
-                            Some((_, Passage::Image(idx), _)) => note.images[idx].lines.start,
-                            Some((_, Passage::Video(idx), _)) => note.videos[idx].lines.start,
-                            None => note.line_at(i),
-                        },
-                        None => obsidian_markdown::line_starts(text)
-                            .take_while(|&start| start <= i)
-                            .count(),
+                    line: score.offset.filter(|_| comment.is_none()).map(|i| {
+                        match &document.metadata.structure {
+                            Some(note) => match passage {
+                                Some((_, Passage::Image(idx), _)) => note.images[idx].lines.start,
+                                Some((_, Passage::Video(idx), _)) => note.videos[idx].lines.start,
+                                Some((_, Passage::Comment(_), _)) => unreachable!(),
+                                None => note.line_at(i),
+                            },
+                            None => obsidian_markdown::line_starts(text)
+                                .take_while(|&start| start <= i)
+                                .count(),
+                        }
                     }),
                 }
             })

@@ -10,7 +10,7 @@ struct Observed {
 }
 
 pub(super) struct Watcher {
-    state: Arc<RwLock<State>>,
+    pub(super) state: Arc<RwLock<State>>,
     previous: HashMap<String, HashMap<String, Observed>>,
     pub(super) last_audit: Instant,
 }
@@ -113,6 +113,12 @@ impl Watcher {
         } else {
             None
         };
+        *previous = current;
+        let loaded = if failures == 0 {
+            self.load_comments(name)
+        } else {
+            None
+        };
         let mut state = self.state.write().unwrap();
         let initialized = state
             .status
@@ -145,7 +151,7 @@ impl Watcher {
                 .retain_captions(&state.index, &id, &mut metadata, &catalog);
             state.index.insert_prepared(id, text, metadata);
         }
-        let status = IndexStatus::after_scan(
+        let mut status = IndexStatus::after_scan(
             state.status.get(name),
             eligible,
             failures,
@@ -153,15 +159,23 @@ impl Watcher {
             changed,
             revision,
         );
+        let mut comments_changed = false;
         if failures == 0 {
             let State {
                 journals, index, ..
             } = &mut *state;
-            journals.entry(name.to_owned()).or_default().confirm(
-                index,
-                status.last_scan_at,
-                Instant::now(),
-            );
+            let journal = journals.entry(name.to_owned()).or_default();
+            let overflow = journal.overflowing();
+            let cursor = journal.published();
+            journal.confirm(index, status.last_scan_at, Instant::now());
+            let events = journal.published_since(cursor);
+            let refresh = notes_changed
+                || !initialized
+                || state.status.get(name).is_some_and(|s| s.failures > 0);
+            comments_changed = state.reconcile_comments(name, loaded, events, refresh, overflow);
+        }
+        if comments_changed && !changed {
+            status.generation += 1;
         }
         state.status.insert(name.to_owned(), status);
         let State {
@@ -170,6 +184,7 @@ impl Watcher {
             status,
             ..
         } = &mut *state;
+        let notes_changed = notes_changed || comments_changed;
         images.refresh(
             name,
             index,
@@ -183,7 +198,9 @@ impl Watcher {
         // Reclaim the old graph and file stamps outside the write lock.
         drop(state);
         drop(retired);
-        *previous = current;
+        if failures == 0 {
+            self.flush_comments(name);
+        }
     }
 }
 

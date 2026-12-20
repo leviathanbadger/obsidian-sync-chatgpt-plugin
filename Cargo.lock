@@ -1407,6 +1407,7 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "moult",
+ "obsidian-cache",
  "obsidian-images",
  "obsidian-markdown",
  "obsidian-sync",
@@ -1420,6 +1421,7 @@ dependencies = [
  "tempfile",
  "unicode-normalization",
  "url",
+ "uuid",
 ]
 
 [[package]]

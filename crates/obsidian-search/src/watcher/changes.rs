@@ -107,6 +107,19 @@ pub(super) struct Journal {
 }
 
 impl Journal {
+    pub(super) fn overflowing(&self) -> bool {
+        self.overflow
+    }
+
+    pub(super) fn published(&self) -> u64 {
+        self.history.back().map_or(0, |event| event.position)
+    }
+
+    pub(super) fn published_since(&self, cursor: u64) -> Vec<Change> {
+        let start = self.history.partition_point(|e| e.position <= cursor);
+        self.history.range(start..).map(|e| e.since(0)).collect()
+    }
+
     pub fn stage(&mut self, index: &Index, id: &FileId) {
         if self.overflow {
             return;

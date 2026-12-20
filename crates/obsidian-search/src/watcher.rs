@@ -7,6 +7,7 @@ use std::{
 };
 
 mod changes;
+mod comments;
 pub use changes::{Change, ChangePage};
 mod images;
 mod videos;
@@ -26,6 +27,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     index: Index,
+    comments: comments::Library,
     journals: HashMap<String, changes::Journal>,
     images: images::Queue,
     videos: videos::Queue,
@@ -34,12 +36,20 @@ struct State {
 
 // Wake an idle poll immediately. If a scan is in progress, allow it to
 // release the vault handles without waiting indefinitely on a stuck mount.
-struct Worker(mpsc::Sender<mpsc::Sender<()>>);
+enum Command {
+    Stop(mpsc::Sender<()>),
+    Comment(
+        String,
+        Box<crate::comments::Edit>,
+        mpsc::Sender<Result<crate::comments::Comment, &'static str>>,
+    ),
+}
+struct Worker(mpsc::SyncSender<Command>);
 
 impl Drop for Worker {
     fn drop(&mut self) {
         let (finished, wait) = mpsc::channel();
-        if self.0.send(finished).is_ok() {
+        if self.0.try_send(Command::Stop(finished)).is_ok() {
             let _ = wait.recv_timeout(Duration::from_secs(1));
         }
     }
@@ -68,16 +78,22 @@ impl WatchedIndex {
     }
 
     pub fn start(vaults: Arc<MountedVaults>) -> io::Result<Self> {
-        Self::configured(vaults, POLL_INTERVAL, None, None)
+        Self::configured(vaults, POLL_INTERVAL, None, None, Default::default())
     }
 
     pub fn with_analysis(vaults: Arc<MountedVaults>, analyzer: Analyzer) -> io::Result<Self> {
-        Self::configured(vaults, POLL_INTERVAL, Some(analyzer), None)
+        Self::configured(
+            vaults,
+            POLL_INTERVAL,
+            Some(analyzer),
+            None,
+            Default::default(),
+        )
     }
 
     #[cfg(test)]
     fn with_interval(vaults: Arc<MountedVaults>, interval: Duration) -> io::Result<Self> {
-        Self::configured(vaults, interval, None, None)
+        Self::configured(vaults, interval, None, None, Default::default())
     }
 
     pub fn with_enrichment(
@@ -85,7 +101,16 @@ impl WatchedIndex {
         images: Option<Analyzer>,
         videos: Option<obsidian_videos::Fetcher>,
     ) -> io::Result<Self> {
-        Self::configured(vaults, POLL_INTERVAL, images, videos)
+        Self::with_comments(vaults, images, videos, Default::default())
+    }
+
+    pub fn with_comments(
+        vaults: Arc<MountedVaults>,
+        images: Option<Analyzer>,
+        videos: Option<obsidian_videos::Fetcher>,
+        options: crate::comments::Options,
+    ) -> io::Result<Self> {
+        Self::configured(vaults, POLL_INTERVAL, images, videos, options)
     }
 
     fn configured(
@@ -93,8 +118,12 @@ impl WatchedIndex {
         interval: Duration,
         analyzer: Option<Analyzer>,
         videos: Option<obsidian_videos::Fetcher>,
+        options: crate::comments::Options,
     ) -> io::Result<Self> {
-        let state = Arc::new(RwLock::new(State::default()));
+        let state = Arc::new(RwLock::new(State {
+            comments: comments::Library::new(options),
+            ..Default::default()
+        }));
         if let Some(analyzer) = analyzer {
             images::start(&state, vaults.clone(), analyzer)?;
         }
@@ -104,15 +133,23 @@ impl WatchedIndex {
         let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.
         watcher.refresh(&vaults);
-        let (sender, receiver) = mpsc::channel::<mpsc::Sender<()>>();
+        let (sender, receiver) = mpsc::sync_channel(8);
         thread::Builder::new()
             .name("vault-watcher".into())
             .spawn(move || {
+                let mut due = Instant::now() + interval;
                 loop {
-                    match receiver.recv_timeout(interval) {
-                        Err(mpsc::RecvTimeoutError::Timeout) => watcher.refresh(&vaults),
+                    if Instant::now() >= due {
+                        watcher.refresh(&vaults);
+                        due = Instant::now() + interval;
+                    }
+                    match receiver.recv_timeout(due.saturating_duration_since(Instant::now())) {
+                        Err(mpsc::RecvTimeoutError::Timeout) => continue,
                         Err(mpsc::RecvTimeoutError::Disconnected) => return,
-                        Ok(finished) => {
+                        Ok(Command::Comment(vault, edit, reply)) => {
+                            let _ = reply.send(watcher.edit_comment(&vault, *edit));
+                        }
+                        Ok(Command::Stop(finished)) => {
                             drop(vaults);
                             drop(watcher);
                             let _ = finished.send(());

@@ -70,6 +70,15 @@ pub(super) struct JobAnalysis {
 }
 
 impl JobAnalysis {
+    pub(in crate::watcher) fn count_media(&self, media: &mut crate::comments::Media) {
+        match self.report.status {
+            Status::Pending | Status::Retrying => media.pending += 1,
+            Status::Ready => media.ready += 1,
+            Status::FailedPermanently => media.failed += 1,
+            Status::Deferred => media.deferred += 1,
+            Status::Skipped => media.skipped += 1,
+        }
+    }
     fn resume_after_rotation(&mut self) {
         // Only unblock work that never reached Gemini. Never replay submitted
         // requests, cached denials, or jobs waiting for the daily budget.

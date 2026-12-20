@@ -134,6 +134,10 @@ impl State {
 }
 
 impl Queue {
+    pub(super) fn enabled_for(&self, name: &str) -> bool {
+        self.enabled.contains_key(name)
+    }
+
     fn resume_after_rotation(&mut self) {
         let now = Instant::now();
         for (id, job) in &mut self.jobs {
@@ -199,6 +203,17 @@ impl Queue {
         progress
     }
 
+    pub(super) fn refresh_comments(
+        &mut self,
+        name: &str,
+        index: &mut Index,
+        status: &mut IndexStatus,
+    ) {
+        if let Some((files, _)) = self.enabled.get(name) {
+            self.refresh(name, index, status, files.clone(), true);
+        }
+    }
+
     pub(super) fn refresh(
         &mut self,
         name: &str,
@@ -230,13 +245,20 @@ impl Queue {
                 };
                 // Count source positions before resolution so the work is bounded
                 // even for missing links. All positions remain readable by index.
-                for (i, image) in note.images.iter().take(*limit).enumerate() {
+                let images = note
+                    .images
+                    .iter()
+                    .chain(doc.metadata.comments.iter().flat_map(|p| &p.images));
+                for (i, image) in images.take(*limit).enumerate() {
                     let id = (file.clone(), i);
                     let source = catalog
                         .resolve(&file.path, image)
                         .filter(|s| s.can_analyze(&self.private_hosts));
                     if let Some(job) = self.jobs.get(&id)
                         && Some(&job.source) == source.as_ref()
+                        && (job.failure.is_some()
+                            || doc.metadata.captions.contains_key(&i)
+                            || job.next.is_some_and(|t| t <= Instant::now()))
                     {
                         jobs.insert(id, job.clone());
                         continue;

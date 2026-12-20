@@ -1,4 +1,5 @@
 //! Persistent memoization of bounded results for local indexing workers.
+mod comments;
 mod key;
 mod stats;
 #[cfg(test)]

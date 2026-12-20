@@ -1,5 +1,7 @@
 mod captions;
+mod comments;
 mod fingerprint;
+pub(crate) use comments::Page;
 pub(crate) use fingerprint::Fingerprint;
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
@@ -29,6 +31,7 @@ pub(crate) struct Document {
 pub(crate) enum Passage {
     Image(usize),
     Video(usize),
+    Comment(usize),
 }
 
 #[derive(Default)]
@@ -40,6 +43,7 @@ pub(crate) struct Metadata {
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
     pub video_text: BTreeMap<usize, String>,
+    pub comments: Vec<Page>,
 }
 
 impl Metadata {
@@ -64,15 +68,24 @@ impl Metadata {
     }
 
     // Reserve all image slots first, including images without captions.
-    // Video slots are stable until the note itself changes.
+    // Note or comment edits rebuild the virtual slot layout.
     fn video_base(&self) -> usize {
         self.structure.as_ref().map_or(0, |s| s.images.len())
+            + self.comments.iter().map(|p| p.images.len()).sum::<usize>()
+    }
+
+    fn comment_base(&self) -> usize {
+        self.video_base()
+            + self.structure.as_ref().map_or(0, |s| s.videos.len())
+            + self.comments.iter().map(|p| p.videos.len()).sum::<usize>()
     }
 
     pub fn passage_at(&self, len: usize, offset: usize) -> Option<(usize, Passage, &str)> {
         let slot = captions::slot_at(len, offset)?;
         let base = captions::start(len, slot);
-        let (source, text) = if let Some(i) = slot.checked_sub(self.video_base()) {
+        let (source, text) = if let Some(i) = slot.checked_sub(self.comment_base()) {
+            (Passage::Comment(i), &self.comments.get(i)?.text)
+        } else if let Some(i) = slot.checked_sub(self.video_base()) {
             (Passage::Video(i), self.video_text.get(&i)?)
         } else {
             (Passage::Image(slot), self.captions.get(&slot)?)
@@ -82,6 +95,7 @@ impl Metadata {
 
     pub fn passages(&self, len: usize) -> impl Iterator<Item = (usize, &str)> {
         let first = self.video_base();
+        let comments = self.comment_base();
         self.captions
             .iter()
             .map(move |(&i, text)| (captions::start(len, i), text.as_str()))
@@ -89,6 +103,12 @@ impl Metadata {
                 self.video_text
                     .iter()
                     .map(move |(&i, text)| (captions::start(len, first + i), text.as_str())),
+            )
+            .chain(
+                self.comments
+                    .iter()
+                    .enumerate()
+                    .map(move |(i, p)| (captions::start(len, comments + i), p.text.as_str())),
             )
     }
 
@@ -109,6 +129,7 @@ impl Metadata {
             fingerprint,
             captions: BTreeMap::new(),
             video_text: BTreeMap::new(),
+            comments: Vec::new(),
         }
     }
 }
@@ -189,7 +210,7 @@ impl Index {
                 corpus.task_files.insert(file.clone());
             }
             corpus.notes += 1;
-            corpus.images += note.images.len();
+            corpus.images += doc.metadata.video_base();
             corpus.captions += doc.metadata.captions.len();
         }
         self.total_len += len;
@@ -237,7 +258,7 @@ impl Index {
                 corpus.task_files.remove(file);
             }
             corpus.notes -= 1;
-            corpus.images -= note.images.len();
+            corpus.images -= doc.metadata.video_base();
             corpus.captions -= doc.metadata.captions.len();
         }
         if corpus.files == 0 {

@@ -35,6 +35,7 @@ impl Index {
     ) -> bool {
         let doc = &self.docs[file];
         let (slot, old) = match source {
+            Passage::Comment(_) => unreachable!("Comments are replaced as a group"),
             Passage::Image(i) => (i, doc.metadata.captions.get(&i)),
             Passage::Video(i) => (
                 doc.metadata.video_base() + i,
@@ -87,6 +88,7 @@ impl Index {
         let corpus = self.corpora.get_mut(&file.vault).unwrap();
         corpus.captions -= doc.metadata.captions.len();
         let (map, i) = match source {
+            Passage::Comment(_) => unreachable!(),
             Passage::Image(i) => (&mut doc.metadata.captions, i),
             Passage::Video(i) => (&mut doc.metadata.video_text, i),
         };

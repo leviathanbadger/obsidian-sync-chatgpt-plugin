@@ -218,6 +218,41 @@ impl WatchedIndex {
 }
 
 impl State {
+    pub(super) fn video_options(&self, name: &str) -> (bool, bool) {
+        (
+            self.videos.0.contains_key(name),
+            self.videos.0.get(name).is_some_and(|j| j.analysis.enabled),
+        )
+    }
+
+    pub(super) fn count_video(
+        &self,
+        file: &FileId,
+        index: usize,
+        id: &VideoId,
+        media: &mut crate::comments::Media,
+    ) {
+        let Some(jobs) = self.videos.0.get(&file.vault) else {
+            media.skipped += 1;
+            return;
+        };
+        let job = jobs.entries.get(id).filter(|j| {
+            j.locations
+                .iter()
+                .any(|(f, i)| f.as_ref() == file && *i == index)
+        });
+        match job {
+            None => media.skipped += 1,
+            Some(job) => match job.outcome {
+                Outcome::Ready(_) if jobs.analysis.enabled => job.analysis.count_media(media),
+                Outcome::Ready(_) => media.ready += 1,
+                Outcome::Unavailable => media.skipped += 1,
+                Outcome::Pending => media.pending += 1,
+                Outcome::Failed(_) => media.failed += 1,
+            },
+        }
+    }
+
     pub(super) fn refresh_videos(&mut self, name: &str) {
         let Some(jobs) = self.videos.0.get_mut(name) else {
             return;
@@ -232,18 +267,23 @@ impl State {
             .iter()
             .filter(|(f, d)| {
                 f.vault == name
-                    && d.metadata
-                        .structure
-                        .as_ref()
-                        .is_some_and(|s| !s.videos.is_empty())
+                    && d.metadata.structure.as_ref().is_some_and(|s| {
+                        !s.videos.is_empty()
+                            || d.metadata.comments.iter().any(|p| !p.videos.is_empty())
+                    })
             })
             .collect();
         files.sort_unstable_by_key(|(f, _)| *f);
         for (file, doc) in files {
             let note = doc.metadata.structure.as_ref().unwrap();
-            let limit = remaining.min(PER_NOTE).min(note.videos.len());
-            remaining -= limit;
-            for (i, video) in note.videos.iter().take(limit).enumerate() {
+            let videos = note
+                .videos
+                .iter()
+                .chain(doc.metadata.comments.iter().flat_map(|p| &p.videos));
+            let mut limit = 0;
+            for (i, video) in videos.take(remaining.min(PER_NOTE)).enumerate() {
+                limit += 1;
+                remaining -= 1;
                 let job = jobs.entries.entry(video.id.clone()).or_insert_with(|| {
                     let mut job = previous.remove(&video.id).unwrap_or_else(|| Job {
                         locations: vec![],
