@@ -8,7 +8,8 @@ const name = process.env.VAULT;
 const id = "remote-" + name;
 assert.ok(["First", "Second"].includes(name));
 assert.equal(process.cwd(), "/private/replica");
-assert.equal(process.env.OBSIDIAN_AUTH_TOKEN, "session-" + name);
+const rotated = name === "Second" && process.env.OBSIDIAN_AUTH_TOKEN === "rotated-Second";
+assert.ok(rotated || process.env.OBSIDIAN_AUTH_TOKEN === "session-" + name);
 switch (args[0]) {
   case "sync-setup":
     assert.equal(arg("--vault"), id);
@@ -74,6 +75,7 @@ switch (args[0]) {
       fs.writeFileSync("Daily Notes/2024/02/2024-02-29.md", "Nested Second");
     }
     if (!fs.existsSync("link.md")) fs.symlinkSync("/credentials/authToken", "link.md");
+    if (rotated) fs.writeFileSync("/tmp/rotated", "");
     console.log("Fully synced");
     break;
   default:

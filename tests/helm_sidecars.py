@@ -386,8 +386,23 @@ def main():
             assert match["path"] == "Notes/Example.md" and match["vault"] == name
             assert call("read_file", vault=name, path=".obsidian/daily-notes.json")["isError"]
         print("Distinct sessions, encryption passwords, daily layouts and read-only exports verified.")
+        # Rotate only the second worker while the first undergoes its recovery test.
+        # The fake CLI writes a marker only after a pull with the new session.
+        rotated = {"apiVersion": "v1", "kind": "Secret", "metadata": {
+            "namespace": "mcp", "name": vaults[1]["headless"]["secretName"]},
+            "stringData": {"authToken": "rotated-Second", "remoteVaultId": "remote-Second"}}
+        subprocess.run([*KUBE, "replace", "-f", "-"], input=json.dumps(rotated), text=True, check=True)
         verify_remote_images(call, origin)
         verify_health(test, call, port, target, metrics_port)
+        deadline = time.monotonic() + 100
+        while subprocess.run([*KUBE, "exec", target, "-c", "headless-1", "--", "test", "-f",
+                              "/tmp/rotated"], stderr=subprocess.DEVNULL).returncode:
+            assert time.monotonic() < deadline, "Headless did not adopt the rotated token"
+            time.sleep(2)
+        status = json.loads(smoke.kube("get", target, "-o", "json"))["status"]
+        assert all(c["restartCount"] == 0 for c in status["initContainerStatuses"] + status["containerStatuses"])
+        assert call("get_sync_status", vault="Second")["structuredContent"]["ready"]
+        print("Headless used the new token on the same pod with zero restarts.")
 
         def redis_cli(pod_name, *args):
             return smoke.kube("exec", pod_name, "-c", "redis", "--", "redis-cli",

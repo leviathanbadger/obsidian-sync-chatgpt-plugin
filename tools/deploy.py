@@ -161,7 +161,18 @@ def build(name, path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--no-forward", action="store_true", help="Leave port 8765 alone")
+    parser.add_argument("--secrets-only", action="store_true",
+                        help="Sync secrets.yaml without building, upgrading Helm or restarting the forward")
     args = parser.parse_args()
+    if args.secrets_only:
+        if not SECRETS.is_file():
+            sys.exit("Prepare secrets.yaml before rotating credentials.")
+        # Check the running release, even if local values contain pending changes.
+        volumes = kubectl("get", "deployment", "obsidian-mcp", "-o",
+                          "jsonpath={.spec.template.spec.volumes}",
+                          error="Cannot read the running release. Use a full deploy for first install.")
+        sync_secrets(json.loads(volumes))
+        return
     if not VALUES.is_file():
         sys.exit("Copy charts/obsidian-mcp/values.yaml to values.local.yaml and configure the vaults.")
     cli = helm()

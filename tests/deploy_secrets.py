@@ -45,6 +45,8 @@ class DeployTest(unittest.TestCase):
         if "--dry-run=client" in args:
             self.assertEqual(input, b"synthetic")
             output = b"\n".join(json.dumps(d).encode() for d in self.docs)
+        elif args[:2] == ["get", "deployment"]:
+            output = json.dumps([PROVIDER]).encode()
         elif args[:2] == ["get", "secret"]:
             output = self.external
         else:
@@ -86,6 +88,17 @@ class DeployTest(unittest.TestCase):
         self.external = b"apiKey"
         self.sync(PROVIDER)
         self.assertTrue(all(args[:2] == ["get", "secret"] for args, _ in self.calls))
+
+    def test_secrets_only_never_builds_or_restarts_the_release_or_forward(self):
+        with (patch.object(sys, "argv", ["deploy.py", "--secrets-only"]),
+              patch.object(deploy, "helm") as helm,
+              patch.object(subprocess, "run", self.run_command), redirect_stdout(self.output)):
+            deploy.main()
+            helm.assert_not_called()
+            self.assertEqual(self.calls[-1][0][0], "apply")
+            self.path.unlink()
+            with self.assertRaises(SystemExit):
+                deploy.main()
 
     def test_invalid_document_stops_before_any_write(self):
         for bad in [document("unused", apiKey="REPLACE_ME"), document("unused", apiKey=""),

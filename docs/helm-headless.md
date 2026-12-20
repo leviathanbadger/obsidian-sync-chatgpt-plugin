@@ -100,7 +100,8 @@ python -B tests/smoke.py
    until migrated. After switching to token mode, missing tokens fail closed.
 
 For an expired session, sign in again for the affected vault. Review all
-Secret documents and run `python tools/deploy.py` to sync the updated token.
+Secret documents and run `python tools/deploy.py --secrets-only` to sync the
+updated token without a Helm upgrade.
 The worker picks up the token when Kubernetes
 updates the mount. No pod restart or fresh claim is needed for token rotation.
 Changing the remote vault requires a new private claim. Replacing a token
