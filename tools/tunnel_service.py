@@ -66,6 +66,9 @@ def request(port, method, path, body=None):
         connection.close()
 
 
+COMMENT_MUTATIONS = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
+
+
 def reader_schema():
     # The local reader supports stateless JSON discovery. No vault contents are read.
     try:
@@ -79,7 +82,7 @@ def reader_schema():
         by_name = {tool["name"]: tool for tool in tools}
         if len(by_name) != len(tools) or not all(
             isinstance(name, str) and name and isinstance(tool.get("inputSchema"), dict)
-            and tool.get("annotations", {}).get("readOnlyHint") is True
+            and tool.get("annotations", {}).get("readOnlyHint") is (name not in COMMENT_MUTATIONS)
             for name, tool in by_name.items()
         ):
             return None

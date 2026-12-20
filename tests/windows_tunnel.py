@@ -38,6 +38,12 @@ class DiscoveryTest(unittest.TestCase):
         with patch.object(service, "request", return_value=body):
             return service.reader_schema()
 
+    def test_only_comment_mutations_may_be_writable(self):
+        for name in {"create_comment", "update_comment", "delete_comment", "reattach_comment"}:
+            self.assertTrue(self.schema(dict(tool(name), annotations={"readOnlyHint": False})))
+            self.assertIsNone(self.schema(tool(name)))
+        self.assertIsNone(self.schema(dict(tool("edit_file"), annotations={"readOnlyHint": False})))
+
     def test_order_independent_but_includes_metadata(self):
         a, b = tool("list"), tool("read")
         before = self.schema(a, b)

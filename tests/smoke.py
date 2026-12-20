@@ -161,12 +161,22 @@ class LocalMcp(unittest.TestCase):
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
             "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes",
         }, {tool["name"] for tool in tools})
+        writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
+        self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments"},
+                             {tool["name"] for tool in tools})
         for tool in tools:
-            self.assertTrue(tool["annotations"]["readOnlyHint"])
-            self.assertEqual(tool["annotations"]["openWorldHint"], tool["name"] == "read_image")
+            self.assertIs(tool["annotations"]["readOnlyHint"], tool["name"] not in writes)
+            self.assertIs(tool["annotations"]["openWorldHint"],
+                          tool["name"] in (writes - {"delete_comment"}) | {"read_image"})
 
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
+        policy_fields = {"enabled", "loaded", "image_analysis", "video_metadata", "video_analysis"}
+        self.assertLessEqual(policy_fields, set(schemas["get_index_status"]["properties"]["comments"]["properties"]))
+        for name in ("create_comment", "update_comment", "get_comment", "reattach_comment"):
+            fields = schemas[name]["properties"]
+            self.assertLessEqual(policy_fields, set(fields["capabilities"]["properties"]))
+            self.assertIn("pending", fields["media"]["properties"])
         analysis = schemas["get_video_metadata"]["properties"]["analysis"]
         self.assertLessEqual({"status", "text", "reason"}, set(analysis["properties"]))
         self.assertCountEqual(analysis["properties"]["status"]["enum"],
@@ -294,6 +304,9 @@ class LocalMcp(unittest.TestCase):
         self.assertFalse(any(row.split()[1].endswith(":2383") for row in tcp.splitlines()[1:]))
         self.assertEqual(call("list_vaults")["structuredContent"]["vaults"], ["Example"])
         self.assertTrue(call("list_directory", vault="Other")["isError"])
+        self.assertFalse(call("get_index_status", vault="Example")["structuredContent"]["comments"]["enabled"])
+        self.assertTrue(call("create_comment", vault="Example", path=path, source="test",
+                             title="No Redis", body="Never persisted")["isError"])
 
         def read(name, **parameters):
             return call(name, vault="Example", **parameters)["structuredContent"]

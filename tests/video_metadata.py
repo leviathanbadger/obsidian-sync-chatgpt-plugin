@@ -44,6 +44,58 @@ def store(deployment, fields, value):
     assert result.strip() == "OK"
 
 
+def check_comments(call, read, wait_for, note):
+    path = note.with_name("Original.md")
+    moved = note.with_name("Moved.md")
+    text = "# Anchor\nThe northern lighthouse and its keepers."
+    path.write_text(text, encoding="utf-8")
+    wait_for(lambda: read("search_notes", phrase="lighthouse")["results"])
+    before = read("read_file", path=path.name)
+    args = dict(source="synthetic", title="Fieldwork", body=f"Nautilus https://youtu.be/{VIDEO}")
+    for bad in ("../Original.md", "Missing.md", ".obsidian/test.md"):
+        assert call("create_comment", vault="Fixture", path=bad, **args)["isError"]
+    created = read("create_comment", path=path.name, **args)
+    assert created["capabilities"]["video_analysis"] and not created["capabilities"]["image_analysis"]
+    c = created["comment"]
+    key = {"comment_id": c["id"]}
+    wait_for(lambda: read("get_comment", **key)["media"]["ready"] == 1)
+    assert read("read_file", path=path.name) == before
+    for tool in ["read_file", "get_outline", "get_note_info", "get_note_context", "read_section"]:
+        extra = dict(start_line=1) if tool == "read_section" else {}
+        assert read(tool, path=path.name, include_comments=True, **extra)["comments"]["comments"] == [c]
+    for term in ["Nautilus", "Fieldwork", "synthetic", "barracudas", "cuttlefish", "lighthouse"]:
+        hit, = read("search_notes", phrase=term, include_comments=True)["results"]
+        assert hit["path"] == path.name and hit["comment_count"] == 1
+        assert hit["comments"]["comments"] == [c]
+        if term != "lighthouse":
+            assert hit["comment_id"] == c["id"] and hit["line"] is None and hit["video_index"] is None
+    changed = read("update_comment", expected_version=c["version"], body="Compass rose", **key)["comment"]
+    assert changed["created_at"] == c["created_at"] and changed["version"] != c["version"]
+    assert call("delete_comment", vault="Fixture", expected_version=c["version"], **key)["isError"]
+    assert not read("search_notes", phrase="barracudas")["results"]
+    assert not read("search_notes", phrase="Nautilus")["results"]
+    assert read("search_notes", query="compass")["results"][0]["comment_id"] == c["id"]
+    assert path.read_text(encoding="utf-8") == text
+    path.rename(moved)
+    wait_for(lambda: read("get_comment", **key)["comment"]["path"] == moved.name)
+    assert read("list_comments", path=moved.name)["comments"][0]["id"] == c["id"]
+    moved.unlink()
+    wait_for(lambda: read("list_orphan_comments")["total"] == 1)
+    orphan, = read("list_orphan_comments")["comments"]
+    assert orphan["path"] is None and orphan["previous_path"] == moved.name
+    moved.write_text("Replacement", encoding="utf-8")
+    wait_for(lambda: read("search_notes", phrase="Replacement")["results"])
+    assert not read("list_comments", path=moved.name)["total"]
+    assert not read("search_notes", phrase="Compass rose")["results"]
+    assert read("reattach_comment", path=moved.name, **key)["comment"]["id"] == c["id"]
+    assert read("search_notes", phrase="Compass rose")["results"]
+    assert read("delete_comment", **key)["deleted"]
+    assert not read("search_notes", phrase="Compass rose")["results"]
+    assert call("get_comment", vault="Fixture", **key)["isError"]
+    moved.unlink()
+    print("Verified comment edits, isolation, search, video enrichment, moves and orphan recovery.")
+
+
 def check(deployment, note):
     with ExitStack() as cleanup:
         forward = cleanup.enter_context(subprocess.Popen(
@@ -105,6 +157,8 @@ def check(deployment, note):
         assert missing["analysis"] == dict(status="skipped", text=None, reason="metadata_unavailable")
         note.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
+
+        check_comments(call, read, wait_for, note)
 
         # A denied analysis stays terminal after removing and re-adding the embed.
         denied = "denied12345"
@@ -188,6 +242,7 @@ def main():
         mount = "/run/desktop/mnt/host/" + folder.drive[0].lower() + folder.as_posix()[2:]
         values = {"image": "obsidian-mcp:local", "metrics": {"enabled": True},
                   "redis": {"storage": "128Mi", "maxMemoryMiB": 32},
+                  "comments": {"videoAnalysis": True},
                   "youtube": {"secretName": release}, "gemini": {"secretName": release + "-gemini"},
                   "vaults": [{"name": "Fixture", "hostPath": mount, "videoMetadata": ["youtube"],
                               "videoAnalysis": {"provider": "gemini", "prompt": "Describe",

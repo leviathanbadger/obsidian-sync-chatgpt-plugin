@@ -1,3 +1,9 @@
+# Agent annotations live in Redis only. Analysis also requires each vault's provider.
+comments:
+  enabled: true
+  imageAnalysis: false
+  videoAnalysis: false
+
 # Enable the metrics-only ClusterIP on port 9091. Prometheus is separate.
 metrics:
   enabled: false

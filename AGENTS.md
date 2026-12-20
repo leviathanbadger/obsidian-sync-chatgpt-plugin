@@ -1,6 +1,7 @@
 # Obsidian MCP contributor guide
 
-This Rust workspace exposes read-only Obsidian tools to ChatGPT. Start with
+This Rust workspace exposes read-only vault access and optional Redis-backed
+[agent comments](README.md#agent-comments) to ChatGPT. Start with
 [README.md](README.md) for commands and [the roadmap](docs/roadmap.md) for
 planned work. Keep working changes in focused local commits.
 
@@ -21,7 +22,9 @@ planned work. Keep working changes in focused local commits.
   Keep both ends on loopback. The [Gateway](tools/toolkit_gateway.py) exposes
   every Obsidian tool and an explicit Kubernetes allowlist through the outbound
   tunnel. A tool annotation alone cannot prevent writes. Keep future
-  [limited writes](docs/limited-writes.md) separate from this reader.
+  [limited writes](docs/limited-writes.md) to vault files separate from this
+  reader. Only the four comment mutations may write agent annotations.
+  Use synthetic, isolated Redis fixtures to test them.
 - Keep private names, paths, note contents, tokens, kubeconfigs and actual
   IDs out of tracked files, logs, test fixtures and chat. Use synthetic notes
   and example configuration. The operator handles interactive authentication.

@@ -1,4 +1,5 @@
 pub(crate) mod changes;
+pub(crate) mod comments;
 pub(crate) mod daily;
 pub(crate) mod directory;
 pub(crate) mod discovery;

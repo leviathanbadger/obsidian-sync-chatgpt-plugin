@@ -4,6 +4,7 @@ metadata:
   name: {{ .Release.Name | quote }}
 data:
   config.yaml: |
+    comments: {{ .Values.comments | toJson }}
     metrics:
       enabled: {{ .Values.metrics.enabled }}
     vaults:

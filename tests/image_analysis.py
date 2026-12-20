@@ -17,7 +17,7 @@ from helm_sidecars import KUBE, deploy, fixture_png, smoke
 CAPTION = "Red swatch. " + "A uniform field of color without visible edges. " * 8 + "End of caption."
 
 
-def check(release, png, live=False, expected=None):
+def check(release, png, live=False, expected=None, comments=True):
     with ExitStack() as cleanup:
         forward = cleanup.enter_context(subprocess.Popen(
             [*KUBE, "port-forward", "--address=127.0.0.1", "deployment/" + release, ":8765", ":9091"],
@@ -70,6 +70,43 @@ def check(release, png, live=False, expected=None):
         assert picture["type"] == "image" and base64.b64decode(picture["data"]) == png
         note = call("read_section", start_line=2, **args)["structuredContent"]
         assert "red" not in note["content"].lower()
+        if not comments:
+            assert not status["comments"]["enabled"]
+            assert call("create_comment", source="test", title="test", body="disabled", **args)["isError"]
+            assert not call("search_notes", vault="Fixture", phrase="sundial")["structuredContent"]["results"]
+        elif not live:
+            check_daily_comments(call)
+            created = call("create_comment", source="Fixture", title="Palette",
+                           body="![](a.png)", **args)["structuredContent"]
+            assert created["capabilities"]["image_analysis"]
+            key = dict(vault="Fixture", comment_id=created["comment"]["id"])
+            deadline = time.monotonic() + 15
+            while not call("get_comment", **key)["structuredContent"]["media"]["ready"]:
+                assert time.monotonic() < deadline, "Comment image not indexed"
+                time.sleep(0.25)
+            assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 2
+            assert call("delete_comment", **key)["structuredContent"]["deleted"]
+            assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 1
+
+
+def check_daily_comments(call):
+    def read(tool, **args):
+        return call(tool, vault="Fixture", **args)["structuredContent"]
+
+    date = "2024-02-29"
+    path = date + ".md"
+    items = [read("create_comment", path=path, source="agent", title="Clock", body=f"sundial {i}")["comment"]
+             for i in range(5)]
+    day = read("read_daily_note", date=date, include_comments=True)
+    assert day == read("read_file", path=path, include_comments=True)
+    assert day["content"] == "Thursday" and day["comments"]["comments"] == items[:4]
+    assert read("read_files", paths=[path], include_comments=True)["files"] == [day]
+    for tool in ["list_daily_notes", "read_daily_notes"]:
+        row, = read(tool, start_date=date, end_date=date, include_comments=True)["days"]
+        assert row["comments"] == day["comments"]
+    rest = read("list_comments", path=path, offset=day["comments"]["next_offset"])
+    assert rest["comments"] == items[4:] and rest["next_offset"] is None and rest["total"] == 5
+    assert read("search_notes", phrase="sundial")["results"][0]["path"] == path
 
 
 def seed(release, png, settings, reuse):
@@ -107,6 +144,7 @@ def main():
         png = fixture_png()
         (folder / "a.png").write_bytes(png)
         note = folder / "Test.md"
+        (folder / "2024-02-29.md").write_text("Thursday", encoding="utf-8")
 
         mount = "/run/desktop/mnt/host/" + folder.drive[0].lower() + folder.as_posix()[2:]
         values = {"image": "obsidian-mcp:local", "redis": {"storage": "128Mi", "maxMemoryMiB": 32},
@@ -120,6 +158,7 @@ def main():
         if args.reuse_across_settings:
             values["invalidateImageCacheOnSettingsChange"] = False
         if not args.live:
+            values["comments"] = {"imageAnalysis": True}
             values["openai"] = {"secretName": release}
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
                                          "--ignore-not-found", "--timeout=90s"], check=True)
@@ -143,13 +182,14 @@ def main():
             time.sleep(0.5)
         note.write_text("Fixture\n![](data:image/png;base64," + base64.b64encode(png).decode() + ' "Palette")\n')
         values["openai"] = {"secretName": release}
+        values["comments"] = {"enabled": False}
         if args.reuse_across_settings:
             values["vaults"][0]["imageAnalysis"].update(model="fixture-model", prompt="Changed")
         subprocess.run([*helm, "upgrade", release, deploy.CHART, "-f", "-", "--wait", "--timeout=90s"],
                        input=json.dumps(values), text=True, check=True)
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
-        check(release, png, expected=expected)
+        check(release, png, expected=expected, comments=False)
         print("Redis reused the local image description for an inline embed with no working API key.")
 
 

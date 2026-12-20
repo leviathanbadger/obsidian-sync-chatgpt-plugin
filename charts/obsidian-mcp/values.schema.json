@@ -4,6 +4,16 @@
   "additionalProperties": false,
   "required": ["image", "headlessImage", "vaults", "redis", "invalidateImageCacheOnSettingsChange", "metrics"],
   "properties": {
+    "comments": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["enabled", "imageAnalysis", "videoAnalysis"],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "imageAnalysis": { "type": "boolean" },
+        "videoAnalysis": { "type": "boolean" }
+      }
+    },
     "metrics": {
       "type": "object",
       "additionalProperties": false,

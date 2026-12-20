@@ -81,7 +81,7 @@ pub(super) async fn serve(
     let server = tokio::select! {
         () = &mut shutdown => return Ok(()),
         result = tokio::task::spawn_blocking(move || {
-            Server::with_enrichment(vaults, providers.images, providers.videos)
+            Server::with_comments(vaults, providers.images, providers.videos,providers.comments)
         }) => result??,
     }
     .with_sync_status(status, headless)

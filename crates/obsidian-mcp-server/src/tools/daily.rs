@@ -11,6 +11,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListDailyNotes {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Inclusive YYYY-MM-DD calendar date.
     start_date: String,
@@ -26,6 +29,9 @@ pub(crate) struct ListDailyNotes {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadDailyNotes {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Inclusive YYYY-MM-DD calendar date.
     start_date: String,
@@ -55,6 +61,8 @@ struct DayLocation {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Day {
     Found {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        comments: Option<super::comments::CommentPage>,
         #[serde(flatten)]
         location: DayLocation,
         revision: String,
@@ -80,6 +88,8 @@ impl Days {
         name: String,
         dates: Vec<Date>,
         read: bool,
+        index: &WatchedIndex,
+        include_comments: bool,
     ) -> Result<Self, String> {
         let mut budget = BatchBudget::new();
         let mut days = Vec::with_capacity(dates.len());
@@ -97,6 +107,12 @@ impl Days {
                     let revision = content_revision(&text);
                     let content = read.then_some(text);
                     Day::Found {
+                        comments: super::comments::include(
+                            index,
+                            &name,
+                            &location.path,
+                            include_comments,
+                        )?,
                         location,
                         revision,
                         content,
@@ -133,20 +149,36 @@ impl ListDailyNotes {
         )?;
         let (range, more) = daily_dates(&self.start_date, &self.end_date, page.offset, limit)
             .map_err(|e| e.to_string())?;
-        let mut result = Days::load(vault, &layout, self.vault.clone(), range, false)?;
+        let mut result = Days::load(
+            vault,
+            &layout,
+            self.vault.clone(),
+            range,
+            false,
+            index,
+            self.include_comments,
+        )?;
         result.next_cursor = page.finish(result.days.len(), more)?;
         Ok(result)
     }
 }
 
 impl ReadDailyNotes {
-    pub fn run(self, vault: &Vault) -> Result<Days, String> {
+    pub fn run(self, vault: &Vault, index: &WatchedIndex) -> Result<Days, String> {
         let (range, more) = daily_dates(&self.start_date, &self.end_date, 0, MAX_FILES)
             .map_err(|e| e.to_string())?;
         if more {
             return Err("Read at most 16 calendar days per request".into());
         }
         let layout = vault.daily_notes().map_err(|e| e.to_string())?;
-        Days::load(vault, &layout, self.vault, range, true)
+        Days::load(
+            vault,
+            &layout,
+            self.vault,
+            range,
+            true,
+            index,
+            self.include_comments,
+        )
     }
 }

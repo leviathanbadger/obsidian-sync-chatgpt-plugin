@@ -29,8 +29,9 @@ class ToolkitTest(unittest.TestCase):
         self.assertEqual(response.status, 200)
         tools = json.load(response)["result"]["tools"]
         self.assertTrue(tools)
+        writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         for tool in tools:
-            self.assertIs(tool.get("annotations", {}).get("readOnlyHint"), True, tool["name"])
+            self.assertIs(tool.get("annotations", {}).get("readOnlyHint"), tool["name"] not in writes, tool["name"])
         return {tool["name"]: tool for tool in tools}
 
     def test_gateway_in_tunnel_environment(self):

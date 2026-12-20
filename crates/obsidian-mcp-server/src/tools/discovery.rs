@@ -7,6 +7,9 @@ use std::time::SystemTime;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FindNotes {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Literal name, alias or vault-relative path fragment. Case and accents are ignored.
     #[schemars(length(min = 1, max = 512))]
@@ -21,6 +24,9 @@ pub(crate) struct FindNotes {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListRecentNotes {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Inclusive RFC 3339 modification timestamp with UTC offset or Z.
     since: Option<String>,
@@ -42,6 +48,8 @@ pub(crate) struct Notes {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Note {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<super::comments::CommentPage>,
     path: String,
     /// YAML title, first H1 or filename stem.
     title: String,
@@ -67,6 +75,7 @@ impl FindNotes {
             Discovery::Find(&self.query),
             page,
             self.limit,
+            self.include_comments,
         )
     }
 }
@@ -100,6 +109,7 @@ impl ListRecentNotes {
             Discovery::Recent { since, before },
             page,
             self.limit,
+            self.include_comments,
         )
     }
 }
@@ -111,6 +121,7 @@ impl Notes {
         query: Discovery<'_>,
         page: Page<'_>,
         limit: Option<usize>,
+        include_comments: bool,
     ) -> Result<Self, String> {
         let (items, more) = index.discover(vault, query, page.offset, limit.unwrap_or(20))?;
         let next_cursor = page.finish(items.len(), more)?;
@@ -118,6 +129,7 @@ impl Notes {
             .into_iter()
             .map(|n| {
                 Ok(Note {
+                    comments: super::comments::include(index, vault, &n.path, include_comments)?,
                     path: n.path,
                     title: n.title,
                     aliases: n.aliases,

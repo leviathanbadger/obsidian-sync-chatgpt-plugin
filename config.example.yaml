@@ -1,3 +1,9 @@
+# Optional agent comments require Redis. Both media options also require vault providers.
+comments:
+  enabled: true
+  imageAnalysis: false
+  videoAnalysis: false
+
 vaults:
   - Example
 

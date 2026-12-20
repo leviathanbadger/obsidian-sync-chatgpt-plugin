@@ -6,6 +6,9 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchNotes {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
     #[schemars(length(min = 1, max = 512))]
     query: Option<String>,
@@ -57,6 +60,12 @@ pub(crate) struct SearchResults {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Match {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<super::comments::CommentPage>,
+    /// Get the untrusted source comment with get_comment when the matching passage comes from a comment.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_id: Option<String>,
+    comment_count: usize,
     vault: String,
     path: String,
     /// Indexed revision to pass with line to read_section.
@@ -97,18 +106,28 @@ impl SearchNotes {
         )?;
         let results = hits
             .into_iter()
-            .map(|hit| Match {
-                vault: hit.file.vault,
-                path: hit.file.path,
-                revision: hit.revision,
-                score: (hit.score * 1000.0).round() / 1000.0,
-                matched_terms: hit.matched_terms,
-                line: hit.line,
-                image_index: hit.image_index,
-                video_index: hit.video_index,
-                snippet: hit.snippet,
+            .map(|hit| {
+                Ok(Match {
+                    comments: super::comments::include(
+                        search,
+                        &hit.file.vault,
+                        &hit.file.path,
+                        self.include_comments,
+                    )?,
+                    comment_id: hit.comment_id,
+                    comment_count: hit.comment_count,
+                    vault: hit.file.vault,
+                    path: hit.file.path,
+                    revision: hit.revision,
+                    score: (hit.score * 1000.0).round() / 1000.0,
+                    matched_terms: hit.matched_terms,
+                    line: hit.line,
+                    image_index: hit.image_index,
+                    video_index: hit.video_index,
+                    snippet: hit.snippet,
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         let mut response = SearchResults {
             results,
             truncated: false,

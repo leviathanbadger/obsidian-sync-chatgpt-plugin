@@ -25,6 +25,9 @@ pub(super) const BATCH_FULL: &str = "Batch exceeds 1 MiB. Retry this file separa
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFile {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Vault-relative file path, including the extension.
     pub path: String,
@@ -33,6 +36,9 @@ pub(crate) struct ReadFile {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadDailyNote {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Calendar date in YYYY-MM-DD format.
     pub date: String,
@@ -40,6 +46,8 @@ pub(crate) struct ReadDailyNote {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct FileContent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<super::comments::CommentPage>,
     pub path: String,
     pub content: String,
 }
@@ -47,6 +55,9 @@ pub(crate) struct FileContent {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFiles {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Vault-relative file paths including extensions, in the desired order.
     #[schemars(length(min = 1, max = 16))]
@@ -66,7 +77,11 @@ enum FileResult {
 }
 
 impl ReadFiles {
-    pub fn run(self, vault: &Vault) -> Result<Batch, String> {
+    pub fn run(
+        self,
+        vault: &Vault,
+        index: &obsidian_search::WatchedIndex,
+    ) -> Result<Batch, String> {
         if !(1..=MAX_FILES).contains(&self.paths.len()) {
             return Err("Expected between 1 and 16 paths".into());
         }
@@ -74,20 +89,32 @@ impl ReadFiles {
         let files = self
             .paths
             .into_iter()
-            .map(|path| match vault.read_file(&path) {
-                Ok(content) if budget.reserve(content.len()) => {
-                    FileResult::Success(FileContent { path, content })
-                }
-                Ok(_) => FileResult::Failure {
-                    path,
-                    error: BATCH_FULL.into(),
-                },
-                Err(error) => FileResult::Failure {
-                    path,
-                    error: error.to_string(),
-                },
+            .map(|path| {
+                Ok(match vault.read_file(&path) {
+                    Ok(content) if budget.reserve(content.len()) => {
+                        let comments = super::comments::include(
+                            index,
+                            &self.vault,
+                            &path,
+                            self.include_comments,
+                        )?;
+                        FileResult::Success(FileContent {
+                            path,
+                            content,
+                            comments,
+                        })
+                    }
+                    Ok(_) => FileResult::Failure {
+                        path,
+                        error: BATCH_FULL.into(),
+                    },
+                    Err(error) => FileResult::Failure {
+                        path,
+                        error: error.to_string(),
+                    },
+                })
             })
-            .collect();
+            .collect::<Result<Vec<_>, String>>()?;
         Ok(Batch { files })
     }
 }

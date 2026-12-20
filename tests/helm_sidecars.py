@@ -408,6 +408,12 @@ def main():
             return smoke.kube("exec", pod_name, "-c", "redis", "--", "redis-cli",
                               "-s", "/run/obsidian-cache/redis.sock", *args).strip()
 
+        saved = call("create_comment", vault="First", path="Notes/Example.md", source="fixture",
+                     title="Persistence", body="Synthetic annotation")["structuredContent"]
+        assert saved["capabilities"]["enabled"]
+        assert not saved["capabilities"]["image_analysis"] and not saved["capabilities"]["video_analysis"]
+        comment_id = saved["comment"]["id"]
+        assert call("get_comment", vault="Second", comment_id=comment_id)["isError"]
         stored = redis_cli(target, "SET", "fixture", "synthetic-description")
         assert stored == "OK"
         test.doCleanups()
@@ -425,6 +431,9 @@ def main():
             try:
                 reader = smoke.LocalMcp()
                 again = reader.connect_mcp(int(restarted.stdout.readline().split()[2].split(":")[1]))
+                restored = again("get_comment", vault="First", comment_id=comment_id)["structuredContent"]
+                assert restored == saved
+                assert again("delete_comment", vault="First", comment_id=comment_id)["structuredContent"]["deleted"]
                 expired = again("list_changes", vault="First", cursor=baseline["next_cursor"])
                 assert expired["isError"] and "expired" in str(expired["content"])
                 print("The replacement reader explicitly rejected the previous change cursor.")

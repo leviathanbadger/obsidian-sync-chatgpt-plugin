@@ -19,6 +19,8 @@ pub(crate) struct GetIndexStatus {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct IndexStatus {
+    /// Effective Redis comment availability, media policy and per-note limits.
+    comments: obsidian_search::comments::Capabilities,
     vault: String,
     /// UTC end of the latest local scan, including a partial one.
     last_scan_at: String,
@@ -44,6 +46,7 @@ impl GetIndexStatus {
     pub fn run(self, search: &WatchedIndex) -> Result<IndexStatus, String> {
         let status = search.status(&self.vault)?;
         Ok(IndexStatus {
+            comments: search.comment_capabilities(&self.vault)?,
             video_metadata: search.video_progress(&self.vault)?,
             vault: self.vault,
             last_scan_at: timestamp(status.last_scan_at)?,
@@ -62,6 +65,8 @@ impl GetIndexStatus {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct NoteInfo {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<super::comments::CommentPage>,
     vault: String,
     path: String,
     size_bytes: usize,
@@ -81,7 +86,12 @@ pub(crate) struct NoteInfo {
 }
 
 impl NoteInfo {
-    pub fn read(vault: &Vault, file: FileId, search: &WatchedIndex) -> Result<Self, String> {
+    pub fn read(
+        vault: &Vault,
+        file: FileId,
+        search: &WatchedIndex,
+        include_comments: bool,
+    ) -> Result<Self, String> {
         // Validate the live path and file before disclosing any indexed metadata.
         let (text, info) = vault
             .read_note_with_info(&file.path)
@@ -91,6 +101,7 @@ impl NoteInfo {
         let meta = structure.as_ref().map(|s| &s.frontmatter);
         let indexed_revision = search.indexed_revision(&file)?;
         Ok(Self {
+            comments: super::comments::include(search, &file.vault, &file.path, include_comments)?,
             vault: file.vault,
             path: file.path,
             size_bytes: info.size_bytes,

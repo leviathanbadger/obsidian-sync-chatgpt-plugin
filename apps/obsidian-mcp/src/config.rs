@@ -19,6 +19,8 @@ struct Metrics {
 struct Config {
     #[serde(default)]
     metrics: Metrics,
+    #[serde(default)]
+    comments: obsidian_mcp_server::CommentOptions,
     vaults: Vec<String>,
     #[serde(default)]
     headless: BTreeSet<String>,
@@ -48,6 +50,7 @@ fn default_invalidation() -> bool {
 }
 
 pub(super) struct Providers {
+    pub comments: obsidian_mcp_server::CommentOptions,
     pub images: Option<Analyzer>,
     pub videos: Option<obsidian_videos::Fetcher>,
 }
@@ -151,6 +154,7 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
         providers: Providers {
+            comments: config.comments,
             images: analyzer,
             videos,
         },

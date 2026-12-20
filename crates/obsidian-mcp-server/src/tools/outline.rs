@@ -8,6 +8,9 @@ use super::note::Note;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetOutline {
+    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    #[serde(default)]
+    pub include_comments: bool,
     pub vault: String,
     /// Vault-relative file path.
     path: String,
@@ -22,6 +25,8 @@ pub(crate) struct GetOutline {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct Outline {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments: Option<super::comments::CommentPage>,
     vault: String,
     path: String,
     revision: String,
@@ -94,6 +99,12 @@ impl GetOutline {
         }
         let end = (offset + limit).min(total);
         let mut page = Outline {
+            comments: super::comments::include(
+                search,
+                &self.vault,
+                &self.path,
+                self.include_comments,
+            )?,
             vault: self.vault,
             path: self.path,
             revision: note.revision,

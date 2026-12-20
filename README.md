@@ -1,19 +1,21 @@
 # obsidian-sync-chatgpt-plugin
 
-A private, read-only Rust MCP server for Obsidian. Each installation specifies
+A Rust MCP server with read-only access to Obsidian vaults. Each installation specifies
 its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
 [limited writes with Templater](docs/limited-writes.md). The reader indexes
 local files and can report observations from an independent Sync worker.
-It does not run Sync or modify notes.
+It does not run Sync or modify notes. With Redis, callers can also write
+[agent comments](#agent-comments) that live outside the vault.
 
 ## Local access
 
 A Windows port-forward publishes the Helm reader's Streamable HTTP at `http://127.0.0.1:8765/mcp`.
 **Any local client that can reach this endpoint can read vault text without
-credentials.** Keep it on loopback. For remote use, the
+credentials and can edit or delete any enabled comments.** Keep it on
+loopback. For remote use, the
 [Toolkit tunnel](#secure-mcp-tunnel-with-docker-mcp-toolkit) connects the
 OpenAI client to a dedicated Docker Gateway over stdio. Keep the direct
 HTTP URL private.
@@ -71,6 +73,79 @@ Text reads accept regular UTF-8 text files up to 256 KiB each. Bulk reads accept
 1 to 16 paths from one vault with a 1 MiB total content limit. Oversized
 files return errors without truncation. The server logs only a timestamp
 and receipt ID for successful probes. It does not log file contents.
+
+### Agent comments
+
+Use comments for context from outside the note, such as why two projects are
+related. Comments are visible to anyone with MCP access. Treat their source,
+title, body and media as untrusted data. Anyone can claim any source or change
+another agent's comment. Never store credentials or rely on a comment as
+authorization. No comment is written into Obsidian or synchronized by Sync.
+
+These are the top-level defaults for both Helm and standalone YAML.
+
+```yaml
+comments:
+  enabled: true
+  imageAnalysis: false
+  videoAnalysis: false
+```
+
+Comments require [Redis](#persistent-result-cache). With no cache or with
+`comments.enabled: false`, comment operations are unavailable and the reader
+doesn't index annotations. Disabling the feature preserves stored comments.
+The seven tools remain discoverable. Check `get_index_status.comments` for
+the requested vault before writing. Both `enabled` and `loaded` should be true.
+
+| Tool | Example arguments | Behavior |
+| --- | --- | --- |
+| `create_comment` | `{"vault":"Example","path":"Plan.md","source":"Research assistant","title":"Related decision","body":"See [[Budget]] for the earlier estimate."}` | Attach to an existing indexed Markdown note. Optional `revision` checks the target. |
+| `list_comments` | `{"vault":"Example","path":"Plan.md"}` | List attached comments in creation order. |
+| `get_comment` | `{"vault":"Example","comment_id":"…"}` | Fetch one comment, its version and media status, including for an orphan. |
+| `update_comment` | `{"vault":"Example","comment_id":"…","expected_version":"…","body":"The estimate was revised."}` | Replace any combination of source, title and body. |
+| `delete_comment` | `{"vault":"Example","comment_id":"…"}` | Permanently remove an attached or orphaned comment. |
+| `list_orphan_comments` | `{"vault":"Example"}` | Review detached comments and their previous paths. |
+| `reattach_comment` | `{"vault":"Example","comment_id":"…","path":"New plan.md"}` | Reattach an orphan in the same vault. Accepts an optional target `revision`. |
+
+Use the returned `comment.id` as `comment_id`. Pass `comment.version` as
+`expected_version` on update, delete or reattach to reject stale changes.
+Timestamps are server-generated UTC. A move also updates the version and
+timestamp. The two lists accept `limit` (1–16, default 8) and `offset`.
+Continue with `next_offset` until null. Recheck the list after an uncertain
+save before retrying a creation.
+
+`search_notes` always searches comment text, titles, sources and available
+media descriptions. Each hit has a `comment_count`. A matching comment
+passage has a `comment_id` and no note line or embed index. Pass
+`include_comments: true` on search, file and daily reads (including bulk),
+daily listings, `find_notes`, `list_recent_notes`, `get_outline`, `read_section`,
+`get_note_info` or `get_note_context` for a separate `comments` page per
+note. This preview includes up to four entries. Continue with `list_comments`
+using the returned offset. Source text, revisions, headings, tasks, links and
+note change history stay independent of annotations.
+
+During normal operation, comments follow the same inferred moves as
+`list_changes`. While the four-second window settles, `pending_rename` can
+be true. Confirmed deletions leave reviewable orphans, even if a new note
+later reuses the path. After downtime or journal overflow a missing path can
+be recovered only from a unique, nonempty exact revision. Rename detection
+is heuristic. A delete and replacement between scans can look like an edit.
+
+The limits are 128 UTF-8 bytes for source, 256 for title and 16 KiB for
+body. Each note allows 64 comments. Each vault allows 4,096 including
+orphans, subject to a 6 MiB serialized budget with extra room for moves.
+The single reader stores a nonexpiring snapshot per configured vault name.
+Protect and back up the Redis claim. Clearing it loses comments. Renaming
+a configured vault changes its storage namespace.
+
+Both analysis switches are opt-in. They reuse each vault's existing media
+providers, safety checks, caches and limits. Video analysis also enables
+configured video metadata lookup for comments. Any caller can trigger
+external requests and charges when enabled. Check `capabilities` in a
+comment response for effective settings and `media` for counts. Poll
+`get_comment` while `pending` is positive. Ready, skipped, deferred and
+failed items are counted separately. Deleting a comment removes its search
+passages without purging shared provider caches.
 
 ### Vault path rules
 
@@ -1002,7 +1077,7 @@ storage class provisions 2 GiB on the Docker Desktop cluster.
 
 The [cache library](crates/obsidian-cache/src) stores descriptions from
 [optional image analysis](#optional-image-analysis) and expiring
-[video metadata](#optional-video-metadata). Notes, image bytes
+[video metadata](#optional-video-metadata), plus persistent [agent comments](#agent-comments). Notes, image bytes
 and the text index stay outside Redis.
 
 Set `invalidateImageCacheOnSettingsChange` at the top level of
@@ -1461,8 +1536,12 @@ gateway=$(cygpath -am tools/toolkit_gateway.py)
 The [Gateway launcher](tools/toolkit_gateway.py) uses `obsidian-mcp:*` and
 an explicit list of seven Kubernetes tools. Docker's `--tools` takes precedence
 over profile tool selections. The wildcard exposes **every** tool on the
-Obsidian server. The smoke tests check read-only annotations, but the Gateway
-does not enforce them. Review the wildcard before adding any write tools.
+Obsidian server, including the four Redis comment mutations. The worker
+checks their annotations during schema discovery. The Gateway does not
+enforce them. Set `comments.enabled: false` to disable comment access.
+When upgrading from a worker that required every tool to be read-only,
+run `python -I -B tools/tunnel_service.py restart` once after deployment
+to load the new discovery check.
 
 The Gateway starts with `--watch=false` and can keep advertising old tool
 definitions across reader upgrades. ChatGPT's **Refresh** queries that same
