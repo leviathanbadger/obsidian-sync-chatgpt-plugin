@@ -367,9 +367,10 @@ impl State {
         for p in &doc.metadata.comments {
             if p.version == c.version {
                 for i in 0..p.images.len() {
-                    let (status, text) =
-                        self.image_description(&file, &doc.metadata.revision, image + i)?;
-                    media.image(i, status, text);
+                    media.image(
+                        i,
+                        self.image_description(&file, &doc.metadata.revision, image + i)?,
+                    );
                 }
                 for (i, v) in p.videos.iter().enumerate() {
                     let (status, text, reason) = self.media_video(&file, video + i, &v.id);

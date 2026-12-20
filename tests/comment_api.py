@@ -1,0 +1,133 @@
+"""Exercise the comment API with a disposable reader, Unix-socket Redis and fake credentials."""
+from contextlib import ExitStack
+import hashlib
+from pathlib import Path
+import re
+import struct
+import tempfile
+import time
+
+from helm_sidecars import fixture_png
+from smoke import LocalMcp, docker
+
+
+def seed(redis, png):
+    digest = hashlib.sha256()
+    for part in (b"image-content", b"Fixture", png):
+        digest.update(struct.pack(">Q", len(part)))
+        digest.update(part)
+    assert docker("exec", redis, "redis-cli", "-s", "/data/cache.sock", "SET",
+                  "obsidian:result:v1:" + digest.hexdigest(), "ready:iridescent quartz") == "OK"
+
+
+def exercise():
+    with ExitStack() as cleanup:
+        root = Path(cleanup.enter_context(tempfile.TemporaryDirectory()))
+        vault = root / "vaults" / "Fixture"
+        (vault / ".obsidian").mkdir(parents=True)
+        (root / "vaults" / "Other" / ".obsidian").mkdir(parents=True)
+        path = "Anchor.md"
+        for name in ("Fixture", "Other"):
+            (root / "vaults" / name / path).write_text("Original note", encoding="utf8")
+        (root / "config.yaml").write_text("""vaults: [Fixture, Other]
+comments: {imageAnalysis: true}
+invalidateImageCacheOnSettingsChange: false
+openaiApiKeyFile: /run/fixture
+imageAnalysis:
+  Fixture: {provider: openai, model: gpt-4.1-mini}
+""", encoding="utf8")
+        (root / "key").write_text("synthetic-placeholder", encoding="utf8")
+        png = fixture_png()
+        (vault / "sample.png").write_bytes(png)
+        chart = Path(__file__).resolve().parents[1] / "charts/obsidian-mcp/values.yaml"
+        image = re.search(r"image: (redis:\S+)", chart.read_text(encoding="utf8"))[1]
+        redis = docker("run", "--rm", "-d", "--network=none", image, "redis-server", "--port", "0",
+                       "--unixsocket", "/data/cache.sock", "--unixsocketperm", "777")
+        cleanup.callback(docker, "stop", "-t", "2", redis)
+        seed(redis, png)
+        reader = docker("run", "--rm", "-d", "--read-only", "--cap-drop=ALL",
+                        "--security-opt=no-new-privileges", "-p", "127.0.0.1::8765",
+                        "-e", "MCP_BIND_IP=0.0.0.0", "-e", "OBSIDIAN_CACHE_SOCKET=/data/cache.sock",
+                        "--volumes-from", redis + ":ro",
+                        "--mount", f"type=bind,source={root / 'config.yaml'},target=/etc/obsidian-mcp/config.yaml,readonly",
+                        "--mount", f"type=bind,source={root / 'key'},target=/run/fixture,readonly",
+                        "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly",
+                        "obsidian-mcp:comment-qa")
+        cleanup.callback(docker, "stop", "-t", "3", reader)
+
+        def connect():
+            test = LocalMcp()
+            cleanup.callback(test.doCleanups)
+            return test.connect_mcp(int(docker("port", reader, "8765/tcp").rsplit(":", 1)[1]), timeout=40)
+
+        call = connect()
+
+        def read(tool, vault="Fixture", **args):
+            reply = call(tool, vault=vault, **args)
+            assert not reply.get("isError"), reply
+            return reply["structuredContent"]
+
+        def check_error(tool, code, **args):
+            reply = call(tool, vault="Fixture", **args)
+            assert reply.get("isError"), reply
+            error = reply["structuredContent"]["error"]
+            assert error["code"] == code and isinstance(error["retryable"], bool), error
+            return error
+
+        initial = read("list_comments")["change_cursor"]
+        args = dict(path=path, title="Fixture", source="agent", body="baseline", idempotency_key="unique")
+        original = read("create_comment", **args)["comment"]
+        assert read("create_comment", **args)["comment"] == original
+        assert read("create_comment", vault="Other", **args)["comment"]["id"] != original["id"]
+        check_error("create_comment", "idempotency_conflict", **dict(args, body="different"))
+        check_error("list_comments", "invalid_field", offset=-1)
+        error = check_error("create_comment", "limit_exceeded", **dict(args, title="é" * 129))
+        assert (error["field"], error["actual"], error["limit"]) == ("title", 258, 256)
+        check_error("get_comment", "comment_not_found", comment_id="absent")
+        key = dict(comment_id=original["id"], expected_version=original["version"])
+        assert read("update_comment", **key, title="Fixture")["comment"] == original
+        page = read("list_comments", path=path, limit=1)
+        read("update_comment", **key, title="Updated")
+        check_error("get_comment", "version_conflict", include_analysis=True, **key)
+        check_error("update_comment", "version_conflict", title="again", **key)
+        check_error("list_comments", "snapshot_changed", path=path, offset=1, snapshot=page["snapshot"])
+        for n in range(3):
+            read("create_comment", **dict(args, idempotency_key=str(n)))
+        body = "![](missing.png) ![](missing.png) ![](missing.png) ![](missing.png) " \
+               "![](sample.png) ![](data:image/png;base64,YmFk) ![](sample.png)"
+        fifth = read("create_comment", **dict(args, body=body, idempotency_key="media"))["comment"]
+        media_key = dict(comment_id=fifth["id"], expected_version=fifth["version"], include_analysis=True)
+        first = read("get_comment", **media_key, max_wait_seconds=10)["media"]
+        assert all(i["reason"] and not i["retryable"] for i in first["analysis"])
+        second = read("get_comment", **media_key, analysis_offset=first["next_analysis_offset"])["media"]
+        assert [i["status"] for i in second["analysis"]] == ["ready", "failed", "ready"], second
+        assert second["analysis"][1]["reason"] == "invalid_image" and not second["analysis"][1]["retryable"]
+        hit, = read("search_notes", phrase="quartz", include_comments=True, include_analysis=True)["results"]
+        assert hit["matching_comment"] == fifth and fifth not in hit["comments"]["comments"]
+        match = hit["match"]
+        assert match["comment_version"] == fifth["version"] and match["origin"] == "comment_media_analysis"
+        assert match["media_index"] == match["analysis_offset"] == 4 and hit["image_index"] is None
+        assert not read("search_notes", query="quartz", source="note_text")["results"]
+        selected = read("list_comments", comment_ids=[original["id"], fifth["id"]])
+        assert selected["total"] == 2
+        analysis = read("read_file", path=path, include_comments=True, include_analysis=True)["analysis"]
+        cursor = read("list_comments")["change_cursor"]
+        read("delete_comment", comment_id=original["id"])
+        check_error("read_file", "snapshot_changed", path=path, include_analysis=True, include_comments=True,
+                    analysis_snapshot=analysis["snapshot"])
+        check_error("list_comment_changes", "cursor_expired", cursor="obsolete")
+        tombstone, = read("list_comment_changes", cursor=cursor)["changes"]
+        assert tombstone["kind"] == "deleted" and tombstone["comment_id"] == original["id"]
+        docker("restart", "-t", "4", reader)
+        call = connect()
+        replay = read("create_comment", **args)
+        assert replay["replayed"] and replay["comment"] == original
+        assert read("list_comments")["total"] == 4
+        assert len(read("list_comment_changes", cursor=initial)["changes"]) == 7
+        assert read("get_comment", **media_key, max_wait_seconds=10)["media"]["ready"] == 2
+        assert (vault / path).read_text(encoding="utf8") == "Original note"
+        print("Comment receipts, errors, snapshots, provenance, media and restart checks passed.")
+
+
+if __name__ == "__main__":
+    exercise()

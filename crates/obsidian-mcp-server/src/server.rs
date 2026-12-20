@@ -1,3 +1,4 @@
+mod diagnostics;
 mod health;
 mod media;
 mod metrics;
@@ -780,9 +781,15 @@ impl ServerHandler for Server {
                 .and_then(|args| args.get("vault"));
             metrics.begin(tool, vault)
         });
-        let response = router
-            .call(ToolCallContext::new(self, request, context))
-            .await;
+        let comments = diagnostics::comment_tool(&request.name);
+        let response = if let Some(error) = diagnostics::validate(&request, comments) {
+            Ok(error.into())
+        } else {
+            let result = router
+                .call(ToolCallContext::new(self, request, context))
+                .await;
+            diagnostics::normalize(result, comments)
+        };
         if let Some(call) = measurement {
             let ok = matches!(
                 &response,

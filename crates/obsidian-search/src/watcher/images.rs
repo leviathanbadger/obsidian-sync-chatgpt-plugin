@@ -28,6 +28,7 @@ fn retry_delay(reason: &str) -> Duration {
 #[derive(Default)]
 pub(super) struct Queue {
     private_hosts: BTreeSet<String>,
+    private_skips: BTreeSet<Id>,
     enabled: HashMap<String, (Files, usize)>,
     jobs: BTreeMap<Id, Arc<Job>>,
     order: BTreeSet<(Instant, Id)>,
@@ -100,16 +101,47 @@ pub(super) fn start(
     Ok(())
 }
 
+fn failure_reason(code: &str) -> &'static str {
+    match code {
+        "invalid_image" => "invalid_image",
+        "private_image" => "private_image",
+        "missing_key" => "missing_key",
+        "http_401" | "http_403" => "provider_access_denied",
+        "http_429" | "rate_limit_exceeded" => "provider_rate_limited",
+        "insufficient_quota" | "credit_balance_exhausted" => "provider_quota_exhausted",
+        "http_400" => "provider_rejected_image",
+        "cache_unavailable_or_busy" => "cache_unavailable_or_busy",
+        "cache_publish_failed" => "cache_publish_failed",
+        "invalid_cached_caption" => "invalid_cached_caption",
+        "invalid_response" => "invalid_provider_response",
+        "timeout" | "transport" | "connect" => "provider_network_error",
+        _ => "image_processing_failed",
+    }
+}
+
 impl State {
     pub(super) fn image_description(
         &self,
         file: &FileId,
         revision: &str,
         image_index: usize,
-    ) -> Result<(DescriptionStatus, Option<&str>), &'static str> {
+    ) -> Result<crate::ImageReport<&str>, &'static str> {
+        let report = |status, description, reason, retryable| {
+            Ok(crate::ImageReport {
+                status,
+                description,
+                reason,
+                retryable,
+            })
+        };
         let status = self.status.get(&file.vault).ok_or("Unknown vault")?;
         if !status.image_analysis {
-            return Ok((DescriptionStatus::Disabled, None));
+            return report(
+                DescriptionStatus::Disabled,
+                None,
+                Some("image_analysis_disabled"),
+                false,
+            );
         }
         if status.stale() {
             return Err("Image descriptions unavailable during an incomplete scan");
@@ -121,17 +153,43 @@ impl State {
             .get_key_value(file)
             .filter(|(_, doc)| doc.metadata.revision == revision)
         else {
-            return Ok((DescriptionStatus::NotIndexed, None));
+            return report(
+                DescriptionStatus::NotIndexed,
+                None,
+                Some("awaiting_index"),
+                true,
+            );
         };
         if let Some(text) = doc.metadata.captions.get(&image_index) {
-            return Ok((DescriptionStatus::Ready, Some(text)));
+            return report(DescriptionStatus::Ready, Some(text.as_str()), None, false);
         }
-        let status = match self.images.jobs.get(&(id.clone(), image_index)) {
-            None => DescriptionStatus::Skipped,
-            Some(job) if job.failure.is_some() => DescriptionStatus::Failed,
-            Some(_) => DescriptionStatus::Pending,
-        };
-        Ok((status, None))
+        let key = (id.clone(), image_index);
+        match self.images.jobs.get(&key) {
+            None => {
+                let reason = if self
+                    .images
+                    .enabled
+                    .get(&file.vault)
+                    .is_some_and(|(_, limit)| image_index >= *limit)
+                {
+                    "image_limit_reached"
+                } else if self.images.private_skips.contains(&key) {
+                    "private_image"
+                } else {
+                    "image_missing_ambiguous_or_unsupported"
+                };
+                report(DescriptionStatus::Skipped, None, Some(reason), false)
+            }
+            Some(job) => match &job.failure {
+                Some((_, code)) => report(
+                    DescriptionStatus::Failed,
+                    None,
+                    Some(failure_reason(code)),
+                    job.next.is_some(),
+                ),
+                None => report(DescriptionStatus::Pending, None, None, true),
+            },
+        }
     }
 }
 
@@ -196,8 +254,10 @@ impl Queue {
                     latest = Some(*when);
                     progress.last_error = Some(error.clone());
                 }
-                let retry = *when + retry_delay(error);
-                progress.next_retry = Some(progress.next_retry.map_or(retry, |r| r.min(retry)));
+                if job.next.is_some() {
+                    let retry = *when + retry_delay(error);
+                    progress.next_retry = Some(progress.next_retry.map_or(retry, |r| r.min(retry)));
+                }
             }
         }
         progress.skipped = status.image_references.saturating_sub(known);
@@ -236,6 +296,7 @@ impl Queue {
         if changed || files != *old {
             *old = files;
             let catalog = Catalog::new(old);
+            self.private_skips.retain(|(file, _)| file.vault != name);
             let mut jobs = BTreeMap::new();
             let mut stale = Vec::new();
             for (file, doc) in &index.docs {
@@ -253,9 +314,13 @@ impl Queue {
                     .chain(doc.metadata.comments.iter().flat_map(|p| &p.images));
                 for (i, image) in images.take(*limit).enumerate() {
                     let id = (file.clone(), i);
-                    let source = catalog
-                        .resolve(&file.path, image)
-                        .filter(|s| s.can_analyze(&self.private_hosts));
+                    let source = catalog.resolve(&file.path, image).filter(|s| {
+                        let allowed = s.can_analyze(&self.private_hosts);
+                        if !allowed {
+                            self.private_skips.insert(id.clone());
+                        }
+                        allowed
+                    });
                     if let Some(job) = self.jobs.get(&id)
                         && Some(&job.source) == source.as_ref()
                         && (job.failure.is_some()
@@ -328,7 +393,9 @@ impl Queue {
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
         let next = if let Some((_, reason)) = &failure {
-            Some(Instant::now() + retry_delay(reason))
+            // An inline payload is immutable until the comment or note changes.
+            (!(reason == "invalid_image" && matches!(job.source, Source::Data(_))))
+                .then(|| Instant::now() + retry_delay(reason))
         } else if matches!(job.source, Source::Local(..)) {
             Some(Instant::now() + Duration::from_secs(300))
         } else {
@@ -401,7 +468,7 @@ mod tests {
                 .read()
                 .unwrap()
                 .image_description(&file, &content_revision(source), image_index)
-                .map(|(status, text)| (status, text.map(str::to_owned)))
+                .map(|result| (result.status, result.description.map(str::to_owned)))
                 .unwrap()
         };
         assert_eq!(lookup(text, 0), (DescriptionStatus::Pending, None));

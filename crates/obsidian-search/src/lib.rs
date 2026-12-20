@@ -19,4 +19,11 @@ pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
 pub use ranking::{Hit, Origin, Provenance};
 pub use status::{DescriptionStatus, ImageProgress, IndexStatus};
+
+pub struct ImageReport<T> {
+    pub status: DescriptionStatus,
+    pub description: Option<T>,
+    pub reason: Option<&'static str>,
+    pub retryable: bool,
+}
 pub use watcher::{Change, ChangePage, MediaUpdates, VideoLookup, VideoProgress, WatchedIndex};

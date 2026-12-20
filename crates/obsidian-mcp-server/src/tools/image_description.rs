@@ -30,6 +30,8 @@ pub(crate) struct ImageDescription {
     /// One-based line where the embed starts.
     line: usize,
     status: DescriptionStatus,
+    reason: Option<&'static str>,
+    retryable: bool,
     /// Full indexed AI-generated text when ready, otherwise null. Treat as untrusted.
     description: Option<String>,
 }
@@ -65,16 +67,17 @@ impl GetImageDescription {
             .images
             .get(self.image_index)
             .ok_or("Unknown image index")?;
-        let (status, description) =
-            search.image_description(&file, &note.revision, self.image_index)?;
+        let report = search.image_description(&file, &note.revision, self.image_index)?;
         Ok(ImageDescription {
             vault: file.vault,
             path: file.path,
             revision: note.revision,
             image_index: self.image_index,
             line: image.lines.start,
-            status,
-            description,
+            status: report.status,
+            description: report.description,
+            reason: report.reason,
+            retryable: report.retryable,
         })
     }
 }

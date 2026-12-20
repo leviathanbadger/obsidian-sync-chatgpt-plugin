@@ -255,10 +255,15 @@ impl WatchedIndex {
         file: &FileId,
         revision: &str,
         image_index: usize,
-    ) -> Result<(crate::DescriptionStatus, Option<String>), &'static str> {
+    ) -> Result<crate::ImageReport<String>, &'static str> {
         let state = self.state.read().map_err(|_| "Search index unavailable")?;
-        let (status, text) = state.image_description(file, revision, image_index)?;
-        Ok((status, text.map(str::to_owned)))
+        let report = state.image_description(file, revision, image_index)?;
+        Ok(crate::ImageReport {
+            description: report.description.map(str::to_owned),
+            status: report.status,
+            reason: report.reason,
+            retryable: report.retryable,
+        })
     }
 
     pub fn sync_progress(

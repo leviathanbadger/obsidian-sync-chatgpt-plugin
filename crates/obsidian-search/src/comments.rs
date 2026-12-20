@@ -65,6 +65,9 @@ pub struct Analysis {
     /// Full untrusted AI-generated text when available. Metadata-only videos have no AI text.
     description: Option<String>,
     reason: Option<&'static str>,
+    /// For non-ready media, whether another lookup can benefit from scheduled work.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retryable: Option<bool>,
 }
 
 impl Analysis {
@@ -96,9 +99,9 @@ impl Media {
         }
     }
 
-    pub(crate) fn image(&mut self, i: usize, status: crate::DescriptionStatus, text: Option<&str>) {
+    pub(crate) fn image(&mut self, i: usize, report: crate::ImageReport<&str>) {
         use crate::DescriptionStatus as Image;
-        let status = match status {
+        let status = match report.status {
             Image::Pending => MediaStatus::Pending,
             Image::Ready => MediaStatus::Ready,
             Image::Failed => MediaStatus::Failed,
@@ -106,7 +109,14 @@ impl Media {
             Image::Disabled => MediaStatus::Disabled,
             Image::Skipped => MediaStatus::Skipped,
         };
-        self.record(Kind::Image, i, status, text, None);
+        self.push(
+            Kind::Image,
+            i,
+            status,
+            report.description,
+            report.reason,
+            report.retryable,
+        );
     }
 
     pub(crate) fn record(
@@ -116,6 +126,26 @@ impl Media {
         status: MediaStatus,
         description: Option<&str>,
         reason: Option<&'static str>,
+    ) {
+        let retryable = matches!(
+            status,
+            MediaStatus::Pending
+                | MediaStatus::Retrying
+                | MediaStatus::NotIndexed
+                | MediaStatus::Failed
+                | MediaStatus::Deferred
+        );
+        self.push(kind, index, status, description, reason, retryable);
+    }
+
+    fn push(
+        &mut self,
+        kind: Kind,
+        index: usize,
+        status: MediaStatus,
+        description: Option<&str>,
+        reason: Option<&'static str>,
+        retryable: bool,
     ) {
         let position = self.total();
         match status {
@@ -138,7 +168,16 @@ impl Media {
                     index,
                     status,
                     description: description.map(str::to_owned),
-                    reason,
+                    reason: reason.or(match status {
+                        MediaStatus::Disabled => Some("analysis_disabled"),
+                        MediaStatus::Skipped => Some("unsupported_or_untracked_media"),
+                        MediaStatus::Failed | MediaStatus::FailedPermanently => {
+                            Some("media_processing_failed")
+                        }
+                        _ => None,
+                    }),
+                    retryable: (!matches!(status, MediaStatus::Ready | MediaStatus::MetadataOnly))
+                        .then_some(retryable),
                 });
             } else {
                 self.next_analysis_offset.get_or_insert(position);

@@ -47,8 +47,7 @@ impl WatchedIndex {
                 };
                 media.record(Kind::Video, i, status, text, reason);
             } else {
-                let (status, text) = state.image_description(file, revision, i)?;
-                media.image(i, status, text);
+                media.image(i, state.image_description(file, revision, i)?);
             }
         }
         let mut items = media.analysis.unwrap_or_default();
