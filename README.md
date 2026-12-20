@@ -10,6 +10,10 @@ local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
 
+The [Vault Companion desktop plugin](obsidian-plugin/README.md) adds a note
+details button, image shortcuts and optional MCP matches to Obsidian Search.
+It can review and delete agent comments without editing notes.
+
 ## Local access
 
 A Windows port-forward publishes the Helm reader's Streamable HTTP at `http://127.0.0.1:8765/mcp`.
