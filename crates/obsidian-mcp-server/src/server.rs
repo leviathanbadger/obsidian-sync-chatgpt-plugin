@@ -782,13 +782,20 @@ impl ServerHandler for Server {
             metrics.begin(tool, vault)
         });
         let comments = diagnostics::comment_tool(&request.name);
+        let keyed_create = (request.name == "create_comment").then(|| {
+            request
+                .arguments
+                .as_ref()
+                .and_then(|a| a.get("idempotency_key"))
+                .is_some_and(serde_json::Value::is_string)
+        });
         let response = if let Some(error) = diagnostics::validate(&request, comments) {
             Ok(error.into())
         } else {
             let result = router
                 .call(ToolCallContext::new(self, request, context))
                 .await;
-            diagnostics::normalize(result, comments)
+            diagnostics::normalize(result, comments, keyed_create)
         };
         if let Some(call) = measurement {
             let ok = matches!(

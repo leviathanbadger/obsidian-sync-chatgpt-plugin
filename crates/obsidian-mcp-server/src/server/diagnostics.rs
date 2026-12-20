@@ -38,12 +38,18 @@ fn limit(field: &str, actual: u64, allowed: u64, unit: &str) -> Value {
 }
 
 pub(super) fn validate(request: &CallToolRequestParams, comments: bool) -> Option<CallToolResult> {
-    if !comments {
-        return None;
-    }
     let name = request.name.as_ref();
     let args = request.arguments.as_ref()?;
     let fail = |v| Some(CallToolResult::structured_error(v));
+    if !comments {
+        if args
+            .get("analysis_offset")
+            .is_some_and(|v| !v.is_null() && !v.is_u64())
+        {
+            return fail(invalid("analysis_offset", "Use a nonnegative integer."));
+        }
+        return None;
+    }
     for (field, max) in [
         ("source", 128),
         ("title", 256),
@@ -108,6 +114,21 @@ pub(super) fn validate(request: &CallToolRequestParams, comments: bool) -> Optio
             ));
         }
     }
+    let required: &[&str] = match name {
+        "create_comment" => &["vault", "path", "source", "title", "body"],
+        "reattach_comment" => &["vault", "comment_id", "path"],
+        "update_comment" | "get_comment" | "delete_comment" => &["vault", "comment_id"],
+        _ => &["vault"],
+    };
+    for field in required {
+        if !args
+            .get(*field)
+            .and_then(Value::as_str)
+            .is_some_and(|s| !s.trim().is_empty())
+        {
+            return fail(invalid(field, "Supply a nonblank string."));
+        }
+    }
     None
 }
 
@@ -170,7 +191,11 @@ fn classify(message: &str) -> Value {
 }
 
 type Response = Result<CallToolResponse, rmcp::ErrorData>;
-pub(super) fn normalize(response: Response, comments: bool) -> Response {
+pub(super) fn normalize(
+    response: Response,
+    comments: bool,
+    keyed_create: Option<bool>,
+) -> Response {
     let message = match &response {
         Ok(CallToolResponse::Complete(result)) if result.is_error == Some(true) => result
             .content
@@ -184,7 +209,24 @@ pub(super) fn normalize(response: Response, comments: bool) -> Response {
         || message.starts_with("Analysis snapshot changed")
         || message.starts_with("Comment changed during the read")
     {
-        return Ok(CallToolResult::structured_error(classify(message)).into());
+        let mut failure = classify(message);
+        // A sync transition after persistence can also conceal a successful
+        // create. Only a keyed replay is safe when the outcome is ambiguous.
+        if let Some(keyed) = keyed_create
+            && matches!(
+                failure["error"]["code"].as_str(),
+                Some("commit_unconfirmed" | "vault_unavailable")
+            )
+        {
+            failure["error"]["retryable"] = keyed.into();
+            failure["error"]["message"] = if keyed {
+                "Retry with the same idempotency key and identical arguments."
+            } else {
+                "The create may have succeeded. Check list_comments before retrying."
+            }
+            .into();
+        }
+        return Ok(CallToolResult::structured_error(failure).into());
     }
     response
 }

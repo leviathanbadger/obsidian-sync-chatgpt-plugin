@@ -597,6 +597,23 @@ mod tests {
         assert!(comment.path.is_none() && !comment.pending_rename);
         assert_eq!(comment.previous_path.as_deref(), Some("Moved.md"));
         assert_eq!(comment.id, c.id);
+        assert_eq!(
+            comment.orphan_reason.as_deref(),
+            Some("no_unique_revision_match")
+        );
+        let changes = book.history.page("A", None, 5).unwrap();
+        assert_eq!(
+            changes
+                .changes
+                .iter()
+                .map(|e| e.kind.as_str())
+                .collect::<Vec<_>>(),
+            ["created", "renamed", "orphaned"]
+        );
+        assert_eq!(
+            changes.changes.last().unwrap().reason,
+            comment.orphan_reason
+        );
     }
 
     #[test]

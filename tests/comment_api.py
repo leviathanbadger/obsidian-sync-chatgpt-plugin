@@ -44,6 +44,10 @@ imageAnalysis:
         redis = docker("run", "--rm", "-d", "--network=none", image, "redis-server", "--port", "0",
                        "--unixsocket", "/data/cache.sock", "--unixsocketperm", "777")
         cleanup.callback(docker, "stop", "-t", "2", redis)
+        for _ in range(50):
+            if docker("exec", redis, "sh", "-c", "test ! -S /data/cache.sock || echo ready"):
+                break
+            time.sleep(0.1)
         seed(redis, png)
         reader = docker("run", "--rm", "-d", "--read-only", "--cap-drop=ALL",
                         "--security-opt=no-new-privileges", "-p", "127.0.0.1::8765",
@@ -126,7 +130,37 @@ imageAnalysis:
         assert len(read("list_comment_changes", cursor=initial)["changes"]) == 7
         assert read("get_comment", **media_key, max_wait_seconds=10)["media"]["ready"] == 2
         assert (vault / path).read_text(encoding="utf8") == "Original note"
-        print("Comment receipts, errors, snapshots, provenance, media and restart checks passed.")
+        # Force Redis to reject writes only in this disposable instance.
+        redis_cli = ("exec", redis, "redis-cli", "-s", "/data/cache.sock")
+        blocked = dict(args, idempotency_key="storage-failure")
+        try:
+            docker(*redis_cli, "CONFIG", "SET", "maxmemory", "1")
+            assert check_error("create_comment", "commit_unconfirmed", **blocked)["retryable"]
+        finally:
+            docker(*redis_cli, "CONFIG", "SET", "maxmemory", "0")
+
+        def eventually(action):
+            deadline = time.monotonic() + 25
+            while time.monotonic() < deadline:
+                if value := action():
+                    return value
+                time.sleep(0.25)
+            raise AssertionError("Fixture did not reconcile")
+
+        eventually(lambda: read("get_index_status")["comments"]["loaded"])
+        recovered = read("create_comment", **blocked)
+        assert read("create_comment", **blocked)["comment"] == recovered["comment"]
+        move_cursor = read("list_comments")["change_cursor"]
+        (vault / path).rename(vault / "Moved.md")
+        eventually(lambda: read("get_comment", comment_id=fifth["id"])["comment"]["path"] == "Moved.md")
+        (vault / "Moved.md").unlink()
+        orphans = eventually(lambda: read("list_orphan_comments")["comments"])
+        assert len(orphans) == 5 and all(c["orphan_reason"] for c in orphans)
+        changes = read("list_comment_changes", cursor=move_cursor)["changes"]
+        assert {e["kind"] for e in changes} >= {"renamed", "orphaned"}
+        assert all(e["new_path"] == "Moved.md" for e in changes if e["kind"] == "renamed")
+        assert all(e["old_path"] == "Moved.md" for e in changes if e["kind"] == "orphaned")
+        print("Comment replay, outage, errors, snapshots, provenance, media, move and restart checks passed.")
 
 
 if __name__ == "__main__":
