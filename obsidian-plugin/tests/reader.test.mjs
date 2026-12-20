@@ -1,22 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
-import { build } from "esbuild";
+import { load } from "./load.mjs";
 import { once } from "node:events";
 
-async function load(file) {
-  const { outputFiles } = await build({
-    entryPoints: ["src/" + file + ".ts"],
-    platform: "node",
-    bundle: true,
-    format: "esm",
-    write: false,
-  });
-  return import(
-    "data:text/javascript;base64," +
-      Buffer.from(outputFiles[0].contents).toString("base64")
-  );
-}
 const { Reader, validPort } = await load("client");
 const { highlight } = await load("highlight");
 

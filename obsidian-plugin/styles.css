@@ -86,6 +86,26 @@
   color: var(--text-muted);
   font-size: var(--font-ui-small);
 }
+.vc-comment {
+  width: 100%;
+  overflow-x: auto;
+  user-select: text;
+  line-height: var(--line-height-normal);
+}
+.vc-comment > :first-child {
+  margin-top: 0;
+}
+.vc-comment > :last-child {
+  margin-bottom: 0;
+}
+.vc-comment img {
+  max-width: 100%;
+  object-fit: contain;
+}
+.vc-comment .vc-unresolved {
+  color: var(--text-muted);
+  text-decoration: underline dotted;
+}
 .vc-prose {
   white-space: pre-wrap;
   line-height: var(--line-height-normal);

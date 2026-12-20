@@ -7,6 +7,7 @@ import {
   setIcon,
   setTooltip,
 } from "obsidian";
+import { renderComment } from "./comment";
 import { Reader, errorText } from "./client";
 import type { Comment, Outline, ImageRef, VideoRef } from "./types";
 import { findImage, revision, type Focus, type Tab } from "./selection";
@@ -410,7 +411,27 @@ export class Review extends Modal {
         " · Updated " +
         date(item.updated_at),
     );
-    prose(card, item.body);
+    renderComment(
+      card,
+      item.body,
+      this.app,
+      this.file,
+      (file, subpath, newTab) => {
+        if (signal.aborted) return;
+        if (
+          item.path !== this.file.path ||
+          this.app.vault.getFileByPath(file.path) !== file
+        ) {
+          new Notice("Refresh note details before following this link.");
+          return;
+        }
+        this.close();
+        this.app.workspace
+          .getLeaf(newTab)
+          .openFile(file, { eState: { subpath } })
+          .catch(() => new Notice("Could not open the linked file."));
+      },
+    );
     const hit = this.focus?.id === item.id ? this.focus.provenance : undefined;
     if (
       hit?.analysis_offset != null &&

@@ -29,7 +29,12 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
   note details** in the command palette. A pair of speech bubbles indicates
   attached comments. The tooltip gives the count. Opening a file, refreshing
   details and a minute timer update the indicator.
-- **Comments** shows titles, self-reported sources, timestamps and plain text.
+- **Comments** renders Markdown bodies beneath plain titles, self-reported
+  sources and timestamps. Relative links, wikilinks and image embeds use the
+  attached note as their source. Follow a link to open an existing vault file.
+  Missing targets stay inactive. Local raster images display inline. External
+  media appear as links you can choose to open. HTML and code blocks stay
+  inert and community plugin processors do not run on comments.
   **Check attached media** loads descriptions for media in that comment.
   The trash button asks for confirmation. Deletion affects every client of the
   server. A changed version requires a refresh. There are no create, edit or
