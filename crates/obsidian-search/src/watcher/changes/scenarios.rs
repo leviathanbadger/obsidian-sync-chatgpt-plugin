@@ -160,6 +160,26 @@ fn duplicates_close_competitors_and_different_daily_dates_stay_separate() {
 }
 
 #[test]
+fn a_new_note_can_move_before_its_creation_is_published() {
+    let mut f = Fixture::default();
+    f.scan(0, &[]);
+    let start = f.baseline();
+    f.scan(1, &[("Original.md", Some("fresh"))]);
+    f.scan(3, &[("Original.md", None), ("Moved.md", Some("fresh"))]);
+    f.scan(5, &[]);
+    f.scan(7, &[]);
+    let page = f.page(&start, 10);
+    assert_eq!(page.changes.len(), 2);
+    assert_eq!(page.changes[0].kind, "created");
+    assert_eq!(page.changes[1].kind, "renamed");
+    assert_eq!(
+        page.changes[1].previous_path.as_deref(),
+        Some("Original.md")
+    );
+    assert_eq!(page.changes[1].path, "Moved.md");
+}
+
+#[test]
 fn expired_pairs_and_reused_paths_do_not_rewrite_history() {
     let mut f = Fixture::default();
     f.scan(0, &[("A.md", Some("note"))]);

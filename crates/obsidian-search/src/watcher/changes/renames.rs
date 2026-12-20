@@ -56,16 +56,37 @@ impl Best {
 }
 
 pub(super) fn reconcile(queue: &mut VecDeque<Waiting>, due: usize) {
+    let mut blocked_creation = vec![false; queue.len()];
     let mut paths = HashMap::new();
     let mut revisions = HashMap::<_, Vec<_>>::new();
     for (i, item) in queue.iter().enumerate() {
-        *paths.entry(&item.event.change.path).or_insert(0) += 1;
+        paths
+            .entry(&item.event.change.path)
+            .or_insert_with(Vec::new)
+            .push(i);
+    }
+    // A brand new note can be moved before its creation is published.
+    // Preserve that creation as its own event. Only the subsequent removal
+    // participates in matching. The opposite order is an ambiguous path reuse.
+    for indices in paths.values_mut() {
+        if let [created, removed] = indices.as_slice()
+            && queue[*created].event.change.kind == "created"
+            && queue[*removed].event.change.kind == "removed"
+        {
+            blocked_creation[*created] = true;
+            indices.remove(0);
+        }
+    }
+    for (i, item) in queue.iter().enumerate() {
+        if blocked_creation[i] {
+            continue;
+        }
         if item.candidate {
             revisions.entry(item.revision()).or_default().push(i);
         }
     }
     let mut pairs = Vec::new();
-    let mut blocked = vec![false; queue.len()];
+    let mut blocked = blocked_creation;
     blocked[..due].fill(true);
     let mut created = Vec::new();
     let mut removed = Vec::new();
@@ -74,7 +95,7 @@ pub(super) fn reconcile(queue: &mut VecDeque<Waiting>, due: usize) {
         // paired safely. Do not let them turn into unique matches as they age.
         if group
             .iter()
-            .any(|&i| paths[&queue[i].event.change.path] > 1)
+            .any(|&i| paths[&queue[i].event.change.path].len() > 1)
         {
             for &i in group {
                 blocked[i] = true;
