@@ -11,13 +11,13 @@ from helm_sidecars import fixture_png
 from smoke import LocalMcp, docker
 
 
-def seed(redis, png):
+def seed(redis, png, value="ready:iridescent quartz"):
     digest = hashlib.sha256()
     for part in (b"image-content", b"Fixture", png):
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
     assert docker("exec", redis, "redis-cli", "-s", "/data/cache.sock", "SET",
-                  "obsidian:result:v1:" + digest.hexdigest(), "ready:iridescent quartz") == "OK"
+                  "obsidian:result:v1:" + digest.hexdigest(), value) == "OK"
 
 
 def exercise():
@@ -102,7 +102,7 @@ imageAnalysis:
         fifth = read("create_comment", **dict(args, body=body, idempotency_key="media"))["comment"]
         media_key = dict(comment_id=fifth["id"], expected_version=fifth["version"], include_analysis=True)
         first = read("get_comment", **media_key, max_wait_seconds=10)["media"]
-        assert all(i["reason"] and not i["retryable"] for i in first["analysis"])
+        assert all(i["reason"] == "image_not_found_or_inaccessible" and not i["retryable"] for i in first["analysis"])
         second = read("get_comment", **media_key, analysis_offset=first["next_analysis_offset"])["media"]
         assert [i["status"] for i in second["analysis"]] == ["ready", "failed", "ready"], second
         assert second["analysis"][1]["reason"] == "invalid_image" and not second["analysis"][1]["retryable"]
@@ -122,12 +122,21 @@ imageAnalysis:
         check_error("list_comment_changes", "cursor_expired", cursor="obsolete")
         tombstone, = read("list_comment_changes", cursor=cursor)["changes"]
         assert tombstone["kind"] == "deleted" and tombstone["comment_id"] == original["id"]
+        # Model a pending reservation owned by a different analysis worker.
+        # The result becomes available while this reader is waiting to retry.
+        seed(redis, png, "pending:fixture")
+        waiting = read("create_comment", **dict(args, idempotency_key="waiting", body="![](sample.png)"))
+        waiting_key = dict(comment_id=waiting["comment"]["id"], include_analysis=True)
+        item, = read("get_comment", **waiting_key, max_wait_seconds=10)["media"]["analysis"]
+        assert item["retryable"] and item["reason"] == "cache_unavailable_or_busy"
+        seed(redis, png)
         docker("restart", "-t", "4", reader)
         call = connect()
         replay = read("create_comment", **args)
         assert replay["replayed"] and replay["comment"] == original
-        assert read("list_comments")["total"] == 4
-        assert len(read("list_comment_changes", cursor=initial)["changes"]) == 7
+        assert read("list_comments")["total"] == 5
+        assert read("get_comment", **waiting_key, max_wait_seconds=10)["media"]["ready"] == 1
+        assert len(read("list_comment_changes", cursor=initial)["changes"]) == 8
         assert read("get_comment", **media_key, max_wait_seconds=10)["media"]["ready"] == 2
         assert (vault / path).read_text(encoding="utf8") == "Original note"
         # Force Redis to reject writes only in this disposable instance.
@@ -155,7 +164,7 @@ imageAnalysis:
         eventually(lambda: read("get_comment", comment_id=fifth["id"])["comment"]["path"] == "Moved.md")
         (vault / "Moved.md").unlink()
         orphans = eventually(lambda: read("list_orphan_comments")["comments"])
-        assert len(orphans) == 5 and all(c["orphan_reason"] for c in orphans)
+        assert len(orphans) == 6 and all(c["orphan_reason"] for c in orphans)
         changes = read("list_comment_changes", cursor=move_cursor)["changes"]
         assert {e["kind"] for e in changes} >= {"renamed", "orphaned"}
         assert all(e["new_path"] == "Moved.md" for e in changes if e["kind"] == "renamed")

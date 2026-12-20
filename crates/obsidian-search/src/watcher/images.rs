@@ -28,7 +28,7 @@ fn retry_delay(reason: &str) -> Duration {
 #[derive(Default)]
 pub(super) struct Queue {
     private_hosts: BTreeSet<String>,
-    private_skips: BTreeSet<Id>,
+    skipped: BTreeMap<Id, &'static str>,
     enabled: HashMap<String, (Files, usize)>,
     jobs: BTreeMap<Id, Arc<Job>>,
     order: BTreeSet<(Instant, Id)>,
@@ -173,10 +173,12 @@ impl State {
                     .is_some_and(|(_, limit)| image_index >= *limit)
                 {
                     "image_limit_reached"
-                } else if self.images.private_skips.contains(&key) {
-                    "private_image"
                 } else {
-                    "image_missing_ambiguous_or_unsupported"
+                    self.images
+                        .skipped
+                        .get(&key)
+                        .copied()
+                        .unwrap_or("image_untracked")
                 };
                 report(DescriptionStatus::Skipped, None, Some(reason), false)
             }
@@ -296,7 +298,7 @@ impl Queue {
         if changed || files != *old {
             *old = files;
             let catalog = Catalog::new(old);
-            self.private_skips.retain(|(file, _)| file.vault != name);
+            self.skipped.retain(|(file, _), _| file.vault != name);
             let mut jobs = BTreeMap::new();
             let mut stale = Vec::new();
             for (file, doc) in &index.docs {
@@ -314,13 +316,14 @@ impl Queue {
                     .chain(doc.metadata.comments.iter().flat_map(|p| &p.images));
                 for (i, image) in images.take(*limit).enumerate() {
                     let id = (file.clone(), i);
-                    let source = catalog.resolve(&file.path, image).filter(|s| {
-                        let allowed = s.can_analyze(&self.private_hosts);
-                        if !allowed {
-                            self.private_skips.insert(id.clone());
+                    let source = match catalog.resolve_checked(&file.path, image) {
+                        Ok(source) if source.can_analyze(&self.private_hosts) => Some(source),
+                        skipped => {
+                            self.skipped
+                                .insert(id.clone(), skipped.err().unwrap_or("private_image"));
+                            None
                         }
-                        allowed
-                    });
+                    };
                     if let Some(job) = self.jobs.get(&id)
                         && Some(&job.source) == source.as_ref()
                         && (job.failure.is_some()

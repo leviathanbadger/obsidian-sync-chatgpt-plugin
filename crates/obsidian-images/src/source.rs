@@ -85,6 +85,7 @@ impl Picture {
                 };
                 let files = vault.snapshot().images;
                 Ok(unique_suffix(short, files.keys().map(String::as_str))
+                    .ok()
                     .and_then(|p| Self::read(vault, p)))
             }
             None => Ok(None),
@@ -143,13 +144,20 @@ impl<'a> Reference<'a> {
     }
 }
 
-fn unique_suffix<'a>(short: &str, names: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+fn unique_suffix<'a>(
+    short: &str,
+    names: impl Iterator<Item = &'a str>,
+) -> Result<&'a str, &'static str> {
     let mut candidates = names.filter(|name| {
         name.strip_suffix(short)
             .is_some_and(|dir| dir.ends_with('/'))
     });
-    let first = candidates.next()?;
-    candidates.next().is_none().then_some(first)
+    let first = candidates.next().ok_or("image_not_found_or_inaccessible")?;
+    if candidates.next().is_some() {
+        Err("ambiguous_image_path")
+    } else {
+        Ok(first)
+    }
 }
 
 /// Shared by all embeds in one indexing pass. Build the filename buckets
@@ -166,18 +174,25 @@ impl<'a> Catalog<'a> {
         }
     }
     pub fn resolve(&self, note: &str, image: &Image) -> Option<Source> {
-        let path = match Reference::parse(image)? {
-            Reference::Remote(url) => return Some(Source::Remote(url)),
-            Reference::Data(data) => return Some(Source::Data(data.clone())),
+        self.resolve_checked(note, image).ok()
+    }
+    /// Safe diagnostic codes only. No paths or provider URLs leave the resolver.
+    pub fn resolve_checked(&self, note: &str, image: &Image) -> Result<Source, &'static str> {
+        let path = match Reference::parse(image).ok_or("unsupported_image_reference")? {
+            Reference::Remote(url) => return Ok(Source::Remote(url)),
+            Reference::Data(data) => return Ok(Source::Data(data.clone())),
             Reference::Local(path) => path,
         };
-        let path = LinkPath::resolve(Some(note), &path)?;
+        if image_type(&path).is_none() {
+            return Err("unsupported_image_type");
+        }
+        let path = LinkPath::resolve(Some(note), &path).ok_or("invalid_image_path")?;
         for candidate in path.candidates() {
             if let Some(&stamp) = self.files.get(candidate) {
-                return Some(Source::Local(candidate.into(), stamp));
+                return Ok(Source::Local(candidate.into(), stamp));
             }
         }
-        let short = path.fallback?;
+        let short = path.fallback.ok_or("image_not_found_or_inaccessible")?;
         let names = self.names.get_or_init(|| {
             let mut names = std::collections::HashMap::<_, Vec<_>>::new();
             for name in self.files.keys() {
@@ -188,9 +203,11 @@ impl<'a> Catalog<'a> {
             }
             names
         });
-        let bucket = names.get(short.rsplit('/').next()?)?;
+        let bucket = names
+            .get(short.rsplit('/').next().unwrap())
+            .ok_or("image_not_found_or_inaccessible")?;
         let name = unique_suffix(short, bucket.iter().copied())?;
-        Some(Source::Local(name.into(), self.files[name]))
+        Ok(Source::Local(name.into(), self.files[name]))
     }
 }
 
@@ -244,6 +261,19 @@ mod tests {
         let v = &vaults["A"];
         let files = v.snapshot().images;
         let catalog = Catalog::new(&files);
+        for (target, reason) in [
+            ("a.png", "ambiguous_image_path"),
+            ("missing.png", "image_not_found_or_inaccessible"),
+            ("art.svg", "unsupported_image_type"),
+        ] {
+            let doc = Structure::parse(&format!("![]({target})"));
+            assert_eq!(
+                catalog
+                    .resolve_checked("Folder/Test.md", &doc.images[0])
+                    .err(),
+                Some(reason)
+            );
+        }
         let resolve = |target: &str| {
             let structure = Structure::parse(&format!("![]({target})"));
             let image = &structure.images[0];
