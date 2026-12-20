@@ -27,6 +27,7 @@ rustc-ice-*.txt
 #.idea/
 
 # Local vault names, host paths and runtime configuration
+/tools/deploy_obsidian_plugin.py
 /config.yaml
 /compose.override.yaml
 /values.local.yaml
