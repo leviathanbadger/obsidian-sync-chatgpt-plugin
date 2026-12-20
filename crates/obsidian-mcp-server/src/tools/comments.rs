@@ -1,6 +1,6 @@
 use obsidian_search::{
     WatchedIndex,
-    comments::{Capabilities, Comment, Edit, Media},
+    comments::{Capabilities, Changes, Comment, CreateKey, Edit, Media, Scope},
 };
 use obsidian_vaults::{Vault, is_markdown};
 use rmcp::schemars;
@@ -22,6 +22,8 @@ pub(crate) struct CommentResult {
     vault: String,
     comment: Comment,
     deleted: bool,
+    /// True for an earlier successful create. The returned version may now be historical.
+    replayed: bool,
     capabilities: Capabilities,
     /// Counts for all eligible media. Use get_comment with include_analysis for individual results.
     media: Media,
@@ -32,6 +34,7 @@ fn result(
     vault: &str,
     comment: Comment,
     deleted: bool,
+    replayed: bool,
 ) -> Result<CommentResult, String> {
     let media = if deleted {
         Media::default()
@@ -42,14 +45,15 @@ fn result(
         vault: vault.into(),
         comment,
         deleted,
+        replayed,
         capabilities: index.comment_capabilities(vault)?,
         media,
     })
 }
 fn change(index: &WatchedIndex, vault: &str, edit: Edit) -> Result<CommentResult, String> {
     let deleted = matches!(edit, Edit::Delete { .. });
-    let comment = index.edit_comment(vault.to_owned(), edit)?;
-    result(index, vault, comment, deleted)
+    let (comment, replayed) = index.edit_comment(vault.to_owned(), edit)?;
+    result(index, vault, comment, deleted, replayed)
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -59,13 +63,18 @@ pub(crate) struct CommentPage {
     pub(super) comments: Vec<Comment>,
     total: usize,
     next_offset: Option<usize>,
+    /// Echo as snapshot with next_offset. Restart at zero if it changes.
+    snapshot: String,
+    /// Resume list_comment_changes from here after a vault-wide listing.
+    change_cursor: String,
     capabilities: Capabilities,
 }
 
 fn list(
     index: &WatchedIndex,
     name: &str,
-    path: Option<&str>,
+    scope: Scope<'_>,
+    snapshot: Option<&str>,
     offset: Option<usize>,
     limit: Option<usize>,
 ) -> Result<CommentPage, String> {
@@ -74,11 +83,18 @@ fn list(
         return Err("Use a comment limit from 1 to 16".into());
     }
     let start = offset.unwrap_or(0);
-    let (comments, total) = index.list_comments(name, path, None, start, limit)?;
+    let obsidian_search::comments::Listing {
+        comments,
+        total,
+        snapshot,
+        change_cursor,
+    } = index.list_comments(name, scope, snapshot, start, limit)?;
     let mut page = CommentPage {
         comments,
         total,
         next_offset: None,
+        snapshot,
+        change_cursor,
         capabilities: index.comment_capabilities(name)?,
     };
     super::excerpt::limit_rows(&mut page, |p| &mut p.comments)?;
@@ -96,7 +112,7 @@ pub(crate) fn include(
     if !requested || !is_markdown(path) {
         return Ok(None);
     }
-    let mut page = list(index, name, Some(path), None, Some(4))?;
+    let mut page = list(index, name, Scope::Attached(path), None, None, Some(4))?;
     while page.comments.len() > 1
         && serde_json::to_vec(&page.comments)
             .map_err(|_| "Cannot encode comments")?
@@ -117,7 +133,9 @@ pub(crate) struct CreateComment {
     path: String,
     /// Optional expected note revision.
     revision: Option<String>,
-    /// Unverified author or agent name, 1-128 UTF-8 bytes.
+    /// Unique single-line key (1–128 UTF-8 bytes). Reuse with identical inputs to replay the original create. Retained for the last 1024 keyed creates in this vault.
+    idempotency_key: Option<String>,
+    /// Unverified author or agent name, single line, 1-128 UTF-8 bytes.
     source: String,
     /// 1-256 UTF-8 bytes, single line.
     title: String,
@@ -126,18 +144,39 @@ pub(crate) struct CreateComment {
 }
 impl CreateComment {
     pub fn run(self, vault: &Vault, index: &WatchedIndex) -> Result<CommentResult, String> {
-        let revision = destination(vault, &self.path, self.revision)?;
-        change(
-            index,
-            &self.vault,
-            Edit::Create {
-                path: self.path,
-                revision,
-                source: self.source,
-                title: self.title,
-                body: self.body,
-            },
-        )
+        let key = self
+            .idempotency_key
+            .as_deref()
+            .map(|key| {
+                CreateKey::new(
+                    key,
+                    &self.path,
+                    self.revision.as_deref(),
+                    &self.source,
+                    &self.title,
+                    &self.body,
+                )
+            })
+            .transpose()?;
+        let mut edit = Edit::Create {
+            key,
+            path: self.path,
+            revision: String::new(),
+            source: self.source,
+            title: self.title,
+            body: self.body,
+        };
+        // A retry may arrive after the note has changed or disappeared.
+        // The serialized worker checks again to cover concurrent submissions.
+        if self.idempotency_key.is_some()
+            && let Some(c) = index.replay_create(&self.vault, &edit)?
+        {
+            return result(index, &self.vault, c, false, true);
+        }
+        if let Edit::Create { path, revision, .. } = &mut edit {
+            *revision = destination(vault, path, self.revision)?;
+        }
+        change(index, &self.vault, edit)
     }
 }
 
@@ -235,7 +274,9 @@ impl super::MediaResponse for CommentResult {
 #[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetComment {
-    /// Maximum time to wait for pending processing, in whole seconds. Zero (default) returns immediately.
+    /// Pin all pages to this comment version. A mismatch requires a fresh read.
+    expected_version: Option<String>,
+    /// Wait for pending media counts even without descriptions. Zero returns immediately.
     #[serde(default)]
     #[schemars(range(min = 0, max = 30))]
     pub max_wait_seconds: u8,
@@ -257,7 +298,11 @@ impl GetComment {
             .include_analysis
             .then_some(self.analysis_offset.unwrap_or_default());
         let (comment, media) = index.read_comment(&self.vault, &self.comment_id, offset)?;
+        if self.expected_version.is_some_and(|v| v != comment.version) {
+            return Err("Comment has changed. Read it again before editing.".into());
+        }
         Ok(CommentResult {
+            replayed: false,
             capabilities: index.comment_capabilities(&self.vault)?,
             vault: self.vault,
             deleted: false,
@@ -271,19 +316,55 @@ impl GetComment {
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListComments {
     pub vault: String,
-    /// Exact vault-relative Markdown path.
-    path: String,
+    /// Exact note path. Omit path and comment_ids for the entire vault, including pending and orphaned records.
+    path: Option<String>,
+    /// Up to 16 IDs instead of a path. Missing IDs are omitted.
+    comment_ids: Option<Vec<String>>,
+    /// Pass the prior snapshot with next_offset. A stale snapshot requires restarting at zero.
+    snapshot: Option<String>,
     #[schemars(range(min = 1, max = 16))]
     limit: Option<usize>,
     offset: Option<usize>,
 }
 impl ListComments {
     pub fn run(self, vault: &Vault, index: &WatchedIndex) -> Result<CommentPage, String> {
-        destination(vault, &self.path, None)?;
+        let scope = match (&self.path, &self.comment_ids) {
+            (Some(path), None) => {
+                destination(vault, path, None)?;
+                Scope::Attached(path)
+            }
+            (None, Some(ids)) if (1..=16).contains(&ids.len()) => Scope::Ids(ids),
+            (None, None) => Scope::Vault,
+            _ => return Err("Use 1 to 16 comment_ids without a path".into()),
+        };
         list(
             index,
             &self.vault,
-            Some(&self.path),
+            scope,
+            self.snapshot.as_deref(),
+            self.offset,
+            self.limit.or(self.comment_ids.as_ref().map(|_| 16)),
+        )
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Orphans {
+    /// Echo the snapshot with next_offset to detect changes.
+    snapshot: Option<String>,
+    pub vault: String,
+    #[schemars(range(min = 1, max = 16))]
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+impl Orphans {
+    pub fn run(self, _vault: &Vault, index: &WatchedIndex) -> Result<CommentPage, String> {
+        list(
+            index,
+            &self.vault,
+            Scope::Orphans,
+            self.snapshot.as_deref(),
             self.offset,
             self.limit,
         )
@@ -292,14 +373,19 @@ impl ListComments {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct Orphans {
+pub(crate) struct ListCommentChanges {
     pub vault: String,
-    #[schemars(range(min = 1, max = 16))]
+    /// Last next_cursor or a vault-wide list_comments change_cursor. Omit for retained history.
+    cursor: Option<String>,
+    #[schemars(range(min = 1, max = 100))]
     limit: Option<usize>,
-    offset: Option<usize>,
 }
-impl Orphans {
-    pub fn run(self, _vault: &Vault, index: &WatchedIndex) -> Result<CommentPage, String> {
-        list(index, &self.vault, None, self.offset, self.limit)
+impl ListCommentChanges {
+    pub fn run(self, index: &WatchedIndex) -> Result<Changes, String> {
+        Ok(index.comment_changes(
+            &self.vault,
+            self.cursor.as_deref(),
+            self.limit.unwrap_or(50),
+        )?)
     }
 }

@@ -75,9 +75,14 @@ impl Server {
     ) -> Result<Json<Enriched<T>>, String> {
         let mut wait = Wait::new(options.max_wait_seconds)?;
         if !options.include_analysis
-            && (options.analysis_offset.is_some() || options.max_wait_seconds > 0)
+            && (options.analysis_offset.is_some()
+                || options.analysis_snapshot.is_some()
+                || options.max_wait_seconds > 0)
         {
-            return Err("Use include_analysis with analysis_offset or max_wait_seconds".into());
+            return Err(
+                "Use include_analysis with analysis_offset, analysis_snapshot or max_wait_seconds"
+                    .into(),
+            );
         }
         let Json(result) = lookup.await?;
         let mut response = Enriched {
@@ -92,6 +97,7 @@ impl Server {
         loop {
             let server = self.clone();
             let name = scope.clone();
+            let expected = options.analysis_snapshot.clone();
             let (prepared, targets, updates) = tokio::task::spawn_blocking(move || {
                 let targets = sources.unwrap_or_else(|| {
                     Arc::new(response.result.sources(name.as_deref().unwrap_or_default()))
@@ -100,12 +106,11 @@ impl Server {
                     let updates = (options.max_wait_seconds > 0)
                         .then(|| server.search.media_updates())
                         .transpose()?;
-                    response.analysis = Some(Page::read(
-                        &targets,
-                        &server.vaults,
-                        &server.search,
-                        offset,
-                    )?);
+                    let page = Page::read(&targets, &server.vaults, &server.search, offset)?;
+                    if expected.as_deref().is_some_and(|s| s != page.snapshot) {
+                        return Err("Analysis snapshot changed. Restart at offset zero.".into());
+                    }
+                    response.analysis = Some(page);
                     response.limit(offset)?;
                     Ok((response, targets, updates))
                 })

@@ -69,7 +69,7 @@ impl State {
         {
             by_file.insert(file.as_ref().clone(), vec![]);
         }
-        for record in &self.comments.books[name].book.0 {
+        for record in &self.comments.books[name].book.records {
             if let Some(path) = &record.comment.path {
                 by_file
                     .entry(file(name, path))
@@ -99,14 +99,16 @@ impl State {
         let Some(stored) = self.comments.books.get_mut(name) else {
             return false;
         };
-        if !first && (stored.book.0.is_empty() || (!refresh && !overflow && events.is_empty())) {
+        if !first
+            && (stored.book.records.is_empty() || (!refresh && !overflow && events.is_empty()))
+        {
             return false;
         }
-        let previous = stored.book.clone();
+        let previous = stored.book.records.clone();
         stored
             .book
             .reconcile(name, &self.index, &events, first || overflow);
-        stored.dirty |= previous != stored.book;
+        stored.dirty |= previous != stored.book.records;
         self.attach(name)
     }
 }
@@ -121,12 +123,12 @@ fn file(name: &str, path: &str) -> FileId {
 impl Book {
     fn reconcile(&mut self, name: &str, index: &Index, events: &[Change], first: bool) {
         let mut counts = HashMap::<String, usize>::new();
-        for record in &self.0 {
+        for record in &self.records {
             if let Some(path) = &record.comment.path {
                 *counts.entry(path.clone()).or_default() += 1;
             }
         }
-        for record in &mut self.0 {
+        for record in &mut self.records {
             let c = &mut record.comment;
             if c.path.is_none() && !c.pending_rename {
                 continue;
@@ -144,6 +146,7 @@ impl Book {
                 continue;
             }
             let mut removed = false;
+            let mut reason = "no_confirmed_rename";
             for change in events {
                 if change.kind == "renamed" && change.previous_path.as_ref() == Some(&path) {
                     path = change.path.clone();
@@ -167,6 +170,7 @@ impl Book {
                 {
                     path = id.path.clone();
                 } else {
+                    reason = "no_unique_revision_match";
                     removed = true;
                 }
                 c.pending_rename = false;
@@ -184,6 +188,7 @@ impl Book {
                         }
                         c.path = Some(path.clone());
                     } else {
+                        reason = "destination_at_capacity";
                         removed = true;
                     }
                 }
@@ -197,10 +202,20 @@ impl Book {
                 }
                 if removed {
                     c.pending_rename = false;
+                    c.orphan_reason = Some(reason.into());
                 }
             }
             if *c != original {
                 c.touch();
+                let kind = if c.pending_rename {
+                    "pending_rename"
+                } else if c.path.is_none() {
+                    "orphaned"
+                } else {
+                    "renamed"
+                };
+                self.history
+                    .push(kind, c, original.path.or(original.previous_path));
             }
         }
     }
@@ -216,12 +231,7 @@ impl Watcher {
             state.comments.cache.clone()?
         };
         let persisted = cache.load_comments(name).ok()?;
-        let book: Book = if persisted.is_empty() {
-            Book::default()
-        } else {
-            serde_json::from_str(&persisted).ok()?
-        };
-        book.validate().ok()?;
+        let book = Book::decode(&persisted)?;
         Some(Stored {
             book,
             persisted,
@@ -253,12 +263,19 @@ impl Watcher {
         }
     }
 
-    pub(super) fn edit_comment(&self, name: &str, edit: Edit) -> Result<Comment, &'static str> {
+    pub(super) fn edit_comment(
+        &self,
+        name: &str,
+        edit: Edit,
+    ) -> Result<(Comment, bool), &'static str> {
         let (cache, old, mut book) = {
             let state = self.state.read().map_err(|_| OFFLINE)?;
             let stored = state.comments.get(name)?;
             if stored.dirty || state.status.get(name).is_none_or(IndexStatus::stale) {
                 return Err(OFFLINE);
+            }
+            if let Some(c) = edit.replay(&stored.book)? {
+                return Ok((c, true));
             }
             if let Some((path, rev)) = edit.destination()
                 && state.index.docs.get(&file(name, path)).is_none_or(|doc| {
@@ -278,7 +295,16 @@ impl Watcher {
         let result = book.edit(edit)?;
         let data = serde_json::to_string(&book).map_err(|_| OFFLINE)?;
         // Reserve headroom for path and lifecycle metadata during automatic moves.
-        if data.len() > 6 * 1024 * 1024 && data.len() >= old.len() {
+        if data == old {
+            return Ok((result, false));
+        }
+        if data.len() > 6 * 1024 * 1024
+            && serde_json::to_vec(&book.records)
+                .map_err(|_| OFFLINE)?
+                .len()
+                > 6 * 1024 * 1024
+            && data.len() >= old.len()
+        {
             return Err("Vault comment storage limit reached");
         }
         if cache.save_comments(name, &old, &data).is_err() {
@@ -313,7 +339,7 @@ impl Watcher {
             images.refresh_comments(name, index, current);
             state.refresh_videos(name);
         }
-        Ok(result)
+        Ok((result, false))
     }
 }
 
@@ -369,7 +395,7 @@ impl WatchedIndex {
         let stored = state.comments.get(name)?;
         let record = stored
             .book
-            .0
+            .records
             .iter()
             .find(|r| r.comment.id == id)
             .ok_or("Unknown comment in this vault")?;
@@ -389,7 +415,7 @@ impl WatchedIndex {
     pub fn comment_capabilities(&self, name: &str) -> Result<Capabilities, &'static str> {
         Ok(self.state.read().map_err(|_| OFFLINE)?.capabilities(name))
     }
-    pub fn edit_comment(&self, name: String, edit: Edit) -> Result<Comment, &'static str> {
+    pub fn edit_comment(&self, name: String, edit: Edit) -> Result<(Comment, bool), &'static str> {
         let (tx, rx) = mpsc::channel();
         self._lifetime
             .0
@@ -398,30 +424,39 @@ impl WatchedIndex {
         rx.recv().map_err(|_| OFFLINE)?
     }
 
+    pub fn replay_create(&self, name: &str, edit: &Edit) -> Result<Option<Comment>, &'static str> {
+        let state = self.state.read().map_err(|_| OFFLINE)?;
+        edit.replay(&state.comments.get(name)?.book)
+    }
+
+    pub fn comment_changes(
+        &self,
+        name: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<crate::comments::Changes, &'static str> {
+        if !(1..=100).contains(&limit) {
+            return Err("Use a change limit from 1 to 100");
+        }
+        let state = self.state.read().map_err(|_| OFFLINE)?;
+        let stored = state.comments.get(name)?;
+        if stored.dirty {
+            return Err(OFFLINE);
+        }
+        stored.book.history.page(name, cursor, limit)
+    }
+
     pub fn list_comments(
         &self,
         name: &str,
-        path: Option<&str>,
-        id: Option<&str>,
+        scope: crate::comments::Scope<'_>,
+        snapshot: Option<&str>,
         offset: usize,
         limit: usize,
-    ) -> Result<(Vec<Comment>, usize), &'static str> {
+    ) -> Result<crate::comments::Listing, &'static str> {
         let state = self.state.read().map_err(|_| OFFLINE)?;
         let stored = state.comments.get(name)?;
-        let mut total = 0;
-        let mut result = vec![];
-        for r in &stored.book.0 {
-            let c = &r.comment;
-            if id.map_or(!c.pending_rename && c.path.as_deref() == path, |id| {
-                c.id == id
-            }) {
-                if total >= offset && result.len() < limit {
-                    result.push(c.clone());
-                }
-                total += 1;
-            }
-        }
-        Ok((result, total))
+        stored.book.list(name, scope, snapshot, offset, limit)
     }
 }
 
@@ -433,12 +468,86 @@ mod tests {
 
     fn create(body: &str) -> Edit {
         Edit::Create {
+            key: None,
             path: "Anchor.md".into(),
             revision: content_revision("note"),
             source: "Example".into(),
             title: "Background".into(),
             body: body.into(),
         }
+    }
+
+    #[test]
+    fn keyed_create_recovers_after_lost_reply_without_recreating_deleted_data() {
+        use crate::comments::{CreateKey, Scope};
+        let keyed = |body: &str| {
+            let mut e = create(body);
+            if let Edit::Create {
+                key,
+                path,
+                source,
+                title,
+                ..
+            } = &mut e
+            {
+                *key = Some(CreateKey::new("request", path, None, source, title, body).unwrap());
+            }
+            e
+        };
+        let mut book = Book::decode("[]").unwrap();
+        let initial = book.history.cursor("A");
+        let original = book.edit(keyed("first")).unwrap();
+        let persisted = serde_json::to_string(&book).unwrap();
+        let mut book = Book::decode(&persisted).unwrap();
+        assert_eq!(
+            keyed("first").replay(&book).unwrap(),
+            Some(original.clone())
+        );
+        assert!(keyed("changed").replay(&book).is_err());
+        assert_eq!(book.records.len(), 1);
+        let list = book.list("A", Scope::Vault, None, 0, 1).unwrap();
+        let update = Edit::Update {
+            id: original.id.clone(),
+            expected_version: Some(original.version.clone()),
+            title: Some(original.title.clone()),
+            body: None,
+            source: None,
+        };
+        assert_eq!(book.edit(update).unwrap(), original);
+        assert_eq!(book.history.cursor("A"), list.change_cursor);
+        book.edit(create("second")).unwrap();
+        assert!(
+            book.list("A", Scope::Vault, Some(&list.snapshot), 1, 1)
+                .is_err()
+        );
+        let after_insert = book.list("A", Scope::Vault, None, 0, 1).unwrap();
+        book.edit(Edit::Delete {
+            id: original.id.clone(),
+            expected_version: Some(original.version.clone()),
+        })
+        .unwrap();
+        assert!(
+            book.list("A", Scope::Vault, Some(&after_insert.snapshot), 1, 1)
+                .is_err()
+        );
+        let data = serde_json::to_string(&book).unwrap();
+        assert!(!data.contains("first"));
+        let book = Book::decode(&data).unwrap();
+        assert_eq!(
+            keyed("first").replay(&book).unwrap(),
+            Some(original.clone())
+        );
+        let page = book.history.page("A", Some(&initial), 2).unwrap();
+        assert!(page.has_more);
+        assert_eq!(page.changes[0].version, original.version);
+        let next = book.history.page("A", Some(&page.next_cursor), 2).unwrap();
+        assert!(!next.has_more);
+        assert_eq!(next.changes[0].comment_id, original.id);
+        assert_eq!(next.changes[0].kind, "deleted");
+        assert_eq!(next.changes[0].new_path, None);
+        assert!(book.history.page("A", Some("expired"), 2).is_err());
+        let legacy = Book::decode(&serde_json::to_string(&book.records).unwrap()).unwrap();
+        assert_eq!(legacy.records, book.records);
     }
 
     #[test]
@@ -475,7 +584,7 @@ mod tests {
         index.insert(file("A", "Moved.md"), "note".into());
         index.insert(file("B", "Different.md"), "note".into());
         book.reconcile("A", &index, &[], true);
-        assert_eq!(book.0[0].comment.path.as_deref(), Some("Moved.md"));
+        assert_eq!(book.records[0].comment.path.as_deref(), Some("Moved.md"));
         index.remove(&file("A", "Moved.md"));
         for name in ["Copy.md", "Other.md"] {
             index.insert(file("A", name), "note".into());
@@ -483,7 +592,7 @@ mod tests {
         book.reconcile("A", &index, &[], true);
         index.remove(&file("A", "Other.md"));
         book.reconcile("A", &index, &[], true);
-        let Record { comment, .. } = &book.0[0];
+        let Record { comment, .. } = &book.records[0];
         assert!(comment.path.is_none() && !comment.pending_rename);
         assert_eq!(comment.previous_path.as_deref(), Some("Moved.md"));
         assert_eq!(comment.id, c.id);
@@ -495,7 +604,7 @@ mod tests {
         let old = book.edit(create("original")).unwrap();
         let mut index = Index::default();
         book.reconcile("A", &index, &[], false);
-        assert!(book.0[0].comment.pending_rename);
+        assert!(book.records[0].comment.pending_rename);
         assert!(
             book.edit(Edit::Reattach {
                 id: old.id,
@@ -518,8 +627,8 @@ mod tests {
             observed_at: std::time::SystemTime::now(),
         };
         book.reconcile("A", &index, &[event], false);
-        assert!(book.0[0].comment.path.is_none() && !book.0[0].comment.pending_rename);
-        assert_eq!(book.0[1].comment, new);
+        assert!(book.records[0].comment.path.is_none() && !book.records[0].comment.pending_rename);
+        assert_eq!(book.records[1].comment, new);
     }
 
     #[test]

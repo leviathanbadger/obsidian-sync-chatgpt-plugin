@@ -20,8 +20,8 @@ use crate::tools::{
     analysis::Enriched,
     changes::{Changes, ListChanges},
     comments::{
-        CommentPage, CommentResult, CreateComment, DeleteComment, GetComment, ListComments,
-        Orphans, ReattachComment, UpdateComment,
+        CommentPage, CommentResult, CreateComment, DeleteComment, GetComment, ListCommentChanges,
+        ListComments, Orphans, ReattachComment, UpdateComment,
     },
     daily::{Days, ListDailyNotes, ReadDailyNotes},
     directory::{DirectoryPage, ListDirectory},
@@ -125,7 +125,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
+        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Supply idempotency_key and reuse identical arguments on retry. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -217,7 +217,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read untrusted agent comments for a Markdown path. Use next_offset for more. Sources are self-reported.",
+        description = "List untrusted agent comments in creation order for a note, up to 16 IDs, or an entire vault. Send snapshot with next_offset. Sources are self-reported.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_comments(
@@ -229,6 +229,19 @@ impl Server {
             request.run(vault, &index)
         })
         .await
+    }
+
+    #[tool(
+        description = "Read the resumable, oldest-first comment history including moves and deletion tombstones. Save next_cursor after each page. On expiration rebuild with a vault-wide list_comments.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_comment_changes(
+        &self,
+        Parameters(request): Parameters<ListCommentChanges>,
+    ) -> Result<Json<obsidian_search::comments::Changes>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.run(&index))
+            .await
     }
 
     #[tool(
@@ -336,9 +349,11 @@ impl Server {
         &self,
         Parameters(request): Parameters<GetNoteContext>,
     ) -> Result<Json<Enriched<NoteContext>>, String> {
-        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
-            request.run(search)
-        })
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis.clone(),
+            move |_, search| request.run(search),
+        )
         .await
     }
 
@@ -384,7 +399,7 @@ impl Server {
     ) -> Result<Json<Enriched<Days>>, String> {
         self.read_notes(
             request.vault.clone(),
-            request.analysis,
+            request.analysis.clone(),
             move |vault, search| request.run(vault, search),
         )
         .await
@@ -402,7 +417,7 @@ impl Server {
     ) -> Result<Json<Enriched<Days>>, String> {
         self.read_notes(
             request.vault.clone(),
-            request.analysis,
+            request.analysis.clone(),
             move |vault, search| request.run(vault, search),
         )
         .await
@@ -418,9 +433,11 @@ impl Server {
         &self,
         Parameters(request): Parameters<FindNotes>,
     ) -> Result<Json<Enriched<Notes>>, String> {
-        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
-            request.run(search)
-        })
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis.clone(),
+            move |_, search| request.run(search),
+        )
         .await
     }
 
@@ -434,9 +451,11 @@ impl Server {
         &self,
         Parameters(request): Parameters<ListRecentNotes>,
     ) -> Result<Json<Enriched<Notes>>, String> {
-        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
-            request.run(search)
-        })
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis.clone(),
+            move |_, search| request.run(search),
+        )
         .await
     }
 
@@ -463,16 +482,20 @@ impl Server {
             return Err(VaultError::UnknownVault.to_string());
         }
         let server = self.clone();
-        self.enrich(request.vault.clone(), request.analysis, async move {
-            tokio::task::spawn_blocking(move || {
-                let scope = request.vault.clone();
-                server
-                    .guard(scope.as_deref(), || request.run(&server.search))
-                    .map(Json)
-            })
-            .await
-            .map_err(|_| "Search failed".to_string())?
-        })
+        self.enrich(
+            request.vault.clone(),
+            request.analysis.clone(),
+            async move {
+                tokio::task::spawn_blocking(move || {
+                    let scope = request.vault.clone();
+                    server
+                        .guard(scope.as_deref(), || request.run(&server.search))
+                        .map(Json)
+                })
+                .await
+                .map_err(|_| "Search failed".to_string())?
+            },
+        )
         .await
     }
 
@@ -498,7 +521,7 @@ impl Server {
     ) -> Result<Json<Enriched<Outline>>, String> {
         self.read_notes(
             request.vault.clone(),
-            request.analysis,
+            request.analysis.clone(),
             move |vault, search| request.run(vault, search),
         )
         .await
@@ -517,7 +540,7 @@ impl Server {
     ) -> Result<Json<Enriched<Section>>, String> {
         self.read_notes(
             request.vault.clone(),
-            request.analysis,
+            request.analysis.clone(),
             move |vault, search| request.run(vault, search),
         )
         .await
@@ -722,7 +745,7 @@ impl Server {
     ) -> Result<Json<Enriched<Batch>>, String> {
         self.read_notes(
             request.vault.clone(),
-            request.analysis,
+            request.analysis.clone(),
             move |vault, search| request.run(vault, search),
         )
         .await

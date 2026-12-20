@@ -45,7 +45,7 @@ enum Command {
     Comment(
         String,
         Box<crate::comments::Edit>,
-        mpsc::Sender<Result<crate::comments::Comment, &'static str>>,
+        mpsc::Sender<Result<(crate::comments::Comment, bool), &'static str>>,
     ),
 }
 struct Worker(mpsc::SyncSender<Command>);

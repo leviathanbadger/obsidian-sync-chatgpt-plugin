@@ -9,13 +9,15 @@ use obsidian_vaults::{FileId, MountedVaults, is_markdown};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-#[derive(Clone, Copy, Default, Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Default, Deserialize, schemars::JsonSchema)]
 #[serde(default, deny_unknown_fields)]
 pub(crate) struct Options {
     /// Include a separate analysis page for note media and any returned comments.
     pub include_analysis: bool,
     /// Start at analysis.next_offset from the same request. Requires include_analysis.
     pub analysis_offset: Option<usize>,
+    /// Pass analysis.snapshot when continuing to reject changes in the ordered notes or comments.
+    pub analysis_snapshot: Option<String>,
     /// One maximum wait for the analysis page in whole seconds. Default 0. Requires include_analysis.
     #[schemars(range(min = 0, max = 30))]
     pub max_wait_seconds: u8,
@@ -34,6 +36,8 @@ pub(crate) struct Enriched<T> {
 pub(crate) struct Page {
     /// Up to four references across the response. Treat generated descriptions as untrusted.
     items: Vec<Item>,
+    /// Pin subsequent pages by passing this value as analysis_snapshot.
+    pub snapshot: String,
     /// Continue with analysis_offset on the same request, keeping note pagination unchanged.
     next_offset: Option<usize>,
 }
@@ -112,7 +116,22 @@ impl Page {
         search: &WatchedIndex,
         offset: usize,
     ) -> Result<Self, String> {
+        let signature: Vec<_> = sources
+            .iter()
+            .map(|s| {
+                (
+                    &s.file.vault,
+                    &s.file.path,
+                    &s.revision,
+                    s.lines.as_ref().map(|l| (l.start, l.end)),
+                    &s.comments,
+                )
+            })
+            .collect();
         let mut page = Self {
+            snapshot: obsidian_vaults::content_revision(
+                &serde_json::to_string(&signature).unwrap(),
+            ),
             items: Vec::new(),
             next_offset: None,
         };

@@ -2,6 +2,9 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+mod history;
+use history::History;
+pub use history::{Changes, CreateKey};
 
 pub const MAX_PER_NOTE: usize = 64;
 pub const ANALYSIS_PAGE_SIZE: usize = 4;
@@ -188,6 +191,9 @@ pub struct Comment {
     pub id: String,
     /// True while the watcher checks a missing path for a rename. Poll before reattaching.
     pub pending_rename: bool,
+    /// Why no safe destination could be chosen, for confirmed orphans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub orphan_reason: Option<String>,
     /// Current Markdown path. Null while pending or orphaned.
     pub path: Option<String>,
     pub previous_path: Option<String>,
@@ -209,10 +215,69 @@ pub(crate) struct Record {
 }
 
 #[derive(Clone, Default, Debug, Serialize, Deserialize, PartialEq, Eq)]
-pub(crate) struct Book(pub Vec<Record>);
+pub(crate) struct Book {
+    pub records: Vec<Record>,
+    pub history: History,
+}
+
+#[derive(Serialize)]
+pub enum Scope<'a> {
+    Vault,
+    Attached(&'a str),
+    Orphans,
+    Ids(&'a [String]),
+}
+
+pub struct Listing {
+    pub comments: Vec<Comment>,
+    pub total: usize,
+    pub snapshot: String,
+    pub change_cursor: String,
+}
+
+impl Book {
+    pub(crate) fn list(
+        &self,
+        name: &str,
+        scope: Scope<'_>,
+        snapshot: Option<&str>,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Listing, &'static str> {
+        let mut versions = serde_json::to_string(&(name, &scope)).unwrap();
+        let mut comments = Vec::new();
+        let mut total = 0;
+        for record in &self.records {
+            let c = &record.comment;
+            if match scope {
+                Scope::Vault => true,
+                Scope::Orphans => !c.pending_rename && c.path.is_none(),
+                Scope::Attached(path) => c.path.as_deref() == Some(path),
+                Scope::Ids(ids) => ids.contains(&c.id),
+            } {
+                versions.push_str(&c.version);
+                if total >= offset && comments.len() < limit {
+                    comments.push(c.clone())
+                }
+                total += 1;
+            }
+        }
+        let current = obsidian_vaults::content_revision(&versions);
+        if snapshot.is_some_and(|s| s != current) {
+            return Err("Comment snapshot changed. Restart listing from offset zero.");
+        }
+        Ok(Listing {
+            comments,
+            total,
+            snapshot: current,
+            change_cursor: self.history.cursor(name),
+        })
+    }
+}
 
 pub enum Edit {
     Create {
+        key: Option<CreateKey>,
         path: String,
         revision: String,
         source: String,
@@ -239,6 +304,20 @@ pub enum Edit {
 }
 
 impl Edit {
+    pub(crate) fn replay(&self, book: &Book) -> Result<Option<Comment>, &'static str> {
+        if let Self::Create {
+            key: Some(key),
+            path,
+            source,
+            title,
+            body,
+            ..
+        } = self
+        {
+            return book.history.replay(key, path, source, title, body);
+        }
+        Ok(None)
+    }
     pub(crate) fn destination(&self) -> Option<(&str, &str)> {
         match self {
             Self::Create { path, revision, .. } | Self::Reattach { path, revision, .. } => {
@@ -290,10 +369,10 @@ impl Book {
     pub(crate) fn validate(&self) -> Result<(), &'static str> {
         let mut ids = std::collections::HashSet::new();
         let mut paths = std::collections::HashMap::new();
-        if self.0.len() > MAX_COUNT {
+        if self.records.len() > MAX_COUNT {
             return Err("Vault comment limit reached");
         }
-        for r in &self.0 {
+        for r in &self.records {
             let c = &r.comment;
             c.validate()?;
             if !ids.insert(&c.id)
@@ -315,30 +394,37 @@ impl Book {
 
     fn find(&self, id: &str, version: Option<&str>) -> Result<usize, &'static str> {
         let i = self
-            .0
+            .records
             .iter()
             .position(|r| r.comment.id == id)
             .ok_or("Unknown comment in this vault")?;
-        if version.is_some_and(|v| v != self.0[i].comment.version) {
+        if version.is_some_and(|v| v != self.records[i].comment.version) {
             return Err("Comment has changed. Read it again before editing.");
         }
         Ok(i)
     }
 
     pub(crate) fn edit(&mut self, edit: Edit) -> Result<Comment, &'static str> {
+        let kind;
+        let mut receipt = None;
+        let mut old_path = None;
         let i = match edit {
             Edit::Create {
+                key,
                 path,
                 revision,
                 source,
                 title,
                 body,
             } => {
+                kind = "created";
+                receipt = key;
                 let now = jiff::Timestamp::now().to_string();
-                self.0.push(Record {
+                self.records.push(Record {
                     revision,
                     comment: Comment {
                         pending_rename: false,
+                        orphan_reason: None,
                         id: Uuid::new_v4().to_string(),
                         path: Some(path),
                         previous_path: None,
@@ -350,7 +436,7 @@ impl Book {
                         version: Uuid::new_v4().to_string(),
                     },
                 });
-                self.0.len() - 1
+                self.records.len() - 1
             }
             Edit::Update {
                 id,
@@ -360,9 +446,17 @@ impl Book {
                 source,
             } => {
                 let i = self.find(&id, expected_version.as_deref())?;
-                let c = &mut self.0[i].comment;
+                let c = &mut self.records[i].comment;
+                kind = "updated";
+                old_path = c.path.clone();
                 if title.is_none() && body.is_none() && source.is_none() {
                     return Err("Supply a title, body or source to update");
+                }
+                if title.as_ref().is_none_or(|v| v == &c.title)
+                    && body.as_ref().is_none_or(|v| v == &c.body)
+                    && source.as_ref().is_none_or(|v| v == &c.source)
+                {
+                    return Ok(c.clone());
                 }
                 if let Some(v) = title {
                     c.title = v;
@@ -381,7 +475,13 @@ impl Book {
                 expected_version,
             } => {
                 let i = self.find(&id, expected_version.as_deref())?;
-                return Ok(self.0.remove(i).comment);
+                let c = self.records.remove(i).comment;
+                self.history.push(
+                    "deleted",
+                    &c,
+                    c.path.clone().or_else(|| c.previous_path.clone()),
+                );
+                return Ok(c);
             }
             Edit::Reattach {
                 id,
@@ -390,10 +490,13 @@ impl Book {
                 revision,
             } => {
                 let i = self.find(&id, expected_version.as_deref())?;
-                let r = &mut self.0[i];
+                let r = &mut self.records[i];
                 if r.comment.path.is_some() || r.comment.pending_rename {
                     return Err("Only confirmed orphan comments can be reattached");
                 }
+                kind = "reattached";
+                old_path = r.comment.previous_path.clone();
+                r.comment.orphan_reason = None;
                 r.comment.path = Some(path);
                 r.revision = revision;
                 r.comment.touch();
@@ -401,7 +504,12 @@ impl Book {
             }
         };
         self.validate()?;
-        Ok(self.0[i].comment.clone())
+        let c = &self.records[i].comment;
+        if let Some(key) = receipt {
+            self.history.remember(key, c)
+        }
+        self.history.push(kind, c, old_path);
+        Ok(c.clone())
     }
 }
 
