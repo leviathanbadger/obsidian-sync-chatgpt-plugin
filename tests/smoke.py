@@ -958,6 +958,8 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual((hit["vault"], hit["path"]), ("Example", path))
         self.assertEqual(hit["matched_terms"], ["children", "bought", "bicycles"])
         self.assertIn("Children bought bicycles.", hit["snippet"])
+        self.assertEqual([hit["snippet"][a:b] for a, b in hit["snippet_ranges"]],
+                         ["Children", "bought", "bicycles"])
         self.assertEqual(hit["line"], 2)
         self.assertFalse(search("hiddenkeyword"))
         self.assertFalse(search("outsidekeyword"))

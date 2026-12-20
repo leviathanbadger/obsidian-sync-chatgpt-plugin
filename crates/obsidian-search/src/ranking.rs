@@ -1,4 +1,6 @@
+mod highlights;
 mod snippet;
+use highlights::Highlights;
 use snippet::snippet;
 use std::collections::{BTreeMap, HashMap};
 
@@ -14,6 +16,8 @@ pub struct Hit {
     pub revision: String,
     pub score: f64,
     pub matched_terms: Vec<String>,
+    pub snippet_ranges: Vec<[usize; 2]>,
+    pub path_ranges: Vec<[usize; 2]>,
     pub snippet: String,
     pub line: Option<usize>,
     pub image_index: Option<usize>,
@@ -211,9 +215,11 @@ impl Index {
                 scores.insert(file, Score::default());
             }
         }
+        let mut highlights = Highlights::default();
         for word in &terms {
             let mut best = HashMap::new();
             for (form, weight) in self.variants(word, &eligible) {
+                highlights.include(form);
                 for (file, posting) in &self.postings[form] {
                     if !eligible(file) {
                         continue;
@@ -289,6 +295,8 @@ impl Index {
                         (part, matched - base, None, None)
                     }
                 };
+                let phrase = filters.phrase.as_deref();
+                let excerpt = snippet(text, offset, phrase, excerpt_length);
                 Hit {
                     file: file.clone(),
                     revision: document.metadata.revision.clone(),
@@ -298,8 +306,9 @@ impl Index {
                     comment_count: document.metadata.comments.len(),
                     image_index,
                     video_index,
-                    snippet: snippet(text, offset, filters.phrase.as_deref(), excerpt_length)
-                        .to_owned(),
+                    snippet: excerpt.to_owned(),
+                    snippet_ranges: highlights.snippet(text, excerpt, phrase),
+                    path_ranges: highlights.path(&file.path),
                     line: score.offset.filter(|_| comment.is_none()).map(|i| {
                         match &document.metadata.structure {
                             Some(note) => match passage {

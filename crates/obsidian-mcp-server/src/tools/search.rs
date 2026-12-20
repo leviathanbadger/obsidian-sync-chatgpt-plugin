@@ -76,6 +76,10 @@ struct Match {
     /// Relative relevance for this query, highest first.
     score: f64,
     matched_terms: Vec<String>,
+    /// Highlight ranges in snippet, as [start, end) in zero-based Unicode code points.
+    snippet_ranges: Vec<[usize; 2]>,
+    /// Filename matches as [start, end) in zero-based Unicode code points of the full path.
+    path_ranges: Vec<[usize; 2]>,
     /// One-based line of the matching passage, null for title or metadata-only hits.
     line: Option<usize>,
     /// Use with the note path and revision for get_image_description or read_image.
@@ -124,6 +128,8 @@ impl SearchNotes {
                     revision: hit.revision,
                     score: (hit.score * 1000.0).round() / 1000.0,
                     matched_terms: hit.matched_terms,
+                    snippet_ranges: hit.snippet_ranges,
+                    path_ranges: hit.path_ranges,
                     line: hit.line,
                     image_index: hit.image_index,
                     video_index: hit.video_index,
@@ -147,5 +153,34 @@ impl Sources for SearchResults {
             .iter()
             .map(|hit| Source::new(&hit.vault, &hit.path, &hit.revision, &hit.comments))
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use obsidian_vaults::Vaults;
+    use serde_json::json;
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn search_serializes_highlights_relative_to_the_returned_fields() {
+        let root = tempfile::tempdir().unwrap();
+        fs::create_dir_all(root.path().join("Example/.obsidian")).unwrap();
+        fs::write(
+            root.path().join("Example/Children.md"),
+            "👋 Child and children",
+        )
+        .unwrap();
+        let vaults = Vaults::new(vec!["Example".into()])
+            .unwrap()
+            .mount(root.path())
+            .unwrap();
+        let index = WatchedIndex::start(Arc::new(vaults)).unwrap();
+        let query: SearchNotes = serde_json::from_value(json!({"query":"child"})).unwrap();
+        let result = serde_json::to_value(query.run(&index).unwrap()).unwrap();
+        let hit = &result["results"][0];
+        assert_eq!(hit["snippet_ranges"], json!([[2, 7], [12, 20]]));
+        assert_eq!(hit["path_ranges"], json!([[0, 8]]));
     }
 }

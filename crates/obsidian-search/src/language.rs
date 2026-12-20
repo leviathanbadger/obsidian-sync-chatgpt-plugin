@@ -12,15 +12,25 @@ pub(crate) fn fold(text: &str) -> String {
         .collect()
 }
 
-/// Preserve byte offsets into the original text for Unicode-safe excerpts.
-pub(crate) fn words(text: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+pub(crate) const MAX_WORD_BYTES: usize = 256;
+
+pub(crate) fn title_stem(path: &str) -> &str {
+    let title = path.rsplit('/').next().unwrap_or_default();
+    title.rsplit_once('.').map_or(title, |(stem, _)| stem)
+}
+
+/// Preserve the original spelling and byte offsets even when folding changes length.
+pub(crate) fn tokens(text: &str) -> impl Iterator<Item = (usize, &str)> {
     text.split(|c: char| !c.is_alphanumeric() && !is_combining_mark(c))
-        .filter(|word| !word.is_empty() && word.len() <= 256)
-        .filter_map(|word| {
-            let start = word.as_ptr() as usize - text.as_ptr() as usize;
-            let folded = fold(word);
-            (!folded.is_empty()).then_some((start, folded))
-        })
+        .filter(|word| !word.is_empty() && word.len() <= MAX_WORD_BYTES)
+        .map(|word| (word.as_ptr() as usize - text.as_ptr() as usize, word))
+}
+
+pub(crate) fn words(text: &str) -> impl Iterator<Item = (usize, String)> + '_ {
+    tokens(text).filter_map(|(start, word)| {
+        let folded = fold(word);
+        (!folded.is_empty()).then_some((start, folded))
+    })
 }
 
 const FILLER: &str = "a an the and or of for to from in on at by with about into that this \

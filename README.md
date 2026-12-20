@@ -857,6 +857,14 @@ to limit each snippet (1–2,048 characters, default 240). For example,
 match. Snippets break at whitespace and prioritize the matched word or
 phrase. An unbroken string or a match longer than the limit can still be cut.
 
+Each search hit includes `snippet_ranges` and `path_ranges` for highlighting.
+Each pair gives a zero-based start and exclusive end in Unicode code points
+of the returned `snippet` or full `path`. Ranges are sorted and do not overlap.
+Only the filename stem is indexed in the path. A snippet can highlight a
+literal phrase and several forms of one query term even though `matched_terms`
+lists only the winning form. For example, searching for `child` in
+`👋 Child and children` returns `[[2,7],[12,20]]` for that snippet.
+
 Both `search_notes` and `get_note_context` count Unicode characters per
 excerpt and cap the combined MCP result at 256 KiB, including the structured
 and text copies. If the byte budget removes search hits, `truncated` is

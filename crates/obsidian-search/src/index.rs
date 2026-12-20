@@ -8,7 +8,7 @@ use std::{
     sync::{Arc, OnceLock},
 };
 
-use crate::language::{roots, words};
+use crate::language::{roots, title_stem, words};
 use obsidian_markdown::Structure;
 use obsidian_vaults::content_revision;
 
@@ -170,10 +170,8 @@ impl Index {
     pub(crate) fn insert_prepared(&mut self, file: FileId, text: String, metadata: Metadata) {
         self.remove(&file);
         let file = Arc::new(file);
-        let title = file.path.rsplit('/').next().unwrap_or_default();
-        let stem = title.rsplit_once('.').map_or(title, |(stem, _)| stem);
         let mut terms = HashMap::<String, Posting>::new();
-        for (_, word) in words(stem) {
+        for (_, word) in words(title_stem(&file.path)) {
             terms.entry(word).or_default().title = true;
         }
         let mut len = 0;

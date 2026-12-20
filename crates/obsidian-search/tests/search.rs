@@ -1,4 +1,4 @@
-use obsidian_search::{FileId, Index};
+use obsidian_search::{FileId, Filters, Index};
 
 fn file(vault: &str, path: &str) -> FileId {
     FileId {
@@ -92,6 +92,70 @@ fn finds_inflections_synonyms_and_typographical_errors() {
         .search("Where did the child purchase the bicycle?", None, 10)
         .unwrap();
     assert_eq!(hits[0].matched_terms, ["children", "buy", "bicycle"]);
+}
+
+#[test]
+fn highlights_all_equivalent_spellings_in_the_visible_text_and_filename_only() {
+    let mut index = Index::default();
+    let path = "👓 Child/Children.md";
+    let text = "📝 Children ran, a child bought bicycles. Café cafe\u{301}! Childish.";
+    index.insert(file("One", path), text.into());
+    let hits = index
+        .search("child running purchase bicycel cafe", None, 1)
+        .unwrap();
+    let hit = &hits[0];
+    assert_eq!(hit.path_ranges, [[8, 16]]);
+    let chars: Vec<_> = hit.snippet.chars().collect();
+    let words: Vec<String> = hit
+        .snippet_ranges
+        .iter()
+        .map(|&[a, b]| chars[a..b].iter().collect())
+        .collect();
+    assert_eq!(
+        words,
+        [
+            "Children",
+            "ran",
+            "child",
+            "bought",
+            "bicycles",
+            "Café",
+            "cafe\u{301}"
+        ]
+    );
+}
+
+#[test]
+fn highlights_clipped_words_and_merges_overlapping_phrases() {
+    let mut index = Index::default();
+    index.insert(file("One", "Cat.md"), "catalog children ran.".into());
+    let hits = index
+        .search_with_excerpt(Some("cat"), None, 1, Filters::default(), Some(3))
+        .unwrap();
+    assert_eq!(hits[0].snippet, "cat");
+    assert!(hits[0].snippet_ranges.is_empty());
+    assert_eq!(hits[0].path_ranges, [[0, 3]]);
+    let hits = index
+        .search_with_excerpt(Some("child"), None, 1, Filters::default(), Some(3))
+        .unwrap();
+    assert_eq!(hits[0].snippet, "chi");
+    assert_eq!(hits[0].snippet_ranges, [[0, 3]]);
+    let filters = Filters {
+        phrase: Some("dren ra".into()),
+        ..Default::default()
+    };
+    let hits = index
+        .search_filtered(Some("child run"), None, 1, filters)
+        .unwrap();
+    assert_eq!(hits[0].snippet_ranges, [[8, 20]]);
+    let filters = Filters {
+        phrase: Some("children".into()),
+        ..Default::default()
+    };
+    let hits = index
+        .search_with_excerpt(None, None, 1, filters, Some(2))
+        .unwrap();
+    assert_eq!(hits[0].snippet_ranges, [[0, 2]]);
 }
 
 #[test]

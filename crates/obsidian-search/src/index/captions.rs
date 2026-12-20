@@ -127,7 +127,8 @@ mod tests {
         let hit = &hits[0];
         assert_eq!((hit.image_index, hit.line), (Some(0), Some(2)));
         assert!(hit.snippet.starts_with("morning "));
-        assert!(hit.snippet.contains("harbor"));
+        let start = hit.snippet.find("harbor").unwrap();
+        assert_eq!(hit.snippet_ranges, [[start, start + "harbor".len()]]);
         assert!(hit.snippet.ends_with("sailboats"));
         assert!(hit.snippet.chars().count() <= 240);
         let longer = index
