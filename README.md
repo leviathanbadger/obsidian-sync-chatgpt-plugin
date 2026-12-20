@@ -407,8 +407,8 @@ when upgrading because image indices after a video may shift.
 1. Enable the [YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started)
    and restrict a dedicated API key to that API. Copy the YouTube Secret
    document from [secrets.example.yaml](secrets.example.yaml) into ignored
-   `secrets.yaml`. Fill in `apiKey` privately and apply the configured
-   Secrets with `kubectl -n mcp apply -f secrets.yaml`. Omit unused documents.
+   `secrets.yaml`. Fill in `apiKey` privately. The deployment helper syncs
+   every document in the file, so omit unused examples.
 2. Keep Redis enabled. Add the following field to each desired vault in
    `values.local.yaml`, preserving its existing storage and Sync settings.
 
@@ -488,9 +488,9 @@ errors or misleading instructions. It is not a verified transcript.
    YouTube Data API key for metadata. No YouTube OAuth grant is needed.
 2. Copy the `obsidian-mcp-gemini` Secret document from
    [secrets.example.yaml](secrets.example.yaml) into ignored `secrets.yaml`.
-   Fill in `stringData.apiKey` privately. Apply the configured Secrets using
-   `kubectl --context docker-desktop -n mcp apply -f secrets.yaml`. Only the
-   reader mounts this Secret, read-only, when at least one vault opts in.
+   Fill in `stringData.apiKey` privately. The deployment helper syncs it before
+   upgrading the release. Only the reader mounts this Secret, read-only,
+   when at least one vault opts in.
 3. Enable Redis and add the following fields to the desired vault entry in
    ignored `values.local.yaml`. Keep any existing `videoMetadata` field
    just once. Omit `videoAnalysis` to disable Gemini for a vault.
@@ -637,9 +637,9 @@ before upgrading. The chart and standalone reader reject it.
 With [settings-based cache invalidation](#persistent-result-cache) enabled, changes
 to effective defaults can trigger paid reanalysis of existing images.
 
-Copy the last document from [secrets.example.yaml](secrets.example.yaml)
+Copy the `obsidian-mcp-openai` document from [secrets.example.yaml](secrets.example.yaml)
 to ignored `secrets.yaml` and fill in `stringData.apiKey`. Use a dedicated
-API key. Create the `obsidian-mcp-openai` Secret once in namespace `mcp`.
+API key. The deployment helper creates or updates the Secret in `mcp`.
 For a different name set top-level `openai.secretName`. The chart mounts
 only its `apiKey` field into the reader when any vault opts in. Rotations
 take effect on cache misses. [Standalone configuration](config.example.yaml)
@@ -771,7 +771,8 @@ and status are mounted read-only into MCP. Keep one document per vault in
 the gitignored `secrets.yaml`. Run `python tools/headless_login.py` in a
 private terminal to [sign in for a selected vault](docs/helm-headless.md#sign-in-for-one-vault).
 Each vault can use a different account and encryption password. The deployment
-helper never reads this file. See the pilot instructions before enabling Sync.
+helper syncs its credentials [before each upgrade](#run-and-verify).
+See the pilot instructions before enabling Sync.
 
 The [isolated Headless Sync proof](docs/headless-proof.md) tested real
 remote changes using two clients, a disposable vault and a separate reader.
@@ -1067,13 +1068,26 @@ To deploy and verify the installed release, run the full suite.
 ```bash
 # Only when migrating from the previous Compose service
 docker compose stop mcp
-# Build, lint, install or upgrade, and start the private port-forward
+# Lint, sync Secrets, build, install or upgrade, and start the private port-forward
 python tools/deploy.py
 python -B tests/smoke.py
 ```
 
 The helper targets Docker Desktop and the `obsidian-mcp` release in namespace
-`mcp`. It tags the tested local image by content, uses the node's local Docker
+`mcp`. Before building, it checks the chart's required Secret mounts and
+creates the namespace if needed. **Every deploy creates or updates all
+Secrets listed in the gitignored `secrets.yaml`**, including unused ones.
+Copy only filled-in Opaque Secret documents from
+[secrets.example.yaml](secrets.example.yaml). Remove placeholder documents.
+To rotate a token, edit the file and rerun `python tools/deploy.py`.
+
+The helper validates the whole set with a server-side dry run before applying
+the credential fields. Local values override cluster edits to those fields.
+Omitting a Secret leaves it untouched. You can omit the file entirely if
+all required Secrets already exist. Helm never receives the credentials,
+and a failed build or Helm rollback leaves applied credentials in place.
+
+The helper tags the tested local image by content, uses the node's local Docker
 image store and waits for readiness. MCP listens on pod loopback after
 initial indexing. The optional [metrics Service](monitoring/README.md)
 exposes only port 9091 inside the cluster. The Windows forward reconnects

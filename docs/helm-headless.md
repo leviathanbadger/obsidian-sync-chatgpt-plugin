@@ -81,13 +81,13 @@ vaults:
 ```
 
 4. For the single Proof example, after the [normal deployment](../README.md#run-and-verify)
-   has created `mcp`, run these from PowerShell. Review the Secret documents
-   first. The command creates **all** of them. Never pass `secrets.yaml` to
+   has created `mcp`, run the following commands. Review `secrets.yaml` first.
+   The deployment helper creates or updates **all** listed Secrets before
+   upgrading the release. Remove unused examples. Never pass `secrets.yaml` to
    Helm or put passwords on a command line.
 
-```powershell
+```bash
 kubectl --context docker-desktop -n mcp create -f kubernetes/headless-storage.example.yaml
-kubectl --context docker-desktop -n mcp create -f secrets.yaml
 python tools/deploy.py
 python -B tests/smoke.py
 ```
@@ -99,9 +99,9 @@ python -B tests/smoke.py
    Existing password-based deployments can keep using their saved session
    until migrated. After switching to token mode, missing tokens fail closed.
 
-For an expired session, run the helper again for the affected vault. Update
-existing Secrets with `kubectl --context docker-desktop -n mcp replace -f secrets.yaml`
-after reviewing all documents. The worker picks up the token when Kubernetes
+For an expired session, sign in again for the affected vault. Review all
+Secret documents and run `python tools/deploy.py` to sync the updated token.
+The worker picks up the token when Kubernetes
 updates the mount. No pod restart or fresh claim is needed for token rotation.
 Changing the remote vault requires a new private claim. Replacing a token
 locally does not revoke the previous session.

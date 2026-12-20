@@ -1,0 +1,135 @@
+"""Offline deployment tests with synthetic credentials and a simulated kubectl."""
+import base64
+from contextlib import redirect_stdout
+from io import StringIO
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import deploy
+
+
+def document(name, **fields):
+    return {"apiVersion": "v1", "kind": "Secret", "stringData": fields,
+            "metadata": {"name": name, "namespace": "mcp"}}
+
+
+PROVIDER = {"name": "gemini", "secret": {"secretName": "custom", "items": [{"key": "apiKey"}]}}
+HEADLESS = {"name": "credentials-0", "secret": {"secretName": "replica"}}
+
+
+class DeployTest(unittest.TestCase):
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = Path(folder.name) / "secrets.yaml"
+        secrets = patch.object(deploy, "SECRETS", self.path)
+        secrets.start()
+        self.addCleanup(secrets.stop)
+        self.calls = []
+        self.external = b""
+        self.output = StringIO()
+        self.docs = [document("custom", apiKey="first"), document("unused", apiKey="second")]
+        self.path.write_bytes(b"synthetic")
+
+    def run_command(self, command, *, input, capture_output):
+        self.assertEqual(command[:len(deploy.KUBE)], deploy.KUBE)
+        self.assertTrue(capture_output)
+        args = command[len(deploy.KUBE):]
+        self.calls.append((args, input))
+        if "--dry-run=client" in args:
+            self.assertEqual(input, b"synthetic")
+            output = b"\n".join(json.dumps(d).encode() for d in self.docs)
+        elif args[:2] == ["get", "secret"]:
+            output = self.external
+        else:
+            output = b""
+        return subprocess.CompletedProcess(command, 0, output)
+
+    def sync(self, *volumes):
+        with patch.object(subprocess, "run", self.run_command), redirect_stdout(self.output):
+            deploy.sync_secrets(volumes)
+
+    def test_creates_namespace_and_syncs_all_documents_including_rotations(self):
+        self.docs.append(document("replica", remoteVaultId="example", authToken="token",
+                                  encryptionPassword=""))
+        self.docs[0]["metadata"]["annotations"] = {"ignored": "annotation"}
+        for value in ["first", "rotated"]:
+            self.calls.clear()
+            self.docs[0]["stringData"]["apiKey"] = value
+            self.sync(PROVIDER, HEADLESS)
+            self.assertEqual(self.calls[-3][0], ["create", "namespace", "mcp"])
+            preview, actual = self.calls[-2:]
+            self.assertEqual(preview[0], actual[0] + ["--dry-run=server"])
+            self.assertEqual(preview[1], actual[1])
+            self.assertEqual(actual[0][0], "apply")
+            self.assertIn("--server-side", actual[0])
+            self.assertNotIn(value, str(actual[0]) + self.output.getvalue())
+            items = json.loads(actual[1])["items"]
+            self.assertEqual([i["metadata"]["name"] for i in items], ["custom", "unused", "replica"])
+            self.assertNotIn("annotations", items[0]["metadata"])
+            self.assertEqual(base64.b64decode(items[0]["data"]["apiKey"]), value.encode())
+            self.assertEqual(items[2]["data"]["encryptionPassword"], "")
+
+    def test_missing_file_supports_external_secrets_and_checks_mounted_keys(self):
+        self.path.unlink()
+        self.sync()
+        self.assertFalse(self.calls)
+        for self.external in [b"", b"wrongKey"]:
+            with self.assertRaisesRegex(SystemExit, "gemini"):
+                self.sync(PROVIDER)
+        self.external = b"apiKey"
+        self.sync(PROVIDER)
+        self.assertTrue(all(args[:2] == ["get", "secret"] for args, _ in self.calls))
+
+    def test_invalid_document_stops_before_any_write(self):
+        for bad in [document("unused", apiKey="REPLACE_ME"), document("unused", apiKey=""),
+                    document("custom", apiKey="duplicate"), dict(self.docs[1], kind="ConfigMap"),
+                    dict(self.docs[1], type="kubernetes.io/service-account-token"),
+                    dict(self.docs[1], metadata={"name": "other", "namespace": "default"}),
+                    dict(self.docs[1], data={"invalid": "!"})]:
+            self.docs[-1] = bad
+            with self.assertRaises(SystemExit):
+                self.sync(PROVIDER)
+        self.docs[-1] = document("replica", remoteVaultId="example")
+        with self.assertRaisesRegex(SystemExit, "credentials-0"):
+            self.sync(PROVIDER, HEADLESS)
+        self.assertTrue(all("--dry-run=client" in args for args, _ in self.calls))
+
+    def test_rejected_preview_stops_deploy_and_suppresses_provider_details(self):
+        def reject(command, **kwargs):
+            if "--dry-run=server" in command:
+                return subprocess.CompletedProcess(command, 1, b"", b"private details")
+            return self.run_command(command, **kwargs)
+
+        with (patch.object(subprocess, "run", side_effect=reject),
+              self.assertRaises(SystemExit) as stopped):
+            deploy.sync_secrets([PROVIDER])
+        self.assertNotIn("private details", str(stopped.exception))
+        self.assertFalse(any(args[0] == "apply" for args, _ in self.calls))
+
+    def test_failed_sync_prevents_build_and_upgrade(self):
+        deployment = {"spec": {"template": {"spec": {"volumes": [PROVIDER]}}}}
+        with (patch.object(deploy, "VALUES", self.path),
+              patch.object(deploy, "helm", return_value="helm"),
+              patch.object(sys, "argv", ["deploy.py", "--no-forward"]),
+              patch.object(subprocess, "run") as run,
+              patch.object(subprocess, "check_output", return_value=b"rendered"),
+              patch.object(deploy, "documents", return_value=[deployment]),
+              patch.object(deploy, "sync_secrets", side_effect=SystemExit("failed")) as sync,
+              patch.object(deploy, "build") as build,
+              self.assertRaises(SystemExit)):
+            deploy.main()
+        sync.assert_called_once_with([PROVIDER])
+        build.assert_not_called()
+        run.assert_called_once()
+        self.assertEqual(run.call_args.args[0][1], "lint")
+
+
+if __name__ == "__main__":
+    unittest.main()

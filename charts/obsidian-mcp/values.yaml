@@ -34,7 +34,7 @@ vaults:
 # Set false to reuse captions across analysis setting changes in each vault.
 invalidateImageCacheOnSettingsChange: true
 
-# One pre-created Secret per provider shared by opted-in vaults. Only the reader mounts apiKey.
+# deploy.py syncs one shared Secret per provider from secrets.yaml. Only the reader mounts apiKey.
 openai:
   secretName: obsidian-mcp-openai
 youtube:
@@ -55,7 +55,7 @@ redis:
   existingClaim: ""
 
 # To use a replica, replace hostPath on that entry with this mapping.
-# Each worker requires its own pre-created Secret and private claim.
+# Each worker requires its own Secret and pre-created private claim.
 #   headless:
 #     secretName: obsidian-headless-proof
 #     claimName: obsidian-headless-proof
