@@ -1,0 +1,128 @@
+.vc-note.vc-comments {
+  color: var(--interactive-accent);
+}
+.vc-image:focus-visible {
+  outline: 2px solid var(--interactive-accent);
+}
+.modal.vc-review {
+  width: min(680px, 92vw);
+}
+.vc-review .modal-content {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.vc-row,
+.vc-tabs {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.vc-row {
+  justify-content: space-between;
+  padding: 4px;
+}
+.vc-review .vc-row > strong {
+  max-height: 4.5em;
+  overflow-y: auto;
+}
+.vc-review .vc-card > strong {
+  max-height: 6em;
+  overflow-y: auto;
+}
+.vc-review .vc-card > * {
+  max-width: 100%;
+}
+.vc-row > button {
+  flex: none;
+}
+.vc-review .vc-warning {
+  font-size: var(--font-ui-small);
+  color: var(--text-warning);
+}
+.vc-review .vc-warning:empty {
+  display: none;
+}
+.vc-panel {
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.vc-tabs {
+  flex-wrap: wrap;
+}
+.vc-tabs button[aria-pressed="true"] {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.vc-list {
+  overflow-y: auto;
+  max-height: 58vh;
+  padding: 2px;
+}
+.vc-card {
+  background: var(--background-secondary);
+  border: 1px solid var(--background-modifier-border);
+  border-radius: var(--radius-m);
+  padding: 16px;
+  margin: 10px 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+.vc-card .vc-row {
+  width: 100%;
+}
+.vc-card .vc-row button:hover {
+  color: var(--text-error);
+}
+.vc-muted,
+.vc-label,
+.vc-results {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+}
+.vc-prose {
+  white-space: pre-wrap;
+  line-height: var(--line-height-normal);
+  user-select: text;
+}
+.vc-label {
+  font-weight: var(--font-semibold);
+  margin-top: 6px;
+}
+.vc-results {
+  overflow-y: auto;
+  flex: 0 1 auto;
+  max-height: 32vh;
+  padding: 4px 12px 8px;
+  border-bottom: 1px solid var(--background-modifier-border);
+}
+.vc-results button.vc-match {
+  display: block;
+  text-align: left;
+  height: auto;
+  width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 0;
+  box-shadow: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: inherit;
+}
+.vc-results button.vc-match:hover {
+  background: var(--background-modifier-hover);
+}
+.vc-match strong {
+  color: var(--text-normal);
+}
+.vc-kind {
+  color: var(--text-accent);
+  margin-right: 6px;
+}

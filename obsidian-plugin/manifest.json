@@ -1,0 +1,9 @@
+{
+  "id": "vault-companion",
+  "name": "Vault Companion",
+  "version": "0.1.0",
+  "minAppVersion": "1.15.1",
+  "author": "Vault Companion contributors",
+  "description": "Review agent comments, image descriptions and video metadata from a local MCP reader.",
+  "isDesktopOnly": true
+}

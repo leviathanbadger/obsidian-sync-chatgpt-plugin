@@ -1,0 +1,189 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import { build } from "esbuild";
+import { once } from "node:events";
+
+async function load(file) {
+  const { outputFiles } = await build({
+    entryPoints: ["src/" + file + ".ts"],
+    platform: "node",
+    bundle: true,
+    format: "esm",
+    write: false,
+  });
+  return import(
+    "data:text/javascript;base64," +
+      Buffer.from(outputFiles[0].contents).toString("base64")
+  );
+}
+const { Reader, validPort } = await load("client");
+const { matchFocus, findImage, revision } = await load("selection");
+
+async function setup(t, respond) {
+  const calls = [];
+  const server = createServer(async (req, res) => {
+    let body = "";
+    for await (const chunk of req) body += chunk;
+    const {
+      id,
+      method,
+      params: { name, arguments: args },
+    } = JSON.parse(body);
+    calls.push({ url: req.url, method, name, args });
+    const result = respond(name, args, calls.length);
+    if (result.redirect) {
+      res.writeHead(302, { Location: "/redirect" });
+      res.end();
+      return;
+    }
+    res.end(
+      JSON.stringify({
+        id,
+        jsonrpc: "2.0",
+        result: result.isError ? result : { structuredContent: result },
+      }),
+    );
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const reader = new Reader(server.address().port, "Sample");
+  t.after(() => {
+    reader.close();
+    server.close();
+  });
+  return { reader, calls, signal: new AbortController().signal };
+}
+
+test("search is vault scoped and preserves index zero and comment provenance", async (t) => {
+  const { reader, calls, signal } = await setup(t, () => ({
+    results: [{ image_index: 0, revision: "v" }],
+  }));
+  const [hit] = await reader.search("tide", signal);
+  assert.deepEqual(calls, [
+    {
+      url: "/mcp",
+      method: "tools/call",
+      name: "search_notes",
+      args: { query: "tide", vault: "Sample", limit: 20, excerpt_length: 240 },
+    },
+  ]);
+  assert.deepEqual(matchFocus(hit), { tab: "Images", id: 0, revision: "v" });
+  assert.equal(matchFocus({ video_index: 0 }).tab, "Videos");
+  assert.equal(matchFocus({ video_index: 1, comment_id: "a" }).tab, "Comments");
+  assert.equal(matchFocus({ image_index: null, video_index: null }), undefined);
+});
+
+test("follow outline pages and pin image and video requests to the revision", async (t) => {
+  const { reader, calls, signal } = await setup(t, (name, args) =>
+    name !== "get_outline"
+      ? { status: "pending" }
+      : args.offset
+        ? {
+            images: [{ image_index: 1 }],
+            videos: [{ video_index: 0 }],
+            revision: "rev",
+          }
+        : {
+            images: [{ image_index: 0 }],
+            videos: [],
+            revision: "rev",
+            next_offset: 6,
+          },
+  );
+  const doc = await reader.outline("Test.md", signal);
+  assert.equal(doc.images.length, 2);
+  assert.equal(doc.videos.length, 1);
+  await reader.image("Test.md", doc.revision, 1, signal);
+  await reader.video("Test.md", doc.revision, 0, signal);
+  assert.equal(calls[1].args.offset, 6);
+  for (const c of calls.slice(1)) assert.equal(c.args.revision, "rev");
+  assert.deepEqual(
+    calls.slice(-2).map((c) => c.name),
+    ["get_image_description", "get_video_metadata"],
+  );
+});
+
+test("line matching handles repeated files and refuses ambiguous embeds", () => {
+  const images = [
+    { start_line: 2, target: "a" },
+    { start_line: 9, target: "a" },
+    { start_line: 9, target: "b" },
+  ];
+  assert.equal(findImage(images, 9, "a"), images[1]);
+  assert.equal(findImage(images, 9, "other"), undefined);
+  assert.equal(findImage(images, 2, "a"), images[0]);
+  assert.equal(findImage([...images, images[0]], 2, "a"), undefined);
+  assert.equal(
+    revision("abc"),
+    "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  );
+  assert.notEqual(revision("a\r\n"), revision("a\n"));
+});
+
+test("read all server pages, discard off-note comments and guard media versions", async (t) => {
+  const item = { id: "a", version: "v1", path: "Test.md" };
+  const { reader, signal } = await setup(t, (name, args) =>
+    name === "list_comments"
+      ? args.offset
+        ? { comments: [{ ...item, id: "b" }] }
+        : {
+            comments: [item, { ...item, path: "Elsewhere.md" }],
+            next_offset: 2,
+          }
+      : {
+          comment: item,
+          media: {
+            analysis: [{ index: args.analysis_offset }],
+            next_analysis_offset: args.analysis_offset ? null : 1,
+          },
+        },
+  );
+  assert.deepEqual(
+    (await reader.comments(item.path, signal)).map((c) => c.id),
+    ["a", "b"],
+  );
+  assert.deepEqual(await reader.commentMedia(item, signal), [
+    { index: 0 },
+    { index: 1 },
+  ]);
+  await assert.rejects(
+    reader.commentMedia({ ...item, version: "v2" }, signal),
+    /changed/,
+  );
+});
+
+test("deletion requires version and server acknowledgement, no retry on conflicts", async (t) => {
+  const item = { id: "a", version: "v1" };
+  const { reader, calls } = await setup(t, (_, args, i) =>
+    i === 1
+      ? { isError: true, content: [{ text: "Version mismatch" }] }
+      : { deleted: i === 3, comment: item },
+  );
+  await assert.rejects(reader.deleteComment({ id: "a" }), /version/);
+  await assert.rejects(reader.deleteComment(item), /Version mismatch/);
+  assert.equal(calls.length, 1);
+  await assert.rejects(reader.deleteComment(item), /unconfirmed/);
+  await reader.deleteComment(item);
+  for (const call of calls) {
+    assert.equal(call.name, "delete_comment");
+    assert.deepEqual(call.args, {
+      vault: "Sample",
+      comment_id: "a",
+      expected_version: "v1",
+    });
+  }
+});
+
+test("reject invalid destinations, redirects, and non-advancing pagination", async (t) => {
+  for (const port of [0, 65536, 1.2, "8765", null])
+    assert.equal(validPort(port), false);
+  const { reader, calls, signal } = await setup(t, (name) =>
+    name === "list_vaults"
+      ? { redirect: true }
+      : { comments: [], next_offset: 0 },
+  );
+  await assert.rejects(reader.check(), /302/);
+  assert.equal(calls.length, 1);
+  await assert.rejects(reader.comments("Test.md", signal), /Invalid page/);
+});
