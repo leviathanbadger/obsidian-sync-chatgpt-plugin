@@ -1,6 +1,7 @@
 use super::*;
 use serde_json::Value;
 use std::{
+    fs,
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
     thread,
@@ -180,10 +181,11 @@ fn key_file_must_fit_without_truncation() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("key");
     let key = "x".repeat(4096);
+    let mut file = ApiKeyFile::new(path.clone(), 4096);
     fs::write(&path, format!("{key}\r\n")).unwrap();
-    assert_eq!(read_key(&path).unwrap().len(), 4096);
+    assert_eq!(file.read().unwrap().len(), 4096);
     fs::write(&path, format!("{key}\r\n ")).unwrap();
-    assert!(read_key(&path).is_none());
+    assert!(file.read().is_none());
 }
 
 #[tokio::test]
@@ -199,10 +201,11 @@ async fn chat_payload_and_rotated_credentials_over_loopback() {
         }
     });
     tokio::task::spawn_blocking(move || {
+        let mut file = ApiKeyFile::new(path.clone(), 4096);
         for (key, url) in cases {
             fs::write(&path, key).unwrap();
             let text = client
-                .complete(read_key(&path).unwrap(), settings().request(url.into()))
+                .complete(file.read().unwrap(), settings().request(url.into()))
                 .unwrap();
             assert_eq!(text, "A train");
         }

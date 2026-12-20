@@ -3,8 +3,8 @@ mod analysis;
 mod gemini;
 mod youtube;
 pub use analysis::{Analyzer, Attempt, MAX_ANALYSIS_BYTES, ReferenceMode, Settings};
+use obsidian_http::ApiKeyFile;
 use reqwest::header::HeaderValue;
-use std::io::Read;
 
 use obsidian_cache::{CacheKey, Entry, Reservation, ResultCache};
 use obsidian_markdown::VideoId;
@@ -99,6 +99,10 @@ pub struct Fetcher {
 }
 
 impl Fetcher {
+    pub fn key_rotated(&mut self) -> bool {
+        self.youtube.key_rotated()
+    }
+
     pub fn new(vaults: BTreeSet<String>, key: PathBuf) -> Result<Self, &'static str> {
         if !key.is_absolute() {
             return Err("Expected absolute YouTube key file path");
@@ -171,15 +175,9 @@ fn take_batch<T>(videos: Vec<VideoId>, reserve: impl FnMut(VideoId) -> Option<T>
         .collect()
 }
 
-fn read_key(path: &std::path::Path) -> Result<HeaderValue, &'static str> {
-    let mut key = String::new();
-    std::fs::File::open(path)
-        .and_then(|f| f.take(1025).read_to_string(&mut key))
-        .map_err(|_| "key_unavailable")?;
-    if key.len() > 1024 || key.trim().is_empty() || key.trim() == "REPLACE_ME" {
-        return Err("key_unavailable");
-    }
-    let mut secret = HeaderValue::from_str(key.trim()).map_err(|_| "key_unavailable")?;
+fn read_key(file: &mut ApiKeyFile) -> Result<HeaderValue, &'static str> {
+    let key = file.read().ok_or("key_unavailable")?;
+    let mut secret = HeaderValue::from_str(&key).map_err(|_| "key_unavailable")?;
     secret.set_sensitive(true);
     Ok(secret)
 }

@@ -10,13 +10,13 @@ use async_openai::types::chat::{
 };
 use client::ChatClient;
 use obsidian_cache::{CacheError, KeyPrefix, ResultCache};
+use obsidian_http::ApiKeyFile;
 use obsidian_vaults::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Instant;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs,
     path::PathBuf,
     time::Duration,
 };
@@ -129,7 +129,7 @@ pub struct Analyzer {
     private_hosts: BTreeSet<String>,
     settings: BTreeMap<String, VaultAnalysis>,
     cache: ResultCache,
-    key_file: PathBuf,
+    key_file: ApiKeyFile,
     client: ChatClient,
     paused: Option<(Instant, String)>,
 }
@@ -138,27 +138,28 @@ fn valid_caption(text: &str) -> bool {
     text.len() <= crate::MAX_CAPTION_BYTES && !text.trim().is_empty() && !text.contains('\0')
 }
 
-fn read_key(path: &std::path::Path) -> Option<String> {
-    use std::io::Read;
-    // Allow a CRLF after a full-length key and reject truncated input.
-    let mut key = String::new();
-    fs::File::open(path)
-        .ok()?
-        .take(4099)
-        .read_to_string(&mut key)
-        .ok()?;
-    if key.len() > 4098 {
-        return None;
-    }
-    let key = key.trim();
-    (!key.is_empty()
-        && key != "REPLACE_ME"
-        && key.len() <= 4096
-        && key.bytes().all(|b| b.is_ascii_graphic()))
-    .then(|| key.to_owned())
-}
-
 impl Analyzer {
+    pub fn credential_failure(reason: &str) -> bool {
+        matches!(
+            reason,
+            "http_429"
+                | "http_401"
+                | "http_403"
+                | "insufficient_quota"
+                | "credit_balance_exhausted"
+                | "rate_limit_exceeded"
+                | "missing_key"
+        )
+    }
+
+    pub fn key_rotated(&mut self) -> bool {
+        if !self.key_file.rotated() {
+            return false;
+        }
+        self.paused = None;
+        true
+    }
+
     pub fn new(
         settings: BTreeMap<String, Settings>,
         key_file: PathBuf,
@@ -175,7 +176,10 @@ impl Analyzer {
         }
         let cache =
             ResultCache::configured().map_err(|_| "Image analysis requires a Redis socket")?;
-        read_key(&key_file).ok_or("Missing or invalid OpenAI key file")?;
+        let mut key_file = ApiKeyFile::new(key_file, 4096);
+        key_file
+            .read()
+            .ok_or("Missing or invalid OpenAI key file")?;
         Ok(Self {
             private_hosts: remote
                 .map(|r| r.private_hosts().clone())
@@ -243,7 +247,9 @@ impl Analyzer {
                         format!("data:{};base64,{}", pic.mime, pic.base64())
                     }
                 };
-                let result = read_key(&self.key_file)
+                let result = self
+                    .key_file
+                    .read()
                     .ok_or("missing_key".to_owned())
                     .and_then(|key| {
                         activity.provider_attempts += 1;
@@ -259,15 +265,8 @@ impl Analyzer {
                         Some(text)
                     }
                     Err(reason) => {
-                        if matches!(
-                            reason.as_str(),
-                            "http_429"
-                                | "http_401"
-                                | "insufficient_quota"
-                                | "credit_balance_exhausted"
-                                | "rate_limit_exceeded"
-                                | "missing_key"
-                        ) {
+                        if Self::credential_failure(&reason) {
+                            self.key_file.watch();
                             self.paused =
                                 Some((Instant::now() + Duration::from_secs(900), reason.clone()));
                         }

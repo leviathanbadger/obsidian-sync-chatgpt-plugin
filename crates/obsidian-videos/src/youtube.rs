@@ -14,7 +14,7 @@ pub(super) const MAX_IDS: usize = 50;
 const MAX_BYTES_PER_ID: usize = 64 * 1024;
 
 pub(super) struct Client {
-    key: PathBuf,
+    key: super::ApiKeyFile,
     runtime: tokio::runtime::Handle,
     http: reqwest::Client,
     paused: Option<Instant>,
@@ -23,7 +23,7 @@ pub(super) struct Client {
 impl Client {
     pub(super) fn new(key: PathBuf) -> Result<Self, &'static str> {
         Ok(Self {
-            key,
+            key: super::ApiKeyFile::new(key, 1024),
             runtime: tokio::runtime::Handle::try_current()
                 .map_err(|_| "Video metadata requires Tokio")?,
             http: obsidian_http::client()?
@@ -36,6 +36,14 @@ impl Client {
         })
     }
 
+    pub(super) fn key_rotated(&mut self) -> bool {
+        if !self.key.rotated() {
+            return false;
+        }
+        self.paused = None;
+        true
+    }
+
     pub(super) fn fetch(
         &mut self,
         ids: &[&str],
@@ -44,13 +52,14 @@ impl Client {
         if self.paused.is_some_and(|until| until > Instant::now()) {
             return Err("provider_paused");
         }
-        let secret = super::read_key(&self.key)?;
+        let secret = super::read_key(&mut self.key)?;
         *requested = true;
         let result = self
             .runtime
             .block_on(request(&self.http, ENDPOINT, ids, secret));
         if let Err(error) = result {
             let seconds = if error == "authorization_or_quota" {
+                self.key.watch();
                 900
             } else {
                 30

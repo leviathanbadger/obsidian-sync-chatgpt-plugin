@@ -8,6 +8,7 @@ use std::time::SystemTime;
 type Files = BTreeMap<String, FileStamp>;
 type Id = (Arc<FileId>, usize);
 
+#[derive(Clone)]
 struct Job {
     source: Source,
     next: Option<Instant>,
@@ -62,7 +63,14 @@ pub(super) fn start(
         .spawn(move || {
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                let work = state.write().unwrap().images.take();
+                let rotated = analyzer.key_rotated();
+                let work = {
+                    let mut state = state.write().unwrap();
+                    if rotated {
+                        state.images.resume_after_rotation();
+                    }
+                    state.images.take()
+                };
                 drop(state);
                 let Some((id, job)) = work else {
                     thread::sleep(Duration::from_secs(1));
@@ -126,6 +134,22 @@ impl State {
 }
 
 impl Queue {
+    fn resume_after_rotation(&mut self) {
+        let now = Instant::now();
+        for (id, job) in &mut self.jobs {
+            if let Some((_, reason)) = &job.failure
+                && Analyzer::credential_failure(reason)
+                && let Some(old) = job.next
+            {
+                self.order.remove(&(old, id.clone()));
+                let job = Arc::make_mut(job);
+                job.next = Some(now);
+                job.failure = None;
+                self.order.insert((now, id.clone()));
+            }
+        }
+    }
+
     // Analysis sees only the resolved image. Preserve results across edits
     // at the same embed index if the URL, data or local file stamp still matches.
     pub(super) fn retain_captions(
@@ -451,6 +475,9 @@ mod tests {
             assert_eq!(lock.status["One"].image_activity.cache_hits, 2);
             assert_eq!(lock.status["One"].markdown_notes, 1);
             assert_eq!(lock.images.progress("One", &lock.status["One"]).failed, 1);
+            assert!(lock.images.take().is_none());
+            lock.images.resume_after_rotation();
+            assert_eq!(lock.images.take().unwrap().0, id);
             assert!(lock.images.take().is_none());
         }
         fs::remove_file(root.join("art.png")).unwrap();

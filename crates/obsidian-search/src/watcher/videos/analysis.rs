@@ -70,6 +70,20 @@ pub(super) struct JobAnalysis {
 }
 
 impl JobAnalysis {
+    fn resume_after_rotation(&mut self) {
+        // Only unblock work that never reached Gemini. Never replay submitted
+        // requests, cached denials, or jobs waiting for the daily budget.
+        if self.report.status == Status::Deferred
+            && matches!(
+                self.report.reason,
+                Some("key_unavailable" | "provider_paused")
+            )
+        {
+            self.next = Some(Instant::now());
+            self.report = Report::default();
+        }
+    }
+
     pub(super) fn update(&mut self, outcome: &Outcome, limit: u32) {
         let eligible = match outcome {
             Outcome::Ready(data) => data.eligible_seconds(limit),
@@ -134,6 +148,7 @@ impl JobAnalysis {
         self.next = delay.map(|wait| Instant::now() + wait);
         self.report = Report {
             status: match delay {
+                None if code == "key_unavailable" && !attempt.requested => Status::Deferred,
                 None => Status::FailedPermanently,
                 Some(_) if code == "transient_network_error" => Status::Retrying,
                 Some(_) => Status::Deferred,
@@ -255,6 +270,13 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::R
         .spawn(move || {
             loop {
                 let Some(state) = weak.upgrade() else { return };
+                if analyzer.key_rotated() {
+                    for jobs in state.write().unwrap().videos.0.values_mut() {
+                        for job in jobs.entries.values_mut() {
+                            job.analysis.resume_after_rotation();
+                        }
+                    }
+                }
                 let task = state.read().unwrap().next_analysis();
                 drop(state);
                 let Some(task) = task else {
@@ -307,6 +329,7 @@ mod tests {
             let mut job = JobAnalysis::default();
             job.update(&metadata, 600);
             job.fail(code, &submitted);
+            job.resume_after_rotation();
             job.update(&Outcome::Failed("transport_error"), 600);
             job.update(&metadata, 600);
             assert!(job.next.is_none(), "{code}");
@@ -344,6 +367,33 @@ mod tests {
         assert!(job.next.is_none());
         assert_eq!(job.report.status, Status::FailedPermanently);
         assert_eq!(job.report.reason, Some("network_retries_exhausted"));
+    }
+
+    #[test]
+    fn rotation_only_releases_pre_submission_credential_waits() {
+        let mut job = JobAnalysis::default();
+        let wait = Attempt {
+            retry_after: Some(Duration::from_secs(900)),
+            ..Default::default()
+        };
+        for code in [
+            "key_unavailable",
+            "provider_paused",
+            "daily_limit",
+            "daily_duration_limit",
+            "cache_unavailable",
+        ] {
+            job.fail(code, &wait);
+            assert_eq!(job.report.status, Status::Deferred);
+            let before = job.next;
+            job.resume_after_rotation();
+            if matches!(code, "key_unavailable" | "provider_paused") {
+                assert_eq!(job.report.status, Status::Pending);
+                assert!(job.next.unwrap() <= Instant::now());
+            } else {
+                assert_eq!(job.next, before);
+            }
+        }
     }
 
     #[test]

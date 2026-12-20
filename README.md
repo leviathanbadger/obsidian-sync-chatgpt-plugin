@@ -585,9 +585,9 @@ Only transient network failures such as timeouts and connection resets
 schedule another Gemini request. A job can retry twice, after one minute
 and then 15 minutes. Each retry uses the same daily budget checks. A timeout
 can happen after Google received a request, so both calls could be billed.
-HTTP errors (including 403, 429 and 5xx), invalid responses and missing
-credentials stop the job. Waiting for budget, Redis or a provider cooldown
-before submission consumes no Gemini request.
+HTTP errors (including 403, 429 and 5xx) and invalid responses stop the job.
+A missing key defers work until a usable credential appears. Waiting for a key,
+budget, Redis or a provider cooldown before submission consumes no Gemini request.
 
 Redis also remembers `permission_denied`, `truncated` and `no_analysis` for
 the same analysis inputs. They survive a pod restart or a re-added link or embed.
@@ -605,7 +605,7 @@ analysis is disabled or the reference is untracked. Otherwise, check `analysis.s
 | `ready` | `analysis.text` contains the full generated description. |
 | `pending` | Waiting for metadata, queued or processing. |
 | `skipped` | Metadata is unavailable or the video is ineligible. |
-| `deferred` | Waiting for budget, cache availability or a provider cooldown. |
+| `deferred` | Waiting for a key, budget, cache availability or a provider cooldown. |
 | `retrying` | A transient network error scheduled another attempt. |
 | `failed_permanently` | No more attempts will run for this job. |
 
@@ -687,8 +687,8 @@ embed. Missing or ambiguous links and disabled vaults count as skipped.
 If Redis is unavailable or busy before a request, the worker retries in
 15 seconds. Other failures retry after 15 minutes. Editing prose keeps
 captions and retry times for unchanged images at the same embed index.
-A shared authentication or rate-limit
-failure pauses new API calls while cache hits remain available.
+A shared authentication or rate-limit failure pauses new API calls while
+cache hits remain available. A changed key releases these waits early.
 
 `search_notes` ranks each note using its text and any generated image
 descriptions together. Markdown image titles, alt text and Obsidian embed
@@ -1087,7 +1087,6 @@ creates the namespace if needed. **Every deploy creates or updates all
 Secrets listed in the gitignored `secrets.yaml`**, including unused ones.
 Copy only filled-in Opaque Secret documents from
 [secrets.example.yaml](secrets.example.yaml). Remove placeholder documents.
-To rotate a token, edit the file and rerun `python tools/deploy.py`.
 
 The helper validates the whole set with a server-side dry run before applying
 the credential fields. Local values override cluster edits to those fields.
@@ -1104,6 +1103,32 @@ Use `--no-forward` to deploy without changing the host listener. Updating a
 single-replica deployment briefly interrupts requests. During
 [pod shutdown](docs/helm-headless.md#pod-shutdown) the reader drains HTTP
 requests before the Headless workers stop.
+
+### Rotate reader and Sync credentials
+
+Edit the existing documents in `secrets.yaml` and run this from the repository root.
+
+```bash
+python tools/deploy.py --secrets-only
+```
+
+This checks the running Deployment's mounts and syncs **all** listed Secrets.
+It skips builds, Helm and port forwarding. Keep the Secret names and key
+paths unchanged. Use a full deploy for configuration changes.
+
+Kubernetes updates mounted Secret directories asynchronously. Once the
+new files arrive, the reader uses them for the next OpenAI, YouTube or
+Gemini request. In-flight requests finish with their original credentials.
+During a credential failure, workers check for a changed key about every
+five seconds between jobs. Rotation releases credential waits while keeping
+cached results, Gemini daily limits and permanent failures intact.
+
+Each Headless sidecar reads its own `authToken` on the next pull. Use
+[the login helper](docs/helm-headless.md#sign-in-for-one-vault) to renew
+expired sessions. The encryption password is used during replica setup.
+Changing the remote vault requires a new private claim.
+
+### Manage the running release
 
 Rerun `python tools/deploy.py` after code or values changes. After a reboot,
 restart just the forward in Git Bash.

@@ -38,6 +38,18 @@ enum Work {
 }
 
 impl Jobs {
+    fn resume_after_rotation(&mut self) {
+        for job in self.entries.values_mut() {
+            if matches!(
+                job.outcome,
+                Outcome::Failed("key_unavailable" | "authorization_or_quota" | "provider_paused")
+            ) {
+                job.outcome = Outcome::Pending;
+                job.next = Instant::now();
+            }
+        }
+    }
+
     fn queue_miss(&mut self, id: &VideoId) {
         let Some(job) = self.entries.get(id) else {
             return;
@@ -341,6 +353,11 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Res
         .spawn(move || {
             loop {
                 let Some(state) = weak.upgrade() else { return };
+                if fetcher.key_rotated() {
+                    for jobs in state.write().unwrap().videos.0.values_mut() {
+                        jobs.resume_after_rotation();
+                    }
+                }
                 let work = state.read().unwrap().next_video(Instant::now());
                 drop(state);
                 let Some((name, work)) = work else {

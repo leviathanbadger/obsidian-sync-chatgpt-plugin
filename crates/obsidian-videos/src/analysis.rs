@@ -177,7 +177,7 @@ impl CachedAnalysis {
 
 pub struct Analyzer {
     settings: BTreeMap<String, Settings>,
-    key: PathBuf,
+    key: super::ApiKeyFile,
     cache: ResultCache,
     client: gemini::Client,
     paused: Option<Instant>,
@@ -190,12 +190,20 @@ impl Analyzer {
         }
         Ok(Self {
             settings,
-            key,
+            key: super::ApiKeyFile::new(key, 1024),
             cache: ResultCache::configured().map_err(|_| "Video analysis requires Redis")?,
             client: gemini::Client::new()?,
             paused: None,
         })
     }
+    pub fn key_rotated(&mut self) -> bool {
+        if !self.key.rotated() {
+            return false;
+        }
+        self.paused = None;
+        true
+    }
+
     pub fn settings(&self, vault: &str) -> Option<&Settings> {
         self.settings.get(vault)
     }
@@ -227,7 +235,7 @@ impl Analyzer {
                     if seconds > settings.max_video_seconds_per_day {
                         return Err("exceeds_daily_duration");
                     }
-                    let secret = read_key(&self.key)?;
+                    let secret = read_key(&mut self.key)?;
                     let budget = CacheKey::new(vault, "video-analysis-daily", "v1", b"");
                     if let Some(limit) = self
                         .cache
@@ -264,6 +272,7 @@ impl Analyzer {
                             self.paused = Some(
                                 Instant::now()
                                     + Duration::from_secs(if code == "authorization_or_quota" {
+                                        self.key.watch();
                                         900
                                     } else {
                                         60

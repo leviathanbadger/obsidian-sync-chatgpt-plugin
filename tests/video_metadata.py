@@ -58,8 +58,8 @@ def check(deployment, note):
         def read(tool, **args):
             return call(tool, vault="Fixture", **args)["structuredContent"]
 
-        def wait_for(predicate):
-            deadline = time.monotonic() + 30
+        def wait_for(predicate, seconds=30):
+            deadline = time.monotonic() + seconds
             while not predicate():
                 assert time.monotonic() < deadline, "Video index did not converge"
                 time.sleep(0.3)
@@ -129,9 +129,9 @@ def check(deployment, note):
             other = "zzzzz12345X"
             seed(deployment, other, record)
             note.write_text(f"![](https://youtu.be/{other})", encoding="utf-8")
-            wait_for(lambda: progress()["analysis"]["skipped" if reason != "key_unavailable" else "failed"] == 1)
+            status = "deferred" if reason == "key_unavailable" else "skipped"
+            wait_for(lambda: progress()["analysis"][status] == 1)
             result = read("get_video_metadata", path=note.name, video_index=0)
-            status = "failed_permanently" if reason == "key_unavailable" else "skipped"
             assert result["analysis"] == dict(status=status, text=None, reason=reason)
             assert result["metadata"]["title"] == DATA["title"]
             assert progress()["analysis"]["provider_attempts"] == 0
@@ -156,6 +156,26 @@ def check(deployment, note):
         for path in burst:
             path.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
+
+        # Leave one job blocked on each placeholder. Populate both caches before
+        # rotating dummy keys, so waking the jobs requires no external requests.
+        known, fresh = "zzzzz12345X", "abcdefghijk"
+        note.write_text(f"https://youtu.be/{known}\nhttps://youtu.be/{fresh}", encoding="utf-8")
+        wait_for(lambda: progress()["failed"] == 1 and progress()["analysis"]["deferred"] == 1)
+        seed(deployment, fresh, None)
+        seed_analysis(deployment, known, {"description": SUMMARY})
+        release = deployment.split("/")[1]
+        for name in [release, release + "-gemini"]:
+            doc = {"apiVersion": "v1", "kind": "Secret", "metadata": {"name": name},
+                   "stringData": {"apiKey": "synthetic-replacement"}}
+            subprocess.run([*KUBE, "replace", "-f", "-"], input=json.dumps(doc), text=True, check=True)
+        wait_for(lambda: progress()["unavailable"] == 1 and progress()["analysis"]["ready"] == 1, 160)
+        assert progress()["provider_attempts"] == progress()["analysis"]["provider_attempts"] == 0
+        assert read("get_video_metadata", path=note.name, video_index=0)["analysis"]["text"] == SUMMARY
+        pod, = json.loads(smoke.kube("get", "pods", "-l", f"app.kubernetes.io/instance={release}",
+                                    "-o", "json"))["items"]
+        assert all(c["restartCount"] == 0 for c in pod["status"]["containerStatuses"])
+        print("YouTube and Gemini rotations released waiting jobs with zero restarts.")
 
 
 def main():

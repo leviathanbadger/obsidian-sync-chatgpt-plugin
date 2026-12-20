@@ -1318,6 +1318,8 @@ version = "0.1.0"
 dependencies = [
  "reqwest",
  "rustls",
+ "sha2",
+ "tempfile",
  "webpki-roots",
 ]
 

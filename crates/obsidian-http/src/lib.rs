@@ -1,5 +1,8 @@
 //! Shared certificate roots and redirect policy. Credentials and network
 //! settings belong to the individual client, never to this builder.
+mod key;
+pub use key::ApiKeyFile;
+
 pub fn client() -> Result<reqwest::ClientBuilder, &'static str> {
     // The slim reader image does not require a system CA bundle.
     let tls = rustls::ClientConfig::builder_with_provider(
