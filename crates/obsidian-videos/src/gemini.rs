@@ -301,6 +301,7 @@ mod tests {
             )
             .unwrap();
             let parts = &body["contents"][0]["parts"];
+            assert_eq!(parts[0]["fileData"]["mimeType"], "video/mp4");
             assert_eq!(parts[0]["mediaProcessing"], mode.to_ascii_uppercase());
             if mode == "static" {
                 assert_eq!(parts[0]["videoMetadata"]["endOffset"], "60s");

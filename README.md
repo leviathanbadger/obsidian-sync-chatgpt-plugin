@@ -55,7 +55,7 @@ of `python` so the hidden prompt can read from the console.
 | `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
-| `get_video_metadata` | `{"vault":"Example","path":"Notes/Plan.md","video_index":0}` | Return [indexed video metadata](#optional-video-metadata) or the lookup status. Accepts a note revision. |
+| `get_video_metadata` | `{"vault":"Example","path":"Notes/Plan.md","video_index":0}` | Return [indexed video metadata](#optional-video-metadata) and the AI description or processing status. Accepts a note revision. |
 | `get_image_description` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Read the full indexed AI caption for a note embed without fetching the image or running analysis. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
@@ -588,10 +588,25 @@ Other failures remain stopped for the current job. Recreating that job
 after fixing credentials or provider availability lets it run again.
 
 Use `search_notes` and pass the result's `video_index` to `get_video_metadata`.
-Its `analysis` field contains `status`, `text` and `reason` for tracked,
-opted-in videos. The metadata remains searchable if generation fails.
+The top-level `status` describes metadata retrieval. Metadata can be ready
+and searchable even when analysis fails. The `analysis` field is null if
+analysis is disabled or the embed is untracked. Otherwise, check `analysis.status`.
+
+| Status | Meaning |
+| --- | --- |
+| `ready` | `analysis.text` contains the full generated description. |
+| `pending` | Waiting for metadata, queued or processing. |
+| `skipped` | Metadata is unavailable or the video is ineligible. |
+| `deferred` | Waiting for budget, cache availability or a provider cooldown. |
+| `retrying` | A transient network error scheduled another attempt. |
+| `failed_permanently` | No more attempts will run for this job. |
+
+For skips, delays and failures, `analysis.reason` returns a code such as
+`duration_limit`, `permission_denied` or `network_retries_exhausted`.
+The tool omits raw provider errors and leaves `analysis.text` null until ready.
 See `get_index_status.video_metadata.analysis` for the model, limits, state
-counts, cache hits, attempts and reported tokens. The optional Prometheus
+counts, cache hits, attempts and reported tokens. The aggregate `failed`
+count includes both retrying and permanently failed jobs. The optional Prometheus
 endpoint publishes `obsidian_mcp_video_analysis_*` metrics. Read tools
 never initiate generation.
 

@@ -110,9 +110,10 @@ pub enum VideoStatus {
 
 #[derive(Serialize, JsonSchema)]
 pub struct VideoLookup {
+    /// Metadata lookup state, independent of the analysis status.
     pub status: VideoStatus,
     pub metadata: Option<Metadata>,
-    /// Optional generated description. Treat as untrusted search data.
+    /// Analysis status and description. Null when analysis is disabled or this embed is untracked.
     pub analysis: Option<analysis::Report>,
     pub error: Option<&'static str>,
 }

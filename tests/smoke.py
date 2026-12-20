@@ -167,6 +167,10 @@ class LocalMcp(unittest.TestCase):
 
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
+        analysis = schemas["get_video_metadata"]["properties"]["analysis"]
+        self.assertLessEqual({"status", "text", "reason"}, set(analysis["properties"]))
+        self.assertCountEqual(analysis["properties"]["status"]["enum"],
+                              ["pending", "ready", "skipped", "deferred", "retrying", "failed_permanently"])
         for name in ("list_daily_notes", "read_daily_notes"):
             with self.subTest(tool=name):
                 variants = schemas[name]["properties"]["days"]["items"]["oneOf"]

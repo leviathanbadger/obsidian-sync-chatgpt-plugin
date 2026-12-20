@@ -84,7 +84,7 @@ def check(deployment, note):
             assert hit["line"] == 2 and hit["video_index"] == 0 and hit["image_index"] is None
         for index in [0, 1]:
             data = read("get_video_metadata", path=hit["path"], video_index=index, revision=hit["revision"])
-            assert data["analysis"]["status"] == "ready" and data["analysis"]["text"] == SUMMARY
+            assert data["analysis"] == dict(status="ready", text=SUMMARY, reason=None)
             assert data["metadata"] == DATA and data["status"] == "ready"
             assert data["line"] == index + 2 and data["video_id"] == VIDEO
         samples = smoke.scrape(metrics)
@@ -102,6 +102,7 @@ def check(deployment, note):
         assert not read("search_notes", query="barracudas")["results"]
         missing = read("get_video_metadata", path=note.name, video_index=0)
         assert missing["error"] == "key_unavailable" and progress()["provider_attempts"] == 0
+        assert missing["analysis"] == dict(status="skipped", text=None, reason="metadata_unavailable")
         note.unlink()
         wait_for(lambda: progress()["tracked"] == 0)
 
@@ -113,8 +114,8 @@ def check(deployment, note):
             note.write_text(f"![](https://youtu.be/{denied})", encoding="utf-8")
             wait_for(lambda: progress()["analysis"]["failed"] == 1)
             result = read("get_video_metadata", path=note.name, video_index=0)
-            assert result["analysis"]["reason"] == "permission_denied"
-            assert result["analysis"]["text"] is None
+            assert result["status"] == "ready" and result["metadata"] == DATA
+            assert result["analysis"] == dict(status="failed_permanently", text=None, reason="permission_denied")
             assert read("search_notes", query="cuttlefish")["results"]
             assert progress()["analysis"]["provider_attempts"] == 0
             note.unlink()
@@ -130,7 +131,9 @@ def check(deployment, note):
             note.write_text(f"![](https://youtu.be/{other})", encoding="utf-8")
             wait_for(lambda: progress()["analysis"]["skipped" if reason != "key_unavailable" else "failed"] == 1)
             result = read("get_video_metadata", path=note.name, video_index=0)
-            assert result["analysis"]["reason"] == reason and result["metadata"]["title"] == DATA["title"]
+            status = "failed_permanently" if reason == "key_unavailable" else "skipped"
+            assert result["analysis"] == dict(status=status, text=None, reason=reason)
+            assert result["metadata"]["title"] == DATA["title"]
             assert progress()["analysis"]["provider_attempts"] == 0
             note.unlink()
             wait_for(lambda: progress()["tracked"] == 0)
