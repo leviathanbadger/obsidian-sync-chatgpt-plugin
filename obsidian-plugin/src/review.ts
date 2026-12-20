@@ -253,12 +253,10 @@ export class Review extends Modal {
     let cursor = 0;
     const more = async () => {
       const end = Math.min(cursor + 10, rows.length);
-      const jobs = rows
-        .slice(cursor, end)
-        .map((ref) => ({
-          ref,
-          card: list.createDiv({ cls: "vc-card", text: "Loading…" }),
-        }));
+      const jobs = rows.slice(cursor, end).map((ref) => ({
+        ref,
+        card: list.createDiv({ cls: "vc-card", text: "Loading…" }),
+      }));
       cursor = end;
       const worker = async () => {
         while (!signal.aborted && jobs.length) {

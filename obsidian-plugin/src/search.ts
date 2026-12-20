@@ -2,6 +2,7 @@ import { Notice, Setting, type ToggleComponent } from "obsidian";
 import type Companion from "./main";
 import { errorText } from "./client";
 import { matchFocus } from "./selection";
+import { highlight } from "./highlight";
 import type { Match } from "./types";
 
 // Core Search has no plugin slot. Keep its input, results and settings intact.
@@ -73,8 +74,8 @@ export class SearchPane {
     const focus = matchFocus(match);
     const row = region.createEl("button", { cls: "vc-match" });
     row.createSpan({ cls: "vc-kind", text: focus?.tab ?? "Note" });
-    row.createEl("strong", { text: match.path });
-    row.createDiv({ text: match.snippet });
+    highlight(row.createEl("strong"), match, "path");
+    highlight(row.createDiv(), match, "snippet");
     row.onclick = async () => {
       const { vault, workspace } = this.plugin.app;
       const file = vault.getFileByPath(match.path);

@@ -68,6 +68,9 @@ export interface Video {
 export interface Match {
   path: string;
   snippet: string;
+  matched_terms?: string[];
+  snippet_ranges?: [number, number][];
+  path_ranges?: [number, number][];
   image_index?: number | null;
   video_index?: number | null;
   comment_id?: string | null;

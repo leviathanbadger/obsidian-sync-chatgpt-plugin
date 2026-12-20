@@ -18,6 +18,72 @@ async function load(file) {
   );
 }
 const { Reader, validPort } = await load("client");
+const { highlight } = await load("highlight");
+
+function marks(match, field = "snippet") {
+  const pieces = [],
+    marked = [];
+  highlight(
+    {
+      append: (text) => pieces.push(text),
+      createEl(tag, { text }) {
+        assert.equal(tag, "mark");
+        marked.push(text);
+        pieces.push(text);
+      },
+    },
+    match,
+    field,
+  );
+  assert.equal(pieces.join(""), match[field]);
+  return marked;
+}
+
+test("mark repeated server matches by code point and preserve literal markup", () => {
+  const match = {
+    path: "👓 Child/Children.md",
+    path_ranges: [[8, 16]],
+    snippet: "🌎 ran <b>run</b> ran.",
+    snippet_ranges: [
+      [2, 5],
+      [9, 12],
+      [17, 20],
+    ],
+    matched_terms: ["ran"],
+  };
+  assert.deepEqual(marks(match), ["ran", "run", "ran"]);
+  assert.deepEqual(marks(match, "path"), ["Children"]);
+});
+
+test("skip invalid ranges without cutting text or overriding empty ranges", () => {
+  const hit = {
+    snippet: "🌊 Blue sea",
+    matched_terms: ["blue"],
+    snippet_ranges: [],
+  };
+  assert.deepEqual(marks(hit), []);
+  hit.snippet_ranges = [
+    null,
+    [-1, 1],
+    [2, 6],
+    [4, 8],
+    [7, 11],
+    [1.5, 2],
+    ["7", 10],
+    [7, 10],
+  ];
+  assert.deepEqual(marks(hit), ["Blue", "sea"]);
+});
+
+test("older readers highlight actual indexed terms with accent folding and whole words", () => {
+  const hit = {
+    snippet: "🧭 Children bought Café cafe\u0301 cafeteria",
+    path: "Children/Children.md",
+    matched_terms: ["children", "bought", "cafe", "md"],
+  };
+  assert.deepEqual(marks(hit), ["Children", "bought", "Café", "cafe\u0301"]);
+  assert.deepEqual(marks(hit, "path"), ["Children"]);
+});
 const { matchFocus, findImage, revision } = await load("selection");
 
 async function setup(t, respond) {

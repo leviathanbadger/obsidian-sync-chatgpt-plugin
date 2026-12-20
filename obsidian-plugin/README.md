@@ -61,6 +61,10 @@ settings and sorting apply only to its own results.
 The Search controls and image toolbar depend on Obsidian’s desktop UI structure.
 If a theme or update changes those controls, use the command palette for details.
 
+The plugin highlights matches in the filename and snippet, including the
+actual spelling of synonyms, inflections and corrected typos. With an older
+reader, highlighting is limited to the word forms in `matched_terms`.
+
 ## Build and test
 
 From the repository root with Node.js 22 and npm installed, run

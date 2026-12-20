@@ -119,6 +119,14 @@
 .vc-results button.vc-match:hover {
   background: var(--background-modifier-hover);
 }
+:where(.vc-match) mark {
+  background-color: rgb(255 222 60 / 30%);
+}
+.vc-match mark {
+  color: var(--text-normal);
+  border-radius: var(--radius-s);
+  font-weight: var(--font-semibold);
+}
 .vc-match strong {
   color: var(--text-normal);
 }
