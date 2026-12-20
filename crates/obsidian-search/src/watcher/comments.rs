@@ -300,6 +300,7 @@ impl Watcher {
                 reload: false,
             },
         );
+        state.updates.vault(name);
         if state.attach(name) {
             let State {
                 images,
@@ -316,20 +317,23 @@ impl Watcher {
     }
 }
 
-impl WatchedIndex {
-    pub fn comment_media(
+impl State {
+    fn comment_media(
         &self,
         name: &str,
         c: &Comment,
+        offset: Option<usize>,
     ) -> Result<crate::comments::Media, &'static str> {
-        use crate::DescriptionStatus;
-        let mut media = crate::comments::Media::default();
+        use crate::{
+            DescriptionStatus,
+            comments::{Kind, Media, MediaStatus},
+        };
+        let mut media = Media::new(offset);
         let Some(path) = &c.path else {
             return Ok(media);
         };
         let file = file(name, path);
-        let state = self.state.read().map_err(|_| OFFLINE)?;
-        let Some(doc) = state.index.docs.get(&file) else {
+        let Some(doc) = self.index.docs.get(&file) else {
             return Ok(media);
         };
         let Some(note) = &doc.metadata.structure else {
@@ -339,16 +343,20 @@ impl WatchedIndex {
         let mut video = note.videos.len();
         for p in &doc.metadata.comments {
             if p.version == c.version {
-                for i in image..image + p.images.len() {
-                    match state.image_description(&file, &doc.metadata.revision, i)?.0 {
-                        DescriptionStatus::Pending => media.pending += 1,
-                        DescriptionStatus::Ready => media.ready += 1,
-                        DescriptionStatus::Failed => media.failed += 1,
-                        _ => media.skipped += 1,
-                    }
+                for i in 0..p.images.len() {
+                    let (status, text) =
+                        self.image_description(&file, &doc.metadata.revision, image + i)?;
+                    let status = match status {
+                        DescriptionStatus::Pending => MediaStatus::Pending,
+                        DescriptionStatus::Ready => MediaStatus::Ready,
+                        DescriptionStatus::Failed => MediaStatus::Failed,
+                        _ => MediaStatus::Skipped,
+                    };
+                    media.record(Kind::Image, i, status, text, None);
                 }
                 for (i, v) in p.videos.iter().enumerate() {
-                    state.count_video(&file, video + i, &v.id, &mut media);
+                    let (status, text, reason) = self.comment_video(&file, video + i, &v.id);
+                    media.record(Kind::Video, i, status, text, reason);
                 }
                 break;
             }
@@ -356,6 +364,36 @@ impl WatchedIndex {
             video += p.videos.len();
         }
         Ok(media)
+    }
+}
+
+impl WatchedIndex {
+    pub fn read_comment(
+        &self,
+        name: &str,
+        id: &str,
+        offset: Option<usize>,
+    ) -> Result<(Comment, crate::comments::Media), &'static str> {
+        let state = self.state.read().map_err(|_| OFFLINE)?;
+        let stored = state.comments.get(name)?;
+        let record = stored
+            .book
+            .0
+            .iter()
+            .find(|r| r.comment.id == id)
+            .ok_or("Unknown comment in this vault")?;
+        let media = state.comment_media(name, &record.comment, offset)?;
+        Ok((record.comment.clone(), media))
+    }
+    pub fn comment_media(
+        &self,
+        name: &str,
+        c: &Comment,
+    ) -> Result<crate::comments::Media, &'static str> {
+        self.state
+            .read()
+            .map_err(|_| OFFLINE)?
+            .comment_media(name, c, None)
     }
     pub fn comment_capabilities(&self, name: &str) -> Result<Capabilities, &'static str> {
         Ok(self.state.read().map_err(|_| OFFLINE)?.capabilities(name))

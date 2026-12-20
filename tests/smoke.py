@@ -115,10 +115,10 @@ class LocalMcp(unittest.TestCase):
         })
         self.assertEqual(connection.getresponse().status, 403)
 
-    def connect_mcp(self, port=8765):
+    def connect_mcp(self, port=8765, timeout=10):
         version = "2025-11-25"
         headers = {"Accept": "application/json, text/event-stream", "Content-Type": "application/json"}
-        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+        connection = http.client.HTTPConnection("127.0.0.1", port, timeout=timeout)
         self.addCleanup(connection.close)
 
         def rpc(method, params):
@@ -168,6 +168,12 @@ class LocalMcp(unittest.TestCase):
             self.assertIs(tool["annotations"]["readOnlyHint"], tool["name"] not in writes)
             self.assertIs(tool["annotations"]["openWorldHint"],
                           tool["name"] in (writes - {"delete_comment"}) | {"read_image"})
+
+        for tool in tools:
+            if tool["name"] in {"get_image_description", "get_video_metadata", "get_comment"}:
+                props = tool["inputSchema"]["properties"]
+                self.assertEqual(props["max_wait_seconds"]["maximum"], 30)
+                self.assertNotIn("max_wait_seconds", tool["inputSchema"].get("required", []))
 
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
@@ -414,6 +420,8 @@ class LocalMcp(unittest.TestCase):
         args.update(video_index=0, revision=outline["revision"])
         record = call("get_video_metadata", **args)["structuredContent"]
         self.assertIsNone(record["analysis"])
+        self.assertEqual(record, call("get_video_metadata", max_wait_seconds=30, **args)["structuredContent"])
+        self.assertTrue(call("get_video_metadata", max_wait_seconds=31, **args)["isError"])
         self.assertEqual((record["status"], record["metadata"], record["line"]), ("disabled", None, 2))
         for invalid in [dict(video_index=2), dict(path="../Videos.md"), dict(path="https://youtu.be/aBc_1234-XY")]:
             self.assertTrue(call("get_video_metadata", **(args | invalid))["isError"])
@@ -829,6 +837,9 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual([i["target"] for i in more["images"]], ["diagram.png", "chart.jpg"])
         self.assertEqual([i["image_index"] for i in more["images"]], [0, 1])
         result = read("get_image_description", image_index=1, revision=revision)
+        self.assertEqual(result, read("get_image_description", image_index=1, max_wait_seconds=30))
+        self.assertTrue(call("get_image_description", path=name, vault="Example", image_index=1,
+                             max_wait_seconds=31)["isError"])
         self.assertEqual(result, {"vault": "Example", "path": name, "revision": revision,
                                   "line": 5, "image_index": 1, "status": "disabled", "description": None})
         for args in [{"path": name, "image_index": 2}, {"path": name, "image_index": 0, "revision": "old"},

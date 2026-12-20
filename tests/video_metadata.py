@@ -1,4 +1,5 @@
 """Exercise a seeded video cache in a disposable Helm release. No provider credentials."""
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import hashlib
 import json
@@ -58,7 +59,11 @@ def check_comments(call, read, wait_for, note):
     assert created["capabilities"]["video_analysis"] and not created["capabilities"]["image_analysis"]
     c = created["comment"]
     key = {"comment_id": c["id"]}
-    wait_for(lambda: read("get_comment", **key)["media"]["ready"] == 1)
+    assert call("get_comment", vault="Fixture", max_wait_seconds=31, **key)["isError"]
+    assert call("get_comment", vault="Fixture", analysis_offset=1, **key)["isError"]
+    media = read("get_comment", max_wait_seconds=30, include_analysis=True, **key)["media"]
+    assert media["ready"] == 1 and media["pending"] == 0
+    assert media["analysis"] == [dict(kind="video", index=0, status="ready", description=SUMMARY, reason=None)]
     assert read("read_file", path=path.name) == before
     for tool in ["read_file", "get_outline", "get_note_info", "get_note_context", "read_section"]:
         extra = dict(start_line=1) if tool == "read_section" else {}
@@ -105,7 +110,7 @@ def check(deployment, note):
         port, metrics = [int(forward.stdout.readline().split()[2].split(":")[1]) for _ in range(2)]
         test = smoke.LocalMcp()
         cleanup.callback(test.doCleanups)
-        call = test.connect_mcp(port)
+        call = test.connect_mcp(port, timeout=40)
 
         def read(tool, **args):
             return call(tool, vault="Fixture", **args)["structuredContent"]
@@ -148,11 +153,27 @@ def check(deployment, note):
         started = time.monotonic()
         note.write_text("See https://youtu.be/abcdefghijk.", encoding="utf-8")
         wait_for(lambda: progress()["pending"] == 1)
-        wait_for(lambda: progress()["failed"] == 1)
-        assert time.monotonic() - started >= 9.9, "Single cache miss skipped the batch window"
+        timing = time.monotonic()
+        pending = read("get_video_metadata", path=note.name, video_index=0, max_wait_seconds=1)
+        assert pending["status"] == "pending" and 0.9 <= time.monotonic() - timing < 4
+        # A second connection can edit a comment while the first is waiting.
+        original = read("create_comment", path=note.name, source="fixture", title="Test",
+                        body="https://youtu.be/abcdefghijk")["comment"]
+        key = dict(vault="Fixture", comment_id=original["id"])
+        other = test.connect_mcp(port)
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            waiting = pool.submit(other, "get_comment", max_wait_seconds=30, **key)
+            time.sleep(0.5)
+            assert not waiting.done()
+            assert call("update_comment", body="Changed", **key)["structuredContent"]
+            error = waiting.result(timeout=4)
+            assert error["isError"] and "changed while waiting" in str(error["content"])
+        assert call("delete_comment", **key)["structuredContent"]["deleted"]
+        missing = read("get_video_metadata", path=note.name, video_index=0, max_wait_seconds=30)
+        assert progress()["failed"] == 1
+        assert 9.9 <= time.monotonic() - started < 20, "Wait should end when the metadata batch fails"
         assert not read("search_notes", query="cuttlefish")["results"]
         assert not read("search_notes", query="barracudas")["results"]
-        missing = read("get_video_metadata", path=note.name, video_index=0)
         assert missing["error"] == "key_unavailable" and progress()["provider_attempts"] == 0
         assert missing["analysis"] == dict(status="skipped", text=None, reason="metadata_unavailable")
         note.unlink()
@@ -166,8 +187,8 @@ def check(deployment, note):
         seed_analysis(deployment, denied, "permission_denied")
         for _ in range(2):
             note.write_text(f"![](https://youtu.be/{denied})", encoding="utf-8")
-            wait_for(lambda: progress()["analysis"]["failed"] == 1)
-            result = read("get_video_metadata", path=note.name, video_index=0)
+            result = read("get_video_metadata", path=note.name, video_index=0, max_wait_seconds=30)
+            assert progress()["analysis"]["failed"] == 1
             assert result["status"] == "ready" and result["metadata"] == DATA
             assert result["analysis"] == dict(status="failed_permanently", text=None, reason="permission_denied")
             assert read("search_notes", query="cuttlefish")["results"]

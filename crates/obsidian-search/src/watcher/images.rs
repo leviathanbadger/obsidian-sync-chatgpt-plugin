@@ -81,6 +81,8 @@ pub(super) fn start(
                 let caption = analyzer.describe(name, &vaults[name], &job.source, &mut activity);
                 let Some(state) = weak.upgrade() else { return };
                 let mut state = state.write().unwrap();
+                // The write lock keeps readers out until finish publishes the new status.
+                state.updates.file(&id.0);
                 let State {
                     images,
                     index,
@@ -104,7 +106,7 @@ impl State {
         file: &FileId,
         revision: &str,
         image_index: usize,
-    ) -> Result<(DescriptionStatus, Option<String>), &'static str> {
+    ) -> Result<(DescriptionStatus, Option<&str>), &'static str> {
         let status = self.status.get(&file.vault).ok_or("Unknown vault")?;
         if !status.image_analysis {
             return Ok((DescriptionStatus::Disabled, None));
@@ -122,7 +124,7 @@ impl State {
             return Ok((DescriptionStatus::NotIndexed, None));
         };
         if let Some(text) = doc.metadata.captions.get(&image_index) {
-            return Ok((DescriptionStatus::Ready, Some(text.clone())));
+            return Ok((DescriptionStatus::Ready, Some(text)));
         }
         let status = match self.images.jobs.get(&(id.clone(), image_index)) {
             None => DescriptionStatus::Skipped,
@@ -399,6 +401,7 @@ mod tests {
                 .read()
                 .unwrap()
                 .image_description(&file, &content_revision(source), image_index)
+                .map(|(status, text)| (status, text.map(str::to_owned)))
                 .unwrap()
         };
         assert_eq!(lookup(text, 0), (DescriptionStatus::Pending, None));

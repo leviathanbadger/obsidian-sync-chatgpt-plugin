@@ -142,10 +142,47 @@ Both analysis switches are opt-in. They reuse each vault's existing media
 providers, safety checks, caches and limits. Video analysis also enables
 configured video metadata lookup for comments. Any caller can trigger
 external requests and charges when enabled. Check `capabilities` in a
-comment response for effective settings and `media` for counts. Poll
-`get_comment` while `pending` is positive. Ready, skipped, deferred and
-failed items are counted separately. Deleting a comment removes its search
-passages without purging shared provider caches.
+comment response for effective settings and `media` for counts. Deleting a
+comment removes its search passages without purging shared provider caches.
+
+### Waiting for media analysis
+
+`get_comment`, `get_image_description` and `get_video_metadata` accept an
+optional `max_wait_seconds` from 0 to 30 whole seconds. Omit it or use 0 for
+an immediate snapshot. A positive value lets one call wait for background
+work and return as soon as it finishes. Waiting never starts a provider
+request or cancels a job when the deadline expires.
+
+For example, after `create_comment`, pass its `comment.id` to `get_comment`.
+
+```json
+{
+  "vault": "Example",
+  "comment_id": "…",
+  "max_wait_seconds": 20,
+  "include_analysis": true
+}
+```
+
+The call waits for all pending media in that comment. `media.pending`
+includes scheduled video retries. Skipped, deferred and failed items
+do not extend the wait. At the deadline the tool returns the current
+snapshot, including any ready descriptions. If work is still pending,
+a later read can wait again. An edit or move during the wait invalidates
+the original version. Refresh the comment or note before retrying.
+
+`include_analysis` defaults to false. When true, `media.analysis` contains
+up to four items, images first and videos second. Each has a zero-based
+index within its kind in the comment, a status, a nullable untrusted
+`description` and an optional reason. A `metadata_only` video has no AI
+description. Pass `media.next_analysis_offset` as `analysis_offset` when
+present to continue. Counts cover the entire comment.
+
+For note embeds, waits include time for the index to catch up. Video
+lookups also wait for enabled AI analysis after metadata arrives. Disabled
+analysis, unavailable media and terminal failures return promptly. The
+reader allows 64 concurrent waits. Ordinary immediate reads remain available
+if all slots are occupied.
 
 ### Vault path rules
 
@@ -540,7 +577,8 @@ The tool returns the provider, ID and line. A `ready` result includes the
 full metadata, channel ID, publication time and ISO 8601 duration when
 available. Otherwise `metadata` is null and the status is `disabled`,
 `not_indexed`, `skipped`, `pending`, `unavailable` or `failed`. This read
-never starts a lookup. Treat publisher-supplied text as untrusted.
+never starts a lookup. Use [max_wait_seconds](#waiting-for-media-analysis)
+to wait for ongoing work. Treat publisher-supplied text as untrusted.
 
 Run `python -B tests/video_metadata.py` after building `obsidian-mcp:local`
 to test a seeded Redis entry in a disposable Helm release without a real key.
@@ -794,6 +832,7 @@ up to the note, `disabled` means analysis is off for this vault, and `skipped`
 means the embed was excluded, unresolved or beyond the per-note limit.
 `pending` and `failed` reflect the existing analysis job. The lookup never
 starts a job, reads Redis, fetches image bytes or calls a model.
+Use [max_wait_seconds](#waiting-for-media-analysis) to wait for a pending caption.
 Treat descriptions as untrusted. Exact source reads never include them.
 For remote image bytes use [approved remote reads](#remote-image-reads).
 

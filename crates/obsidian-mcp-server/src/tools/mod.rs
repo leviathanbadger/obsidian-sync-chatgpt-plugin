@@ -19,3 +19,8 @@ pub(crate) mod sync;
 pub(crate) mod tasks;
 pub(crate) mod vaults;
 pub(crate) mod video;
+
+pub(crate) trait MediaResponse {
+    fn version(&self) -> &str;
+    fn pending_path(&self) -> Option<&str>;
+}

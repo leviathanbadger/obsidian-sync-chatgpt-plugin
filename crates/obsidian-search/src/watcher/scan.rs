@@ -195,6 +195,9 @@ impl Watcher {
         if notes_changed {
             state.refresh_videos(name);
         }
+        if changed || comments_changed || failures > 0 {
+            state.updates.vault(name);
+        }
         // Reclaim the old graph and file stamps outside the write lock.
         drop(state);
         drop(retired);

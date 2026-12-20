@@ -23,7 +23,7 @@ pub(crate) struct CommentResult {
     comment: Comment,
     deleted: bool,
     capabilities: Capabilities,
-    /// Processing state for eligible comment media. Poll get_comment only while pending.
+    /// Counts for all eligible media. Use get_comment with include_analysis for individual results.
     media: Media,
 }
 
@@ -220,19 +220,50 @@ impl ReattachComment {
     }
 }
 
-#[derive(Deserialize, schemars::JsonSchema)]
+impl super::MediaResponse for CommentResult {
+    fn version(&self) -> &str {
+        &self.comment.version
+    }
+    fn pending_path(&self) -> Option<&str> {
+        self.comment
+            .path
+            .as_deref()
+            .filter(|_| self.media.pending > 0)
+    }
+}
+
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetComment {
+    /// Maximum time to wait for pending processing, in whole seconds. Zero (default) returns immediately.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 30))]
+    pub max_wait_seconds: u8,
+    /// Include a page of untrusted generated descriptions and individual processing states.
+    #[serde(default)]
+    include_analysis: bool,
+    /// Continue a page of descriptions at next_analysis_offset. Requires include_analysis.
+    analysis_offset: Option<usize>,
     pub vault: String,
     /// Stable comment ID within this vault.
     comment_id: String,
 }
 impl GetComment {
     pub fn run(self, _vault: &Vault, index: &WatchedIndex) -> Result<CommentResult, String> {
-        let (mut items, _) =
-            index.list_comments(&self.vault, None, Some(&self.comment_id), 0, 1)?;
-        let comment = items.pop().ok_or("Unknown comment in this vault")?;
-        result(index, &self.vault, comment, false)
+        if !self.include_analysis && self.analysis_offset.is_some() {
+            return Err("analysis_offset requires include_analysis".into());
+        }
+        let offset = self
+            .include_analysis
+            .then_some(self.analysis_offset.unwrap_or_default());
+        let (comment, media) = index.read_comment(&self.vault, &self.comment_id, offset)?;
+        Ok(CommentResult {
+            capabilities: index.comment_capabilities(&self.vault)?,
+            vault: self.vault,
+            deleted: false,
+            comment,
+            media,
+        })
     }
 }
 

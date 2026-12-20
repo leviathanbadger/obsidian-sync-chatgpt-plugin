@@ -130,6 +130,17 @@ pub struct VideoLookup {
     pub error: Option<&'static str>,
 }
 
+impl VideoLookup {
+    pub fn pending(&self) -> bool {
+        matches!(self.status, VideoStatus::NotIndexed | VideoStatus::Pending)
+            || (self.status == VideoStatus::Ready
+                && self
+                    .analysis
+                    .as_ref()
+                    .is_some_and(analysis::Report::pending))
+    }
+}
+
 impl WatchedIndex {
     pub fn video_progress(&self, name: &str) -> Result<VideoProgress, &'static str> {
         let state = self.state.read().map_err(|_| "Search index unavailable")?;
@@ -225,31 +236,37 @@ impl State {
         )
     }
 
-    pub(super) fn count_video(
+    pub(super) fn comment_video(
         &self,
         file: &FileId,
         index: usize,
         id: &VideoId,
-        media: &mut crate::comments::Media,
+    ) -> (
+        crate::comments::MediaStatus,
+        Option<&str>,
+        Option<&'static str>,
     ) {
+        use crate::comments::MediaStatus as Status;
         let Some(jobs) = self.videos.0.get(&file.vault) else {
-            media.skipped += 1;
-            return;
+            return (Status::Skipped, None, None);
         };
         let job = jobs.entries.get(id).filter(|j| {
             j.locations
                 .iter()
                 .any(|(f, i)| f.as_ref() == file && *i == index)
         });
-        match job {
-            None => media.skipped += 1,
-            Some(job) => match job.outcome {
-                Outcome::Ready(_) if jobs.analysis.enabled => job.analysis.count_media(media),
-                Outcome::Ready(_) => media.ready += 1,
-                Outcome::Unavailable => media.skipped += 1,
-                Outcome::Pending => media.pending += 1,
-                Outcome::Failed(_) => media.failed += 1,
-            },
+        let Some(job) = job else {
+            return (Status::Skipped, None, None);
+        };
+        match job.outcome {
+            Outcome::Ready(_) if jobs.analysis.enabled => {
+                let report = &job.analysis.report;
+                (report.media_status(), report.text.as_deref(), report.reason)
+            }
+            Outcome::Ready(_) => (Status::MetadataOnly, None, None),
+            Outcome::Unavailable => (Status::Skipped, None, Some("metadata_unavailable")),
+            Outcome::Pending => (Status::Pending, None, None),
+            Outcome::Failed(code) => (Status::Failed, None, Some(code)),
         }
     }
 
@@ -364,6 +381,8 @@ impl State {
         let text = job.text();
         let mut changed = false;
         for (file, i) in &job.locations {
+            // Failures and skips also release waiters even if indexed text did not change.
+            self.updates.file(file);
             changed |= self
                 .index
                 .set_passage(file, Passage::Video(*i), text.clone());

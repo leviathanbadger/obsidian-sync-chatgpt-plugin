@@ -27,21 +27,19 @@ def check(release, png, live=False, expected=None, comments=True):
         metrics_port = int(forward.stdout.readline().split()[2].split(":")[1])
         test = smoke.LocalMcp()
         cleanup.callback(test.doCleanups)
-        call = test.connect_mcp(port)
+        call = test.connect_mcp(port, timeout=40)
         test.check_cache(port)
-        deadline = time.monotonic() + 55
-        while True:
-            status = call("get_index_status", vault="Fixture")["structuredContent"]
-            assert status["image_analysis"]
-            if status["image_descriptions"]:
-                assert status["image_references"] == 1
-            if status["image_descriptions"] == 1:
+        # The first read can race the watcher or the caption worker.
+        for seconds in ([30, 25] if live else [30]):
+            lookup = call("get_image_description", vault="Fixture", path="Test.md", image_index=0,
+                          max_wait_seconds=seconds)["structuredContent"]
+            if lookup["status"] not in ("not_indexed", "pending"):
                 break
-            progress = call("get_sync_status", vault="Fixture")["structuredContent"]["image_analysis"]
-            if progress["failed"]:
-                raise AssertionError(progress["last_error"])
-            assert time.monotonic() < deadline, "No description was indexed"
-            time.sleep(1)
+        assert lookup["status"] == "ready"
+        if expected:
+            assert lookup["description"] == expected
+        status = call("get_index_status", vault="Fixture")["structuredContent"]
+        assert status["image_analysis"] and status["image_descriptions"] == status["image_references"] == 1
         progress = call("get_sync_status", vault="Fixture")["structuredContent"]["image_analysis"]
         assert progress["enabled"] and progress["completed"] == 1 and not progress["failed"]
         metrics = smoke.scrape(metrics_port)
@@ -80,10 +78,12 @@ def check(release, png, live=False, expected=None, comments=True):
                            body="![](a.png)", **args)["structuredContent"]
             assert created["capabilities"]["image_analysis"]
             key = dict(vault="Fixture", comment_id=created["comment"]["id"])
-            deadline = time.monotonic() + 15
-            while not call("get_comment", **key)["structuredContent"]["media"]["ready"]:
-                assert time.monotonic() < deadline, "Comment image not indexed"
-                time.sleep(0.25)
+            media = call("get_comment", max_wait_seconds=30, include_analysis=True,
+                         **key)["structuredContent"]["media"]
+            assert media["ready"] == 1 and media["pending"] == 0
+            assert media["analysis"] == [dict(kind="image", index=0, status="ready",
+                                              description=expected, reason=None)]
+            assert "analysis" not in call("get_comment", **key)["structuredContent"]["media"]
             assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 2
             assert call("delete_comment", **key)["structuredContent"]["deleted"]
             assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 1

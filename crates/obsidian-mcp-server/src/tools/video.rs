@@ -4,9 +4,13 @@ use obsidian_vaults::{FileId, Vault, is_markdown};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
-#[derive(Deserialize, schemars::JsonSchema)]
+#[derive(Clone, Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetVideoMetadata {
+    /// Maximum time to wait for pending processing, in whole seconds. Zero (default) returns immediately.
+    #[serde(default)]
+    #[schemars(range(min = 0, max = 30))]
+    pub max_wait_seconds: u8,
     pub vault: String,
     /// Vault-relative path of the Markdown note containing the video.
     path: String,
@@ -27,6 +31,15 @@ pub(crate) struct VideoMetadata {
     video_id: String,
     #[serde(flatten)]
     result: VideoLookup,
+}
+
+impl super::MediaResponse for VideoMetadata {
+    fn version(&self) -> &str {
+        &self.revision
+    }
+    fn pending_path(&self) -> Option<&str> {
+        self.result.pending().then_some(&self.path)
+    }
 }
 
 impl GetVideoMetadata {

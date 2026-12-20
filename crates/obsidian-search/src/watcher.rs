@@ -10,6 +10,8 @@ mod changes;
 mod comments;
 pub use changes::{Change, ChangePage};
 mod images;
+mod updates;
+pub use updates::MediaUpdates;
 mod videos;
 use obsidian_images::Analyzer;
 use obsidian_markdown::Structure;
@@ -27,6 +29,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     index: Index,
+    updates: updates::Publisher,
     comments: comments::Library,
     journals: HashMap<String, changes::Journal>,
     images: images::Queue,
@@ -253,7 +256,8 @@ impl WatchedIndex {
         image_index: usize,
     ) -> Result<(crate::DescriptionStatus, Option<String>), &'static str> {
         let state = self.state.read().map_err(|_| "Search index unavailable")?;
-        state.image_description(file, revision, image_index)
+        let (status, text) = state.image_description(file, revision, image_index)?;
+        Ok((status, text.map(str::to_owned)))
     }
 
     pub fn sync_progress(

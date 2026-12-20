@@ -1419,6 +1419,7 @@ dependencies = [
  "serde_json",
  "strsim",
  "tempfile",
+ "tokio",
  "unicode-normalization",
  "url",
  "uuid",

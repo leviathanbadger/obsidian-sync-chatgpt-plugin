@@ -14,7 +14,94 @@ pub struct Media {
     pub skipped: usize,
     pub deferred: usize,
     pub failed: usize,
+    /// Requested analysis page. Images come first, followed by videos, including pending entries.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub analysis: Option<Vec<Analysis>>,
+    /// Pass as analysis_offset with include_analysis to continue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next_analysis_offset: Option<usize>,
+    #[serde(skip)]
+    offset: usize,
 }
+
+#[derive(Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub(crate) enum Kind {
+    Image,
+    Video,
+}
+
+#[derive(Clone, Copy, Serialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub(crate) enum MediaStatus {
+    Pending,
+    Ready,
+    MetadataOnly,
+    Skipped,
+    Deferred,
+    Failed,
+    Retrying,
+    FailedPermanently,
+}
+
+#[derive(Serialize, JsonSchema)]
+#[schemars(inline)]
+pub struct Analysis {
+    kind: Kind,
+    /// Zero-based position among media of this kind in the comment, independent of the note.
+    index: usize,
+    status: MediaStatus,
+    /// Full untrusted AI-generated text when available. Metadata-only videos have no AI text.
+    description: Option<String>,
+    reason: Option<&'static str>,
+}
+
+impl Media {
+    pub(crate) fn new(offset: Option<usize>) -> Self {
+        Self {
+            analysis: offset.map(|_| Vec::new()),
+            offset: offset.unwrap_or_default(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn record(
+        &mut self,
+        kind: Kind,
+        index: usize,
+        status: MediaStatus,
+        description: Option<&str>,
+        reason: Option<&'static str>,
+    ) {
+        let position = self.pending + self.ready + self.skipped + self.deferred + self.failed;
+        match status {
+            MediaStatus::Pending | MediaStatus::Retrying => self.pending += 1,
+            MediaStatus::Ready | MediaStatus::MetadataOnly => self.ready += 1,
+            MediaStatus::Skipped => self.skipped += 1,
+            MediaStatus::Deferred => self.deferred += 1,
+            MediaStatus::Failed | MediaStatus::FailedPermanently => self.failed += 1,
+        }
+        if let Some(items) = &mut self.analysis
+            && position >= self.offset
+        {
+            // Each description may be 16 KiB. Copy only the requested page.
+            if items.len() < 4 {
+                items.push(Analysis {
+                    kind,
+                    index,
+                    status,
+                    description: description.map(str::to_owned),
+                    reason,
+                });
+            } else {
+                self.next_analysis_offset.get_or_insert(position);
+            }
+        }
+    }
+}
+
 pub const MAX_BODY: usize = 16 * 1024;
 const MAX_COUNT: usize = 4096;
 
@@ -273,5 +360,48 @@ impl Book {
         };
         self.validate()?;
         Ok(self.0[i].comment.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_pages_have_stable_positions_and_counts_across_all_items() {
+        let page = |offset| {
+            let mut media = Media::new(offset);
+            media.record(Kind::Image, 0, MediaStatus::Pending, None, None);
+            for i in 0..4 {
+                media.record(
+                    Kind::Video,
+                    i,
+                    MediaStatus::Ready,
+                    Some("description"),
+                    None,
+                );
+            }
+            media.record(
+                Kind::Video,
+                4,
+                MediaStatus::FailedPermanently,
+                None,
+                Some("permission_denied"),
+            );
+            serde_json::to_value(media).unwrap()
+        };
+        assert!(page(None).get("analysis").is_none());
+        let first = page(Some(0));
+        assert_eq!(first["analysis"].as_array().unwrap().len(), 4);
+        assert_eq!(first["next_analysis_offset"], 4);
+        assert_eq!(first["analysis"][0]["status"], "pending");
+        let second = page(Some(4));
+        assert_eq!(second["analysis"][0]["index"], 3);
+        assert_eq!(second["analysis"][0]["description"], "description");
+        assert_eq!(second["analysis"][1]["reason"], "permission_denied");
+        assert!(second.get("next_analysis_offset").is_none());
+        assert_eq!(second["pending"], 1);
+        assert_eq!(second["ready"], 4);
+        assert_eq!(second["failed"], 1);
     }
 }
