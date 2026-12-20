@@ -78,11 +78,11 @@ def check(deployment, note):
         assert progress()["ready"] == 1
         assert progress()["tracked"] == 1 and progress()["cache_hits"] == 1
         outline = read("get_outline", path=note.name)
-        assert len(outline["videos"]) == 2 and not outline["images"]
+        assert len(outline["videos"]) == 3 and not outline["images"]
         for term in ["cuttlefish", "corals", "Diving", "cephalopod", "barracudas"]:
             hit, = read("search_notes", phrase=term)["results"]
             assert hit["line"] == 2 and hit["video_index"] == 0 and hit["image_index"] is None
-        for index in [0, 1]:
+        for index in [0, 1, 2]:
             data = read("get_video_metadata", path=hit["path"], video_index=index, revision=hit["revision"])
             assert data["analysis"] == dict(status="ready", text=SUMMARY, reason=None)
             assert data["metadata"] == DATA and data["status"] == "ready"
@@ -94,7 +94,7 @@ def check(deployment, note):
         assert 'obsidian_mcp_video_analysis_provider_attempts_total{vault="1"} 0\n' in samples
         assert VIDEO not in samples and "barracudas" not in samples
         started = time.monotonic()
-        note.write_text("![](https://youtu.be/abcdefghijk)", encoding="utf-8")
+        note.write_text("See https://youtu.be/abcdefghijk.", encoding="utf-8")
         wait_for(lambda: progress()["pending"] == 1)
         wait_for(lambda: progress()["failed"] == 1)
         assert time.monotonic() - started >= 9.9, "Single cache miss skipped the batch window"
@@ -185,7 +185,8 @@ def main():
         seed(deployment)
         seed_analysis(deployment, VIDEO, {"description": SUMMARY})
         note = folder / "Test.md"
-        note.write_text(f"# Video\n![](https://youtu.be/{VIDEO}?t=7)\n![](https://youtube.com/watch?v={VIDEO})",
+        note.write_text(f"# Video\n[Watch](https://youtu.be/{VIDEO}?t=7)\n"
+                        f"https://youtube.com/watch?v={VIDEO}\n![](https://youtu.be/{VIDEO})",
                         encoding="utf-8")
         check(deployment, note)
         print("Verified Gemini and metadata search, gates, metrics, batching and cache rechecks without API calls.")

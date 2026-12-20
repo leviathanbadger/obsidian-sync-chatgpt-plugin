@@ -93,7 +93,8 @@ impl Structure {
         let mut title = None;
         let mut comment = false;
         let mut literal = false;
-        let mut iframe_block = false;
+        let mut video_block = false;
+        let mut anchor = false;
         let mut blocks = Vec::new();
         let mut previous = None;
         let mut visible_block = false;
@@ -171,6 +172,7 @@ impl Structure {
                     title = Some(index);
                 }
                 Event::End(TagEnd::Heading(_)) => {
+                    anchor = false;
                     if let Some(i) = title.take() {
                         result.headings[i].title = result.headings[i].title.trim().to_owned();
                     }
@@ -205,6 +207,7 @@ impl Structure {
                     | TagEnd::BlockQuote(_)
                     | TagEnd::Table,
                 ) => {
+                    anchor = false;
                     let start = blocks.pop();
                     if blocks.is_empty() && visible_block {
                         previous = start;
@@ -248,7 +251,11 @@ impl Structure {
                     }
                     visible_block = true;
                     if !target.is_empty() {
-                        let video = embed.then(|| crate::VideoId::parse(target)).flatten();
+                        let video = if embed || (!anchor && link_depth == 1) {
+                            crate::VideoId::parse(target)
+                        } else {
+                            None
+                        };
                         let is_image = embed && video.is_none() && (!wiki || wiki_image(target));
                         let target = if let Some(old) = destinations.get(target) {
                             old.clone()
@@ -292,12 +299,24 @@ impl Structure {
                     }
                 }
                 // pulldown emits one Html event per line, even inside comments,
-                // scripts and preformatted blocks. Only accept standalone iframe
-                // lines from the beginning of a block.
-                Event::Start(Tag::HtmlBlock) => iframe_block = true,
-                Event::Html(_) if !iframe_block => {}
+                // scripts and preformatted blocks. Only accept standalone video
+                // tags from the beginning of a block.
+                Event::Start(Tag::HtmlBlock) => video_block = true,
+                Event::End(TagEnd::HtmlBlock | TagEnd::TableCell) => anchor = false,
+                Event::Html(_) if !video_block => {}
                 Event::Html(html) | Event::InlineHtml(html) if !comment => {
-                    if let Some(id) = crate::video::iframe(&html) {
+                    let id = if let Some(attrs) = crate::video::opening_tag(&html, "<iframe") {
+                        crate::video::attribute(attrs, "src")
+                    } else if let Some(attrs) = crate::video::opening_tag(&html, "<a") {
+                        anchor = true;
+                        crate::video::attribute(attrs, "href").filter(|_| link_depth == 0)
+                    } else {
+                        if html.trim().eq_ignore_ascii_case("</a>") {
+                            anchor = false;
+                        }
+                        None
+                    };
+                    if let Some(id) = id {
                         let line = result.line_at(span.start);
                         result.videos.push(crate::Video {
                             id,
@@ -307,7 +326,7 @@ impl Structure {
                             },
                         });
                     } else {
-                        iframe_block = false;
+                        video_block = false;
                     }
                 }
                 Event::Text(value) => {
@@ -332,10 +351,24 @@ impl Structure {
                     {
                         result.headings[i].title.push('%');
                     }
+                    let mut offset = span.start + skip;
                     for (part, segment) in value[skip..].split("%%").enumerate() {
                         if part > 0 {
                             comment = !comment;
+                            offset += 2;
                         }
+                        if !comment && !anchor && link_depth == 0 && segment.contains("://") {
+                            let line = result.line_at(offset);
+                            let lines = Lines {
+                                start: line,
+                                end: line,
+                            };
+                            result.videos.extend(
+                                crate::video::bare(text, offset, segment)
+                                    .map(|id| crate::Video { id, lines }),
+                            );
+                        }
+                        offset += segment.len();
                         if !comment
                             && link_depth == 0
                             && let Some(task) = result.tasks.last_mut()

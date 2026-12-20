@@ -389,7 +389,7 @@ class LocalMcp(unittest.TestCase):
     def check_videos(self, call, vault):
         path = "Videos.md"
         note = vault / path
-        note.write_text("![](poster.png)\n![](https://youtu.be/aBc_1234-XY?t=8)\n"
+        note.write_text("![](poster.png)\n[Watch](https://youtu.be/aBc_1234-XY?t=8)\n"
                         "![](https://youtube.com/shorts/abc12345-XY)\n", encoding="utf-8")
         args = dict(vault="Example", path=path)
         outline = call("get_outline", limit=1, **args)["structuredContent"]

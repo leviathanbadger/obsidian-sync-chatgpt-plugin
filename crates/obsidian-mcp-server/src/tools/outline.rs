@@ -30,6 +30,7 @@ pub(crate) struct Outline {
     headings: Vec<Heading>,
     blocks: Vec<Block>,
     images: Vec<Image>,
+    /// Video links and embeds in source order, even when metadata lookup is disabled.
     videos: Vec<Video>,
     next_offset: Option<usize>,
 }

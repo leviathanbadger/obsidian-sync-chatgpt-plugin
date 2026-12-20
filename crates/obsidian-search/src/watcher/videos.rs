@@ -113,7 +113,7 @@ pub struct VideoLookup {
     /// Metadata lookup state, independent of the analysis status.
     pub status: VideoStatus,
     pub metadata: Option<Metadata>,
-    /// Analysis status and description. Null when analysis is disabled or this embed is untracked.
+    /// Analysis status and description. Null when analysis is disabled or this reference is untracked.
     pub analysis: Option<analysis::Report>,
     pub error: Option<&'static str>,
 }
@@ -495,7 +495,7 @@ mod tests {
             path: "Note.md".into(),
         };
         let path = tmp.path().join("A/Note.md");
-        let text = "![art](a.jpg)\n![](https://youtu.be/abcABC_1234)\n![](https://youtube.com/watch?v=abcABC_1234&t=7)";
+        let text = "![art](a.jpg)\n[watch](https://youtu.be/abcABC_1234)\n![](https://youtube.com/watch?v=abcABC_1234&t=7)";
         for v in ["A", "B"] {
             fs::write(tmp.path().join(v).join("Note.md"), text).unwrap();
         }
@@ -554,7 +554,7 @@ mod tests {
             search.search("lighthouse", None, 1).unwrap()[0].image_index,
             Some(0)
         );
-        let edited = "Preface\nMore\n![](https://youtu.be/abcABC_1234)";
+        let edited = "Preface\nMore\nhttps://youtu.be/abcABC_1234";
         fs::write(&path, edited).unwrap();
         assert_eq!(status(edited), VideoStatus::NotIndexed);
         watcher.refresh(&vaults);

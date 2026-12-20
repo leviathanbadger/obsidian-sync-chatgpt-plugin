@@ -10,7 +10,7 @@ pub(crate) struct GetVideoMetadata {
     pub vault: String,
     /// Vault-relative path of the Markdown note containing the video.
     path: String,
-    /// Zero-based video embed from get_outline or search_notes.
+    /// Zero-based video link or embed index from get_outline or search_notes.
     video_index: usize,
     /// Reject the lookup if the note has changed.
     revision: Option<String>,

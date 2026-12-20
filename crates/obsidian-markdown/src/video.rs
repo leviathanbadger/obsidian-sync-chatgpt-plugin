@@ -1,5 +1,7 @@
-//! Only recognize explicit embeds. Never retain the raw URL as a provider key.
+//! Recognize video destinations without retaining raw URLs as provider keys.
 use crate::Lines;
+
+const MAX_URL: usize = 4096;
 
 #[derive(Debug)]
 pub struct Video {
@@ -26,7 +28,7 @@ impl VideoId {
     }
 
     pub(crate) fn parse(target: &str) -> Option<Self> {
-        if target.len() > 4096
+        if target.len() > MAX_URL
             || !target.contains("://")
             || target.contains(['\\', '\r', '\n', '\t'])
         {
@@ -77,14 +79,59 @@ impl VideoId {
     }
 }
 
-/// Recognize the quoted src attribute on a standalone iframe opening tag.
-/// Skip whole attribute values so a title or data-src cannot supply a URL.
-pub(super) fn iframe(html: &str) -> Option<VideoId> {
+/// Only look for a scheme in visible prose. Read the destination from the
+/// source because Markdown can split a single ID into text events at '_'.
+pub(super) fn bare<'a>(
+    text: &'a str,
+    offset: usize,
+    segment: &'a str,
+) -> impl Iterator<Item = VideoId> + 'a {
+    segment.match_indices("://").filter_map(move |(colon, _)| {
+        let prefix = &segment[..colon];
+        let scheme = if prefix.ends_with(['s', 'S']) {
+            "https"
+        } else {
+            "http"
+        };
+        let at = colon.checked_sub(scheme.len())?;
+        if !prefix.get(at..)?.eq_ignore_ascii_case(scheme) {
+            return None;
+        }
+        let start = offset + at;
+        let before = text.get(..start)?;
+        if before
+            .chars()
+            .next_back()
+            .is_some_and(|c| !c.is_whitespace() && !"([{\"'“‘>*~|\u{feff}".contains(c))
+        {
+            return None;
+        }
+        let rest = &text[start..];
+        // One extra UTF-8 character distinguishes long URLs from complete ones.
+        let window = &rest[..rest.floor_char_boundary(MAX_URL + 4)];
+        let target = window
+            .split(|c: char| c.is_whitespace() || "<>\"'“”‘’()[]{}*~|".contains(c))
+            .next()?
+            .split("%%")
+            .next()?;
+        if target.len() > MAX_URL {
+            return None;
+        }
+        VideoId::parse(target.trim_end_matches(['.', ',', ';', ':', '!', '?']))
+    })
+}
+
+pub(super) fn opening_tag<'a>(html: &'a str, tag: &str) -> Option<&'a str> {
     let html = html.trim_start();
-    if !html.get(..7)?.eq_ignore_ascii_case("<iframe") {
+    if !html.get(..tag.len())?.eq_ignore_ascii_case(tag) {
         return None;
     }
-    let mut rest = &html[7..];
+    let rest = &html[tag.len()..];
+    (rest.starts_with(char::is_whitespace) || rest.starts_with('>')).then_some(rest)
+}
+
+/// Skip whole quoted values so a title or data-src cannot supply a URL.
+pub(super) fn attribute(mut rest: &str, key: &str) -> Option<VideoId> {
     let mut video = None;
     loop {
         if rest.starts_with('>') || rest.starts_with("/>") {
@@ -107,11 +154,11 @@ pub(super) fn iframe(html: &str) -> Option<VideoId> {
         let value = value.trim_start();
         let quote = value.chars().next().filter(|c| matches!(c, '"' | '\''))?;
         let (value, tail) = value[1..].split_once(quote)?;
-        if name.eq_ignore_ascii_case("src") {
+        if name.eq_ignore_ascii_case(key) {
             if video.is_some() {
                 return None;
             }
-            video = Some(VideoId::parse(value)?);
+            video = Some(VideoId::parse(&value.replace("&amp;", "&"))?);
         }
         rest = tail;
     }
@@ -123,7 +170,7 @@ mod tests {
     use crate::Structure;
 
     #[test]
-    fn recognizes_embeds_only_and_keeps_video_slots_out_of_image_analysis() {
+    fn recognizes_links_and_embeds_and_keeps_video_slots_out_of_image_analysis() {
         let note = Structure::parse(concat!(
             "![](https://youtu.be/aBc_1234-XY?t=7)\n",
             "![[https://www.youtube.com/watch?list=ignore&v=aBc_1234-XY|400]]\n",
@@ -138,9 +185,54 @@ mod tests {
                 .iter()
                 .map(|v| v.lines.start)
                 .collect::<Vec<_>>(),
-            [1, 2, 11]
+            [1, 2, 3, 11]
         );
         assert!(note.videos.iter().all(|v| v.id.id() == "aBc_1234-XY"));
+    }
+
+    #[test]
+    fn recognizes_video_links_in_source_order_without_counting_display_text() {
+        let note = Structure::parse(concat!(
+            "[watch](https://youtube.com/watch?v=aBc_1234-XY&t=3)\n",
+            "<https://youtu.be/aBc_1234-XY> [[https://youtu.be/aBc_1234-XY|alias]]\n",
+            "See (https://youtu.be/aBc_1234-XY), then **HTTPS://YOUTU.BE/aBc_1234-XY**.\n",
+            "[https://youtu.be/bad_1234-XY][tutorial]\n",
+            "<a href='https://www.youtube.com/watch?list=test&amp;v=aBc_1234-XY'>https://youtu.be/bad_1234-XY</a>\n",
+            "%% hidden %% https://youtu.be/aBc_1234-XY.\n\n",
+            "[tutorial]: https://youtube.com/shorts/aBc_1234-XY\n"
+        ));
+        assert_eq!(
+            note.videos
+                .iter()
+                .map(|v| v.lines.start)
+                .collect::<Vec<_>>(),
+            [1, 2, 2, 3, 3, 4, 5, 6]
+        );
+        assert!(note.videos.iter().all(|v| v.id.id() == "aBc_1234-XY"));
+        assert!(note.images.is_empty());
+        assert_eq!(note.links[0].label.as_deref(), Some("watch"));
+        assert!(note.links.iter().all(|link| !link.embed));
+    }
+
+    #[test]
+    fn ignores_inert_text_misleading_labels_and_nested_urls() {
+        for source in [
+            "---\nurl: https://youtu.be/aBc_1234-XY\n---\n",
+            "~~~\nhttps://youtu.be/aBc_1234-XY\n~~~",
+            "`https://youtu.be/aBc_1234-XY`",
+            "%% https://youtu.be/aBc_1234-XY %%",
+            "<!-- https://youtu.be/aBc_1234-XY -->",
+            "[https://youtu.be/aBc_1234-XY](https://example.org)",
+            "![https://youtu.be/aBc_1234-XY](poster.png)",
+            "<a data-href='https://youtu.be/aBc_1234-XY'>https://youtu.be/aBc_1234-XY</a>",
+            "[unused]: https://youtu.be/aBc_1234-XY",
+            "https://example.org/?next=https://youtu.be/aBc_1234-XY",
+            "abchttps://youtu.be/aBc_1234-XY",
+            "https://youtu.be/aBc_1234-XY_longer",
+            "https://youtube.com/watch?v=aBc_1234-XY&v=bad_1234-XY",
+        ] {
+            assert!(Structure::parse(source).videos.is_empty(), "{source}");
+        }
     }
 
     #[test]
@@ -174,6 +266,6 @@ mod tests {
         ] {
             assert!(VideoId::parse(url).is_none());
         }
-        assert!(iframe("<iframe data-src='https://youtu.be/aBc_1234-XY'>").is_none());
+        assert!(attribute(" data-src='https://youtu.be/aBc_1234-XY'>", "src").is_none());
     }
 }

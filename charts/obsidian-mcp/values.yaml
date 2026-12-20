@@ -5,7 +5,7 @@ metrics:
 # Supply vaults in a file outside the chart. The list replaces this example.
 vaults:
   - name: Example
-    # Optional. Look up embedded videos by ID in the YouTube Data API.
+    # Optional. Look up linked and embedded videos by ID in the YouTube Data API.
     # videoMetadata: [youtube]
     # Optional paid analysis of public YouTube recordings. Requires videoMetadata above.
     # videoAnalysis:

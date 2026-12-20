@@ -396,13 +396,21 @@ to pick up the updated tool description and open-world annotation.
 
 ### Optional video metadata
 
-The reader recognizes explicit YouTube embeds even with lookups disabled.
-Examples include `![](https://youtu.be/aBc_1234-XY?t=7)`, wiki embeds and
-standalone iframe tags with a quoted `src`. Supported URLs include watch,
-Shorts, live, embed and privacy-enhanced embed URLs. Ordinary links, page
-previews and playlists do not start jobs. Recognized videos occupy their
-own `video_index` slots and bypass image analysis. Refresh old outlines
-when upgrading because image indices after a video may shift.
+The reader recognizes YouTube links and embeds even with lookups disabled.
+Paste a URL such as `https://youtu.be/aBc_1234-XY?t=7`, use a Markdown
+link like `[Watch](https://www.youtube.com/watch?v=aBc_1234-XY)`, or
+embed it with `![](https://youtu.be/aBc_1234-XY)`. Reference links,
+angle-bracket autolinks, Wiki links and embeds, HTML anchors with a quoted
+`href` and standalone iframes with a quoted `src` also work. Use HTTP or
+HTTPS watch, short, Shorts, live, embed or privacy-enhanced embed URLs.
+Playlist-only URLs, unused reference definitions, code samples and comments
+do not start jobs.
+
+Each occurrence gets a zero-based `video_index` in source order, independent
+of image indices. Refresh saved outlines after upgrading because earlier
+links can shift video indices even when the note revision is unchanged.
+With metadata or Gemini enabled, newly recognized links in existing notes
+can consume quota or trigger paid analysis under the same limits as embeds.
 
 1. Enable the [YouTube Data API v3](https://developers.google.com/youtube/v3/getting-started)
    and restrict a dedicated API key to that API. Copy the YouTube Secret
@@ -429,10 +437,10 @@ lookup. The reader sends video IDs to the fixed YouTube
 [`videos.list` endpoint](https://developers.google.com/youtube/v3/docs/videos/list)
 with the key in a header. Note text, vault paths and URL parameters stay
 local. Even an unlisted video ID may be sensitive. The worker requests
-publicly accessible metadata only, without visiting embed destinations,
+publicly accessible metadata only, without visiting link destinations,
 following redirects, downloading media or obtaining transcripts.
 
-The first 32 recognized embeds per Markdown note and 1,024 per vault in
+The first 32 recognized video references per Markdown note and 1,024 per vault in
 path order are eligible. Duplicate IDs in a vault share one job and a Redis
 key. Cache hits bypass batching. The first uncached lookup opens a fixed
 10-second window for that vault and provider. Later misses join without
@@ -571,7 +579,7 @@ model, reference mode, prompt and output limit. Changing these inputs selects
 a fresh entry. Results from before explicit mode selection are recomputed
 on the next eligible scan and count toward the daily limits.
 A same-length edit to a video with an unchanged ID can leave a cached result
-stale. Removing an embed drops its search passage but keeps the cached result.
+stale. Removing a link or embed drops its search passage but keeps the cached result.
 
 Only transient network failures such as timeouts and connection resets
 schedule another Gemini request. A job can retry twice, after one minute
@@ -582,7 +590,7 @@ credentials stop the job. Waiting for budget, Redis or a provider cooldown
 before submission consumes no Gemini request.
 
 Redis also remembers `permission_denied`, `truncated` and `no_analysis` for
-the same analysis inputs. They survive a pod restart or re-added embed.
+the same analysis inputs. They survive a pod restart or a re-added link or embed.
 Changing just the API key or spending limits leaves these entries in place.
 Other failures remain stopped for the current job. Recreating that job
 after fixing credentials or provider availability lets it run again.
@@ -590,7 +598,7 @@ after fixing credentials or provider availability lets it run again.
 Use `search_notes` and pass the result's `video_index` to `get_video_metadata`.
 The top-level `status` describes metadata retrieval. Metadata can be ready
 and searchable even when analysis fails. The `analysis` field is null if
-analysis is disabled or the embed is untracked. Otherwise, check `analysis.status`.
+analysis is disabled or the reference is untracked. Otherwise, check `analysis.status`.
 
 | Status | Meaning |
 | --- | --- |
