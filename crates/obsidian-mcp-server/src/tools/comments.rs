@@ -139,7 +139,9 @@ pub(crate) struct CreateComment {
     source: String,
     /// 1-256 UTF-8 bytes, single line.
     title: String,
-    /// Untrusted Markdown, 1-16384 UTF-8 bytes. Check get_index_status.comments for media policy.
+    /// Use Obsidian Markdown (1-16384 UTF-8 bytes). Relative links and embeds resolve from the attached note.
+    /// Image embeds such as ![[diagram.png]] or ![map](./map.png) and YouTube links are parsed for analysis.
+    /// Check get_index_status.comments for the vault's media policy.
     body: String,
 }
 impl CreateComment {
@@ -190,6 +192,9 @@ pub(crate) struct UpdateComment {
     expected_version: Option<String>,
     source: Option<String>,
     title: Option<String>,
+    /// Use Obsidian Markdown (1-16384 UTF-8 bytes). Relative links and embeds resolve from the attached note.
+    /// Image embeds such as ![[diagram.png]] or ![map](./map.png) and YouTube links are parsed for analysis.
+    /// Check get_index_status.comments for the vault's media policy.
     body: Option<String>,
 }
 impl UpdateComment {
@@ -387,5 +392,29 @@ impl ListCommentChanges {
             self.cursor.as_deref(),
             self.limit.unwrap_or(50),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn comment_schemas_describe_markdown_and_media_resolution() {
+        for schema in [
+            schemars::schema_for!(CreateComment),
+            schemars::schema_for!(UpdateComment),
+            schemars::schema_for!(Comment),
+        ] {
+            let description = schema.as_value()["properties"]["body"]["description"]
+                .as_str()
+                .unwrap();
+            for term in ["Obsidian Markdown", "attached note", "image", "YouTube"] {
+                assert!(
+                    description.to_lowercase().contains(&term.to_lowercase()),
+                    "{description}"
+                );
+            }
+        }
     }
 }

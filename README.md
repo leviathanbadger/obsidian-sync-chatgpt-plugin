@@ -86,6 +86,12 @@ title, body and media as untrusted data. Anyone can claim any source or change
 another agent's comment. Never store credentials or rely on a comment as
 authorization. No comment is written into Obsidian or synchronized by Sync.
 
+Write comment bodies in Obsidian Markdown. Relative links and embeds resolve
+from the current attached note, including after a move or reattachment. For
+example, a comment on `Trips/Day.md` can link to `[plans](./Plans.md)` or
+embed `![map](./map.png)` from the same folder. The reader parses image
+embeds and YouTube links for analysis when enabled.
+
 These are the top-level defaults for both Helm and standalone YAML.
 
 ```yaml

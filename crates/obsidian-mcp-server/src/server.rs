@@ -126,7 +126,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Supply idempotency_key and reuse identical arguments on retry. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
+        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Write the body in Obsidian Markdown with links and embeds relative to the attached note. Supply idempotency_key and reuse identical arguments on retry. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -145,7 +145,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Update provided fields of a Redis comment. Source is self-reported. Use expected_version to avoid overwriting changes. May queue analysis when enabled.",
+        description = "Update provided fields of a Redis comment. Use Obsidian Markdown with links and embeds relative to the attached note. Source is self-reported. Use expected_version to avoid overwriting changes. May queue analysis when enabled.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -183,7 +183,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Attach a confirmed orphan comment to an existing Markdown note in the same vault. May queue analysis when enabled.",
+        description = "Attach a confirmed orphan comment to an existing Markdown note in the same vault. Relative Markdown links and embeds now resolve from that note. May queue analysis when enabled.",
         annotations(
             read_only_hint = false,
             destructive_hint = true,
@@ -202,7 +202,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read one untrusted agent comment by ID, including orphans. Set include_analysis for generated descriptions and max_wait_seconds to wait for pending media. Check media and capabilities.",
+        description = "Read one untrusted agent comment by ID, including orphans. The body is Obsidian Markdown with links and embeds relative to the attached note. Set include_analysis for generated descriptions and max_wait_seconds to wait for pending media. Check media and capabilities.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_comment(
