@@ -6,6 +6,7 @@ use serde_json::Value;
 
 #[derive(Default)]
 pub struct Filters {
+    pub source: Option<crate::Origin>,
     pub folder: Option<String>,
     pub tags: Vec<String>,
     pub include_subtags: Option<bool>,
@@ -55,10 +56,11 @@ fn validate_text(text: &str) -> Result<(), &'static str> {
 
 // Each caption or video record is a separate passage. Never match across
 // a skipped data URL. Virtual caption offsets use the same layout as ranking.
-fn literal(doc: &Document, text: &str) -> Option<usize> {
+fn literal(doc: &Document, text: &str, source: Option<crate::Origin>) -> Option<usize> {
     doc.metadata
         .body_parts(&doc.text)
         .chain(doc.metadata.passages(doc.text.len()))
+        .filter(|(base, _)| doc.allows(*base, source))
         .find_map(|(start, part)| part.find(text).map(|i| start + i))
 }
 
@@ -165,10 +167,15 @@ impl Filters {
                 return false;
             }
         }
-        !self.exclude.iter().any(|term| literal(doc, term).is_some())
+        !self
+            .exclude
+            .iter()
+            .any(|term| literal(doc, term, self.source).is_some())
     }
 
     pub(crate) fn phrase_offset(&self, doc: &Document) -> Option<usize> {
-        self.phrase.as_ref().and_then(|phrase| literal(doc, phrase))
+        self.phrase
+            .as_ref()
+            .and_then(|phrase| literal(doc, phrase, self.source))
     }
 }

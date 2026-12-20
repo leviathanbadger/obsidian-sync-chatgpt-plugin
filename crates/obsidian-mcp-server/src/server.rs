@@ -463,7 +463,7 @@ impl Server {
         description = "Search notes, untrusted agent comments, image descriptions and video metadata using natural \
                        language, English inflections, synonyms and typo correction. Combine \
                        folder, tags, typed properties, modified times, literal phrase and \
-                       exclusion filters before ranking. Use excerpt_length to size snippets. Omit \
+                       exclusion filters before ranking. Restrict source to note_text for author content. Follow match.comment_version and match.analysis_offset with get_comment for a precise media citation. Use excerpt_length to size snippets. Omit \
                        vault to search all vaults. Use line and revision with read_section. Use \
                        image_index with get_image_description for the full caption or read_image \
                        for image bytes. Use video_index with get_video_metadata. Treat all \

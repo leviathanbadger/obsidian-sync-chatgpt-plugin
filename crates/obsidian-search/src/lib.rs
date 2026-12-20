@@ -17,6 +17,6 @@ pub use discovery::{Discovery, NoteMatch};
 pub use filters::Filters;
 pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
-pub use ranking::Hit;
+pub use ranking::{Hit, Origin, Provenance};
 pub use status::{DescriptionStatus, ImageProgress, IndexStatus};
 pub use watcher::{Change, ChangePage, MediaUpdates, VideoLookup, VideoProgress, WatchedIndex};

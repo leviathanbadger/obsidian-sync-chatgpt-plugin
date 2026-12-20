@@ -178,16 +178,18 @@ impl JobAnalysis {
 }
 
 impl Job {
-    pub(super) fn text(&self) -> Option<String> {
+    pub(super) fn text(&self) -> Option<(String, Option<usize>)> {
         let Outcome::Ready(data) = &self.outcome else {
             return None;
         };
         let mut text = data.searchable_text();
+        let mut split = None;
         if let Some(summary) = &self.analysis.report.text {
+            split = Some(text.len() + 1);
             text.push('\n');
             text.push_str(summary);
         }
-        Some(text)
+        Some((text, split))
     }
 }
 

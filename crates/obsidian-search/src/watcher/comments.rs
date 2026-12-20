@@ -632,6 +632,80 @@ mod tests {
     }
 
     #[test]
+    fn search_pins_the_fifth_comment_and_local_media_position() {
+        use crate::{Filters, Origin};
+        let mut index = Index::default();
+        let file = Arc::new(file("A", "Anchor.md"));
+        index.insert((*file).clone(), "Harbor ![](first.png)".into());
+        let mut book = Book::default();
+        for _ in 0..4 {
+            book.edit(create("![](earlier.png)")).unwrap();
+        }
+        let last = book
+            .edit(create(&format!(
+                "Harbor beacon {} [film](https://youtu.be/aBc_1234-XY)",
+                "![](photo.png) ".repeat(5)
+            )))
+            .unwrap();
+        let mut caps = State::default().capabilities("A");
+        caps.image_analysis = true;
+        caps.video_metadata = true;
+        index.attach_comments(
+            &file,
+            &book.records.iter().map(|r| &r.comment).collect::<Vec<_>>(),
+            &caps,
+        );
+        index.set_caption(&file, 9, Some("Harbor quartz".into()));
+        index.set_video(&file, 0, Some(("publisher\nsandstone".into(), Some(10))));
+        let find = |query: Option<&str>, phrase: Option<&str>, source| {
+            index
+                .search_filtered(
+                    query,
+                    None,
+                    1,
+                    Filters {
+                        source,
+                        phrase: phrase.map(str::to_owned),
+                        ..Default::default()
+                    },
+                )
+                .unwrap()
+        };
+        let hits = find(None, Some("quartz"), None);
+        let hit = &hits[0];
+        assert_eq!(hit.provenance.origin, Origin::CommentMediaAnalysis);
+        assert_eq!(hit.provenance.comment_version.as_ref(), Some(&last.version));
+        assert_eq!(hit.provenance.media_index, Some(4));
+        assert_eq!(hit.provenance.analysis_offset, Some(4));
+        assert_eq!(hit.image_index, None);
+        for word in ["quartz", "beacon", "publisher", "sandstone"] {
+            assert!(find(Some(word), None, Some(Origin::NoteText)).is_empty());
+            assert!(find(None, Some(word), Some(Origin::NoteText)).is_empty());
+        }
+        for source in [
+            Origin::CommentMediaAnalysis,
+            Origin::CommentText,
+            Origin::NoteText,
+        ] {
+            assert_eq!(
+                find(Some("harbor"), None, Some(source))[0]
+                    .provenance
+                    .origin,
+                source
+            );
+        }
+        for (word, source) in [
+            ("publisher", Origin::CommentVideoMetadata),
+            ("sandstone", Origin::CommentMediaAnalysis),
+        ] {
+            let hits = find(Some(word), None, Some(source));
+            assert_eq!(hits[0].snippet, word);
+            assert_eq!(hits[0].provenance.media_index, Some(0));
+            assert_eq!(hits[0].provenance.analysis_offset, Some(5));
+        }
+    }
+
+    #[test]
     fn separate_comment_passages_preserve_note_and_media_offsets() {
         let mut index = Index::default();
         let file = file("A", "Anchor.md");

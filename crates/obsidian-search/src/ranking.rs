@@ -1,4 +1,6 @@
 mod highlights;
+mod provenance;
+pub use provenance::{Origin, Provenance};
 mod snippet;
 use highlights::Highlights;
 use snippet::snippet;
@@ -22,6 +24,7 @@ pub struct Hit {
     pub line: Option<usize>,
     pub image_index: Option<usize>,
     pub video_index: Option<usize>,
+    pub provenance: Provenance,
     pub comment_id: Option<String>,
     pub comment_count: usize,
 }
@@ -49,8 +52,16 @@ impl Index {
         &'a self,
         word: &str,
         eligible: &impl Fn(&FileId) -> bool,
+        source: Option<Origin>,
     ) -> BTreeMap<&'a str, f64> {
-        let in_scope = |form: &str| self.postings[form].keys().any(|file| eligible(file));
+        let in_scope = |form: &str| {
+            self.postings[form].iter().any(|(file, p)| {
+                eligible(file)
+                    && (source.is_none()
+                        || (p.title && source == Some(Origin::NoteText))
+                        || p.offsets.iter().any(|&i| self.docs[file].allows(i, source)))
+            })
+        };
         let mut weights = BTreeMap::<&str, f64>::new();
         let mut expand = |root: &str, weight: f64| {
             if let Some(forms) = self.forms.get(root) {
@@ -97,7 +108,7 @@ impl Index {
 
     /// Use all occurrences, not just the first mention of a common word.
     /// A close pair in query order also gives a useful anchor for the excerpt.
-    fn boost_passage(&self, file: &FileId, score: &mut Score) {
+    fn boost_passage(&self, file: &FileId, score: &mut Score, source: Option<Origin>) {
         let mut strongest = 0.0;
         let mut total = 0.0;
         for pair in score.matched.windows(2) {
@@ -106,10 +117,11 @@ impl Index {
             }
             let left = &self.postings[pair[0]][file].offsets;
             let right = &self.postings[pair[1]][file].offsets;
-            let mut before = left.iter().copied().peekable();
+            let allowed = |offset: &&usize| self.docs[file].allows(**offset, source);
+            let mut before = left.iter().filter(allowed).copied().peekable();
             let mut start = None;
             let mut best = 0.0_f64;
-            for &end in right {
+            for &end in right.iter().filter(allowed) {
                 while before.peek().is_some_and(|&pos| pos < end) {
                     start = before.next();
                 }
@@ -167,6 +179,9 @@ impl Index {
             return Err("Use an excerpt_length between 1 and 2048 characters");
         }
         filters.validate()?;
+        if filters.source.is_some() && query.is_none() && filters.phrase.is_none() {
+            return Err("A source filter requires query or phrase");
+        }
         let terms = match query {
             Some(text) => query_words(text)?,
             None if filters.active() => Vec::new(),
@@ -218,18 +233,35 @@ impl Index {
         let mut highlights = Highlights::default();
         for word in &terms {
             let mut best = HashMap::new();
-            for (form, weight) in self.variants(word, &eligible) {
+            for (form, weight) in self.variants(word, &eligible, filters.source) {
                 highlights.include(form);
                 for (file, posting) in &self.postings[form] {
                     if !eligible(file) {
                         continue;
                     }
-                    let tf = posting.offsets.len() as f64;
+                    let doc = &self.docs[file];
+                    let (first, frequency) = if filters.source.is_none() {
+                        (posting.offsets.first().copied(), posting.offsets.len())
+                    } else {
+                        let mut positions = posting
+                            .offsets
+                            .iter()
+                            .copied()
+                            .filter(|&i| doc.allows(i, filters.source));
+                        let first = positions.next();
+                        (first, positions.count() + usize::from(first.is_some()))
+                    };
+                    let in_title =
+                        posting.title && filters.source.is_none_or(|s| s == Origin::NoteText);
+                    if first.is_none() && !in_title {
+                        continue;
+                    }
+                    let tf = frequency as f64;
                     let norm = 0.4 + 0.6 * self.docs[file].len as f64 / average;
-                    let title = if posting.title { 2.0 } else { 0.0 };
+                    let title = if in_title { 2.0 } else { 0.0 };
                     let value = weight * (title + tf * 2.2 / (tf + 1.2 * norm));
                     let current = best.entry(file.as_ref()).or_insert_with(TermMatch::default);
-                    if let Some(&offset) = posting.offsets.first() {
+                    if let Some(offset) = first {
                         if value > current.body_value {
                             current.body_value = value;
                             current.offset = Some(offset);
@@ -256,7 +288,7 @@ impl Index {
         let mut ranked: Vec<_> = scores.into_iter().collect();
         for (file, score) in &mut ranked {
             if !terms.is_empty() {
-                self.boost_passage(file, score);
+                self.boost_passage(file, score, filters.source);
                 score.value *= score.matched.len() as f64 / terms.len() as f64;
             }
             if let Some(offset) = scope.as_ref().and_then(|s| s[*file]) {
@@ -278,7 +310,8 @@ impl Index {
                 let document = &self.docs[file];
                 let matched = score.offset.unwrap_or(0);
                 let passage = document.metadata.passage_at(document.text.len(), matched);
-                let comment = passage.and_then(|(_, p, _)| document.metadata.comment_at(p));
+                let provenance = document.provenance(matched);
+                let comment = provenance.comment_id.clone();
                 let (text, offset, image_index, video_index) = match passage {
                     Some((base, _, text)) if comment.is_some() => {
                         (text, matched - base, None, None)
@@ -302,13 +335,18 @@ impl Index {
                     revision: document.metadata.revision.clone(),
                     score: score.value,
                     matched_terms: score.matched.into_iter().map(str::to_owned).collect(),
-                    comment_id: comment.map(|c| c.id.clone()),
+                    comment_id: comment.clone(),
+                    provenance,
                     comment_count: document.metadata.comments.len(),
                     image_index,
                     video_index,
                     snippet: excerpt.to_owned(),
                     snippet_ranges: highlights.snippet(text, excerpt, phrase),
-                    path_ranges: highlights.path(&file.path),
+                    path_ranges: if filters.source.is_none_or(|s| s == Origin::NoteText) {
+                        highlights.path(&file.path)
+                    } else {
+                        vec![]
+                    },
                     line: score.offset.filter(|_| comment.is_none()).map(|i| {
                         match &document.metadata.structure {
                             Some(note) => match passage {

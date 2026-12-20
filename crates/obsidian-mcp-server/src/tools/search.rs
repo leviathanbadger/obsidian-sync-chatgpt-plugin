@@ -15,6 +15,8 @@ pub(crate) struct SearchNotes {
     /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
     #[schemars(length(min = 1, max = 512))]
     query: Option<String>,
+    /// Restrict query, literal phrase and exclusions to this source. note_text includes filenames. Requires query or phrase.
+    source: Option<obsidian_search::Origin>,
     /// Exact configured vault name. Omit to search all vaults.
     pub vault: Option<String>,
     /// Maximum number of results, defaults to 10.
@@ -68,6 +70,12 @@ struct Match {
     /// Get the untrusted source comment with get_comment when the matching passage comes from a comment.
     #[serde(skip_serializing_if = "Option::is_none")]
     comment_id: Option<String>,
+    /// Exact owner and source of this snippet. Use comment_version to pin a get_comment read.
+    #[serde(rename = "match")]
+    provenance: obsidian_search::Provenance,
+    /// Returned with include_comments when the matching comment is outside the preview.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    matching_comment: Option<obsidian_search::comments::Comment>,
     comment_count: usize,
     vault: String,
     path: String,
@@ -92,6 +100,7 @@ struct Match {
 impl SearchNotes {
     pub fn run(self, search: &WatchedIndex) -> Result<SearchResults, String> {
         let filters = Filters {
+            source: self.source,
             folder: self.folder,
             tags: self.tags.unwrap_or_default(),
             include_subtags: self.include_subtags,
@@ -114,13 +123,30 @@ impl SearchNotes {
         let results = hits
             .into_iter()
             .map(|hit| {
+                let comments = super::comments::include(
+                    search,
+                    &hit.file.vault,
+                    &hit.file.path,
+                    self.include_comments,
+                )?;
+                let mut matching_comment = None;
+                if let (Some(page), Some(id)) = (&comments, &hit.comment_id) {
+                    let matched = if let Some(c) = page.comments.iter().find(|c| &c.id == id) {
+                        c
+                    } else {
+                        let (c, _) = search.read_comment(&hit.file.vault, id, None)?;
+                        matching_comment.insert(c)
+                    };
+                    if Some(&matched.version) != hit.provenance.comment_version.as_ref() {
+                        return Err(
+                            "Comment changed during the read. Refresh before retrying.".into()
+                        );
+                    }
+                }
                 Ok(Match {
-                    comments: super::comments::include(
-                        search,
-                        &hit.file.vault,
-                        &hit.file.path,
-                        self.include_comments,
-                    )?,
+                    comments,
+                    matching_comment,
+                    provenance: hit.provenance,
                     comment_id: hit.comment_id,
                     comment_count: hit.comment_count,
                     vault: hit.file.vault,

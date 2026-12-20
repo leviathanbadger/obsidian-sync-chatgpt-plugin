@@ -25,6 +25,26 @@ impl Index {
         self.set_passage(file, Passage::Image(image), value)
     }
 
+    pub(crate) fn set_video(
+        &mut self,
+        file: &Arc<FileId>,
+        i: usize,
+        value: Option<(String, Option<usize>)>,
+    ) -> bool {
+        let (text, split) = value.map_or((None, None), |(text, split)| (Some(text), split));
+        let starts = &mut self
+            .docs
+            .get_mut(file)
+            .unwrap()
+            .metadata
+            .video_analysis_start;
+        let old = match split {
+            Some(at) => starts.insert(i, at),
+            None => starts.remove(&i),
+        };
+        self.set_passage(file, Passage::Video(i), text) || old != split
+    }
+
     /// Replace one indexed passage without disturbing matching words in
     /// the source, other captions or video metadata.
     pub(crate) fn set_passage(

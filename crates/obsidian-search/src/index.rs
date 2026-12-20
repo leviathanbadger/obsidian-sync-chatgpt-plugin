@@ -43,6 +43,8 @@ pub(crate) struct Metadata {
     pub structure: Option<Arc<Structure>>,
     pub captions: BTreeMap<usize, String>,
     pub video_text: BTreeMap<usize, String>,
+    // Byte offset of the AI summary after the publisher's metadata.
+    pub video_analysis_start: BTreeMap<usize, usize>,
     pub comments: Vec<Page>,
 }
 
@@ -80,13 +82,29 @@ impl Metadata {
             + self.comments.iter().map(|p| p.videos.len()).sum::<usize>()
     }
 
+    pub(crate) fn video_slot_start(&self, len: usize, i: usize) -> usize {
+        captions::start(len, self.video_base() + i)
+    }
+
     pub fn passage_at(&self, len: usize, offset: usize) -> Option<(usize, Passage, &str)> {
         let slot = captions::slot_at(len, offset)?;
         let base = captions::start(len, slot);
         let (source, text) = if let Some(i) = slot.checked_sub(self.comment_base()) {
             (Passage::Comment(i), &self.comments.get(i)?.text)
         } else if let Some(i) = slot.checked_sub(self.video_base()) {
-            (Passage::Video(i), self.video_text.get(&i)?)
+            let video = self.video_text.get(&i)?;
+            if let Some(&split) = self.video_analysis_start.get(&i) {
+                return if offset >= base + split {
+                    (offset < base + video.len()).then_some((
+                        base + split,
+                        Passage::Video(i),
+                        &video[split..],
+                    ))
+                } else {
+                    Some((base, Passage::Video(i), &video[..split - 1]))
+                };
+            }
+            (Passage::Video(i), video)
         } else {
             (Passage::Image(slot), self.captions.get(&slot)?)
         };
@@ -99,11 +117,12 @@ impl Metadata {
         self.captions
             .iter()
             .map(move |(&i, text)| (captions::start(len, i), text.as_str()))
-            .chain(
-                self.video_text
-                    .iter()
-                    .map(move |(&i, text)| (captions::start(len, first + i), text.as_str())),
-            )
+            .chain(self.video_text.iter().flat_map(move |(&i, text)| {
+                let start = captions::start(len, first + i);
+                let split = self.video_analysis_start.get(&i).copied();
+                let metadata = split.map_or(text.as_str(), |at| &text[..at - 1]);
+                std::iter::once((start, metadata)).chain(split.map(|at| (start + at, &text[at..])))
+            }))
             .chain(
                 self.comments
                     .iter()
@@ -129,6 +148,7 @@ impl Metadata {
             fingerprint,
             captions: BTreeMap::new(),
             video_text: BTreeMap::new(),
+            video_analysis_start: BTreeMap::new(),
             comments: Vec::new(),
         }
     }

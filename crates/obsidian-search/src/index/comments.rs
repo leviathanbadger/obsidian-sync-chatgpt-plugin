@@ -39,10 +39,10 @@ impl Page {
 }
 
 impl Metadata {
-    pub(crate) fn comment_at(&self, passage: Passage) -> Option<&Page> {
+    pub(crate) fn comment_at(&self, passage: Passage) -> Option<(&Page, Option<usize>)> {
         let note = self.structure.as_ref()?;
         let (mut i, image) = match passage {
-            Passage::Comment(i) => return self.comments.get(i),
+            Passage::Comment(i) => return self.comments.get(i).map(|p| (p, None)),
             Passage::Image(i) => (i.checked_sub(note.images.len())?, true),
             Passage::Video(i) => (i.checked_sub(note.videos.len())?, false),
         };
@@ -53,7 +53,7 @@ impl Metadata {
                 page.videos.len()
             };
             if i < count {
-                return Some(page);
+                return Some((page, Some(i)));
             }
             i -= count;
         }
@@ -98,6 +98,9 @@ impl Index {
         }
         for (&i, text) in doc.metadata.video_text.range(..note.videos.len()) {
             metadata.video_text.insert(i, text.clone());
+            if let Some(&at) = doc.metadata.video_analysis_start.get(&i) {
+                metadata.video_analysis_start.insert(i, at);
+            }
         }
         self.insert_prepared(file.clone(), doc.text.clone(), metadata);
         true

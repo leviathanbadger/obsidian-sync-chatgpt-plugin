@@ -2,7 +2,6 @@
 //! background workers perform I/O. They publish to the current locations of that ID.
 mod analysis;
 use super::*;
-use crate::index::Passage;
 use obsidian_markdown::VideoId;
 use obsidian_videos::{Batch, Fetcher, Lookup, Metadata, TTL};
 use schemars::JsonSchema;
@@ -324,7 +323,7 @@ impl State {
             }
         }
         for (file, i, value) in changes {
-            self.index.set_passage(&file, Passage::Video(i), value);
+            self.index.set_video(&file, i, value);
         }
     }
 
@@ -383,9 +382,7 @@ impl State {
         for (file, i) in &job.locations {
             // Failures and skips also release waiters even if indexed text did not change.
             self.updates.file(file);
-            changed |= self
-                .index
-                .set_passage(file, Passage::Video(*i), text.clone());
+            changed |= self.index.set_video(file, *i, text.clone());
         }
         if changed {
             self.status.get_mut(name).unwrap().generation += 1;
