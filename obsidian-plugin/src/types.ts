@@ -16,6 +16,7 @@ export interface Analysis {
   reason?: string | null;
 }
 export interface CommentPage {
+  snapshot?: string;
   comments: Comment[];
   total: number;
   next_offset?: number | null;
@@ -43,6 +44,7 @@ export interface Outline {
   next_offset?: number | null;
 }
 export interface Description {
+  reason?: string | null;
   status: string;
   description?: string | null;
 }
@@ -66,6 +68,13 @@ export interface Video {
   } | null;
 }
 export interface Match {
+  match?: {
+    origin: string;
+    comment_version?: string | null;
+    media_index?: number | null;
+    media_kind?: string | null;
+    analysis_offset?: number | null;
+  };
   path: string;
   snippet: string;
   matched_terms?: string[];

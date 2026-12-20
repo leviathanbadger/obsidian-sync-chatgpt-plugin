@@ -61,6 +61,11 @@ settings and sorting apply only to its own results.
 The Search controls and image toolbar depend on Obsidian’s desktop UI structure.
 If a theme or update changes those controls, use the command palette for details.
 
+On updated readers, each result distinguishes agent comments, publisher metadata
+and generated media text. Selecting a comment media match jumps to its exact
+description with a version check. A warning replaces that shortcut if the
+comment changed. A refresh restarts any invalidated comment listing.
+
 The plugin highlights matches in the filename and snippet, including the
 actual spelling of synonyms, inflections and corrected typos. With an older
 reader, highlighting is limited to the word forms in `matched_terms`.

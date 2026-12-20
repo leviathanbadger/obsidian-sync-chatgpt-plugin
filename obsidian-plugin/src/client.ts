@@ -27,6 +27,7 @@ function nextOffset(offset: number, next?: number | null) {
 // send note paths to a remote host, even if a synced setting was changed.
 export class Reader {
   private counter = 0;
+  private supportsVersions = false;
   private lifetime = new AbortController();
   constructor(
     readonly port: number,
@@ -115,7 +116,8 @@ export class Reader {
     if (result?.isError || !result?.structuredContent)
       throw new Error(
         String(
-          result?.content?.[0]?.text ||
+          result?.structuredContent?.error?.message ||
+            result?.content?.[0]?.text ||
             reply.error?.message ||
             "Missing tool result.",
         ).slice(0, 240),
@@ -175,33 +177,44 @@ export class Reader {
   }
   async comments(path: string, signal: AbortSignal) {
     const items: Comment[] = [];
+    let snapshot: string | undefined;
     let offset: number | null = 0;
     while (offset !== null) {
       const page = await this.call(
         "list_comments",
-        { path, offset, limit: 16 },
+        { path, offset, limit: 16, snapshot },
         signal,
       );
+      if (snapshot && page.snapshot !== snapshot)
+        throw new Error("Comments changed. Refresh to try again.");
+      snapshot = page.snapshot;
+      this.supportsVersions = !!snapshot;
       items.push(...page.comments.filter((c) => c.path === path));
       offset = nextOffset(offset, page.next_offset);
     }
     return items;
   }
-  async commentMedia(item: Comment, signal: AbortSignal) {
+  async commentMedia(item: Comment, signal: AbortSignal, matchOffset?: number) {
     const items: Analysis[] = [];
-    let offset: number | null = 0;
+    let offset: number | null = matchOffset ?? 0;
     while (offset !== null) {
       const result = await this.call(
         "get_comment",
         {
           comment_id: item.id,
+          expected_version: this.supportsVersions ? item.version : undefined,
           include_analysis: true,
           analysis_offset: offset,
         },
         signal,
       );
-      if (result.comment.version !== item.version)
+      if (
+        result.comment.id !== item.id ||
+        result.comment.version !== item.version
+      )
         throw new Error("Comment changed. Refresh to try again.");
+      if (matchOffset !== undefined)
+        return result.media.analysis?.slice(0, 1) ?? [];
       items.push(...(result.media.analysis ?? []));
       offset = nextOffset(offset, result.media.next_analysis_offset);
     }

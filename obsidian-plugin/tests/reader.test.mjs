@@ -219,6 +219,35 @@ test("read all server pages, discard off-note comments and guard media versions"
   );
 });
 
+test("pin comment pages and jump to matched media with one version-checked request", async (t) => {
+  const item = { id: "note", path: "Note.md", version: "before" };
+  const { reader, calls, signal } = await setup(t, (name, args) =>
+    name === "list_comments"
+      ? {
+          comments: args.offset ? [] : [item],
+          snapshot: "fixed",
+          next_offset: args.offset ? null : 1,
+        }
+      : {
+          comment: item,
+          media: {
+            analysis: [
+              { kind: "image", index: 4 },
+              { kind: "image", index: 5 },
+            ],
+            next_analysis_offset: 8,
+          },
+        },
+  );
+  await reader.comments(item.path, signal);
+  assert.equal(calls[1].args.snapshot, "fixed");
+  const result = await reader.commentMedia(item, signal, 4);
+  assert.deepEqual(result, [{ kind: "image", index: 4 }]);
+  assert.equal(calls.length, 3);
+  assert.equal(calls[2].args.expected_version, "before");
+  assert.equal(calls[2].args.analysis_offset, 4);
+});
+
 test("deletion requires version and server acknowledgement, no retry on conflicts", async (t) => {
   const item = { id: "a", version: "v1" };
   const { reader, calls } = await setup(t, (_, args, i) =>

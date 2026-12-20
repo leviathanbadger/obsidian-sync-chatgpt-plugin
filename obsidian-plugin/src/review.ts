@@ -231,6 +231,17 @@ export class Review extends Modal {
       );
       const ordered = this.items!.slice();
       const i = ordered.findIndex((c) => c.id === focus?.id);
+      if (
+        focus &&
+        (i < 0 ||
+          (focus.provenance?.comment_version &&
+            focus.provenance.comment_version !== ordered[i]?.version))
+      ) {
+        this.warning.setText(
+          "The matching comment changed or was removed. Showing current comments.",
+        );
+        this.focus = undefined;
+      }
       if (i > 0) ordered.unshift(...ordered.splice(i, 1));
       for (const item of ordered) this.comment(list, item, signal);
       return;
@@ -298,7 +309,7 @@ export class Review extends Modal {
     card.empty();
     muted(card, "Image " + (ref.image_index + 1) + " · Line " + ref.start_line);
     card.createEl("strong", { text: ref.target });
-    this.description(card, info.description, info.status);
+    this.description(card, info.description, info.status, info.reason);
   }
   private description(
     card: HTMLElement,
@@ -400,6 +411,35 @@ export class Review extends Modal {
         date(item.updated_at),
     );
     prose(card, item.body);
+    const hit = this.focus?.id === item.id ? this.focus.provenance : undefined;
+    if (
+      hit?.analysis_offset != null &&
+      hit.media_kind &&
+      hit.media_index != null
+    ) {
+      const preview = card.createDiv();
+      muted(preview, "Matched " + hit.media_kind + " " + (hit.media_index + 1));
+      this.reader
+        .commentMedia(item, signal, hit.analysis_offset)
+        .then(([match]) => {
+          if (signal.aborted) return;
+          if (
+            match &&
+            match.kind === hit.media_kind &&
+            match.index === hit.media_index
+          ) {
+            this.description(
+              preview,
+              match.description,
+              match.status,
+              match.reason,
+            );
+          } else muted(preview, "The matched media is no longer available.");
+        })
+        .catch((e) => {
+          if (!signal.aborted) muted(preview, errorText(e));
+        });
+    }
     const media = card.createEl("button", { text: "Check attached media" });
     media.onclick = async () => {
       media.disabled = true;

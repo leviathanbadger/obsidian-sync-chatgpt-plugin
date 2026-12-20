@@ -1,7 +1,7 @@
 import { Notice, Setting, type ToggleComponent } from "obsidian";
 import type Companion from "./main";
 import { errorText } from "./client";
-import { matchFocus } from "./selection";
+import { matchFocus, matchLabel } from "./selection";
 import { highlight } from "./highlight";
 import type { Match } from "./types";
 
@@ -73,7 +73,7 @@ export class SearchPane {
   private add(region: HTMLElement, match: Match) {
     const focus = matchFocus(match);
     const row = region.createEl("button", { cls: "vc-match" });
-    row.createSpan({ cls: "vc-kind", text: focus?.tab ?? "Note" });
+    row.createSpan({ cls: "vc-kind", text: matchLabel(match) });
     highlight(row.createEl("strong"), match, "path");
     highlight(row.createDiv(), match, "snippet");
     row.onclick = async () => {
