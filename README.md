@@ -98,34 +98,89 @@ comments:
 Comments require [Redis](#persistent-result-cache). With no cache or with
 `comments.enabled: false`, comment operations are unavailable and the reader
 doesn't index annotations. Disabling the feature preserves stored comments.
-The seven tools remain discoverable. Check `get_index_status.comments` for
+The eight comment tools remain discoverable. Check `get_index_status.comments` for
 the requested vault before writing. Both `enabled` and `loaded` should be true.
 
 | Tool | Example arguments | Behavior |
 | --- | --- | --- |
-| `create_comment` | `{"vault":"Example","path":"Plan.md","source":"Research assistant","title":"Related decision","body":"See [[Budget]] for the earlier estimate."}` | Attach to an existing indexed Markdown note. Optional `revision` checks the target. |
-| `list_comments` | `{"vault":"Example","path":"Plan.md"}` | List attached comments in creation order. |
+| `create_comment` | `{"vault":"Example","path":"Plan.md","idempotency_key":"example-create-1","source":"Research assistant","title":"Related decision","body":"See [[Budget]] for the earlier estimate."}` | Attach to an existing indexed Markdown note. Optional `revision` checks the target. |
+| `list_comments` | `{"vault":"Example","path":"Plan.md"}` | List in creation order. Omit the path for the entire vault or supply up to 16 `comment_ids` instead. |
 | `get_comment` | `{"vault":"Example","comment_id":"…"}` | Fetch one comment, its version and media status, including for an orphan. |
 | `update_comment` | `{"vault":"Example","comment_id":"…","expected_version":"…","body":"The estimate was revised."}` | Replace any combination of source, title and body. |
 | `delete_comment` | `{"vault":"Example","comment_id":"…"}` | Permanently remove an attached or orphaned comment. |
+| `list_comment_changes` | `{"vault":"Example","cursor":"…","limit":50}` | Poll for comment changes independently of Markdown changes. |
 | `list_orphan_comments` | `{"vault":"Example"}` | Review detached comments and their previous paths. |
 | `reattach_comment` | `{"vault":"Example","comment_id":"…","path":"New plan.md"}` | Reattach an orphan in the same vault. Accepts an optional target `revision`. |
 
-Use the returned `comment.id` as `comment_id`. Pass `comment.version` as
-`expected_version` on update, delete or reattach to reject stale changes.
-Timestamps are server-generated UTC. A move also updates the version and
-timestamp. The two lists accept `limit` (1–16, default 8) and `offset`.
-Continue with `next_offset` until null. Recheck the list after an uncertain
-save before retrying a creation.
+#### Retrying writes and reading consistent pages
 
-`search_notes` always searches comment text, titles, sources and available
+Give each logical create a unique `idempotency_key` (1–128 UTF-8 bytes, single
+line). On a timeout or uncertain save, resend **identical arguments**, including
+the original revision if supplied. The last 1,024 keyed creates per vault
+survive reader restarts. A replay returns the original comment with
+`replayed: true`, even after a move, edit or deletion. Check `get_comment` for
+current state. Media counts and capabilities describe available data at read
+time. A different payload with a retained key returns `idempotency_conflict`.
+Unkeyed requests and evicted keys create new records. Reconcile older or
+unkeyed requests before resubmitting.
+
+Use `comment.id` as `comment_id` and pass `comment.version` as
+`expected_version` on get, update, delete or reattach. A stale version
+requires a fresh read before another write. An identical update preserves
+the version and timestamp. Moves and actual edits change both. Timestamps
+are server-generated UTC.
+
+For `list_comments` and `list_orphan_comments`, keep the same selection and
+pass the previous `snapshot` with `next_offset` as `offset` until null.
+Both lists use creation order and accept a limit of 1–16 (default 8,
+or 16 for an ID selection). Missing IDs are omitted. A changed set or
+version returns `snapshot_changed`. Discard partial results and start over
+at zero. Without a snapshot, offsets can drift. Collect IDs and versions
+before a destructive sweep.
+
+#### Following comment changes
+
+For a baseline, call `list_comments` with just the vault and enumerate all
+pages as above. This includes attached, pending and orphaned records. Pass
+the first page's `change_cursor` as `cursor` to `list_comment_changes`.
+Process events oldest first, saving `next_cursor` after processing each
+page. Drain `has_more` before polling again. Limits are 1–100, default 50.
+Omitting the cursor returns retained history. The reader stores up to
+512 events or 384 KiB per vault, whichever fills first. Rebuild the baseline
+on `cursor_expired`.
+
+Events include `kind`, `comment_id`, `version`, `old_path`, `new_path` and
+`observed_at`. Kinds are `created`, `updated`, `pending_rename`, `renamed`,
+`orphaned`, `reattached` and `deleted`. A deletion retains the last live
+version and a tombstone without the body. An orphan's `orphan_reason` and
+the event's `reason` explain an unconfirmed move, an ambiguous or missing
+revision match, or a full destination.
+
+#### Search attribution
+
+By default, `search_notes` searches comment text, titles, sources and available
 media descriptions. Each hit has a `comment_count`. A matching comment
-passage has a `comment_id` and no note line or embed index. Pass
-`include_comments: true` on search, file and daily reads (including bulk),
+passage has a `comment_id` and no note line or note embed index.
+To restrict a query or phrase, set `source` to one of `note_text` (includes
+filenames), `comment_text`, `note_media_analysis`, `comment_media_analysis`,
+`note_video_metadata` or `comment_video_metadata`. The filter applies to
+literal exclusions too.
+
+Each hit's `match.origin` uses the same names. For a comment media hit,
+call `get_comment` with `match.comment_id`, `match.comment_version` as
+`expected_version`, `include_analysis: true` and `match.analysis_offset`
+as `analysis_offset`. The first returned entry corresponds to
+`match.media_kind` and `match.media_index`, zero-based within the comment.
+A video metadata hit can have no generated description. With
+`include_comments: true`, a matching comment outside the ordinary preview
+is returned separately as `matching_comment`. The preview and its media
+pagination remain in creation order.
+
+Pass `include_comments: true` on search, file and daily reads (including bulk),
 daily listings, `find_notes`, `list_recent_notes`, `get_outline`, `read_section`,
 `get_note_info` or `get_note_context` for a separate `comments` page per
 note. This preview includes up to four entries. Continue with `list_comments`
-using the returned offset. Source text, revisions, headings, tasks, links and
+using the returned offset and snapshot. Source text, revisions, headings, tasks, links and
 note change history stay independent of annotations.
 
 During normal operation, comments follow the same inferred moves as
@@ -135,12 +190,33 @@ later reuses the path. After downtime or journal overflow a missing path can
 be recovered only from a unique, nonempty exact revision. Rename detection
 is heuristic. A delete and replacement between scans can look like an edit.
 
-The limits are 128 UTF-8 bytes for source, 256 for title and 16 KiB for
+#### Storage and diagnostics
+
+Source and title must be nonblank single lines. The limits are
+128 UTF-8 bytes for source, 256 for title and 16 KiB for
 body. Each note allows 64 comments. Each vault allows 4,096 including
 orphans, subject to a 6 MiB serialized budget with extra room for moves.
 The single reader stores a nonexpiring snapshot per configured vault name.
 Protect and back up the Redis claim. Clearing it loses comments. Renaming
-a configured vault changes its storage namespace.
+a configured vault changes its storage namespace. The reader loads older
+record arrays and writes the new history-bearing format on the next save.
+Back up Redis before upgrading. Older readers cannot load the new format.
+
+Comment failures set `isError` and return `structuredContent.error` with
+`code`, `message` and `retryable`. Invalid input can identify a `field`.
+Size errors include `actual`, `limit` and `unit`. For `version_conflict` or
+`revision_conflict`, read current state and reconcile. For
+`storage_unavailable`, `vault_unavailable` or `busy`, back off and retry
+only if safe. A `commit_unconfirmed` may already have persisted. Use the
+same create key or check current state before acting.
+
+Run the isolated API regression with Docker Desktop. It uses synthetic notes,
+seeded image results and a temporary Redis instance.
+
+```bash
+docker --context desktop-linux build -t obsidian-mcp:comment-qa .
+python -B tests/comment_api.py
+```
 
 Both analysis switches are opt-in. They reuse each vault's existing media
 providers, safety checks, caches and limits. Video analysis also enables
@@ -168,7 +244,9 @@ For example, after `create_comment`, pass its `comment.id` to `get_comment`.
 }
 ```
 
-The call waits for all pending media in that comment. `media.pending`
+The call waits for all pending media in that comment. Since `get_comment`
+always returns media counts, it can wait for counts alone when
+`include_analysis` is false. Note reads require `include_analysis` to wait. `media.pending`
 includes scheduled video retries. Skipped, deferred and failed items
 do not extend the wait. At the deadline the tool returns the current
 snapshot, including any ready descriptions. If work is still pending,
@@ -180,7 +258,13 @@ up to four items, images first and videos second. Each has a zero-based
 index within its kind in the comment, a status, a nullable untrusted
 `description` and an optional reason. A `metadata_only` video has no AI
 description. Pass `media.next_analysis_offset` as `analysis_offset` when
-present to continue. Counts cover the entire comment.
+present to continue, keeping the same `expected_version`. Counts cover
+the entire comment. For skipped and failed media, check `reason` and
+`retryable` before polling again. For example, an invalid inline image
+requires new input, while a cache reservation failure can recover automatically.
+For `ambiguous_image_path`, use the vault-relative path. Check the path and
+sync status for `image_not_found_or_inaccessible`. For `unsupported_image_type`,
+use PNG, JPEG, GIF or WebP.
 
 For note embeds, waits include time for the index to catch up. Video
 lookups also wait for enabled AI analysis after metadata arrives. Disabled
@@ -225,7 +309,10 @@ the original note response. This works on `read_file`, `read_files`,
 - Each page holds up to four items with a 256 KiB analysis budget. Search
   and context keep their existing 256 KiB combined response limit. Pass
   `analysis.next_offset` as `analysis_offset` on the same request until null.
-  Keep other pagination arguments unchanged. A new search can rank notes
+  Pass `analysis.snapshot` as `analysis_snapshot` to detect changes to the
+  ordered note and comment versions across pages. On `snapshot_changed`,
+  restart at zero. Keep other pagination arguments unchanged.
+  A new search can rank notes
   differently as analysis completes. For a stable target, page a specific
   note using `get_outline` and its revision.
 
