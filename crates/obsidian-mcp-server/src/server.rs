@@ -17,6 +17,7 @@ use rmcp::{
 };
 
 use crate::tools::{
+    analysis::Enriched,
     changes::{Changes, ListChanges},
     comments::{
         CommentPage, CommentResult, CreateComment, DeleteComment, GetComment, ListComments,
@@ -334,10 +335,11 @@ impl Server {
     async fn get_note_context(
         &self,
         Parameters(request): Parameters<GetNoteContext>,
-    ) -> Result<Json<NoteContext>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |_| request.run(&index))
-            .await
+    ) -> Result<Json<Enriched<NoteContext>>, String> {
+        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
+            request.run(search)
+        })
+        .await
     }
 
     #[tool(
@@ -379,11 +381,12 @@ impl Server {
     async fn list_daily_notes(
         &self,
         Parameters(request): Parameters<ListDailyNotes>,
-    ) -> Result<Json<Days>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &index)
-        })
+    ) -> Result<Json<Enriched<Days>>, String> {
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis,
+            move |vault, search| request.run(vault, search),
+        )
         .await
     }
 
@@ -396,11 +399,12 @@ impl Server {
     async fn read_daily_notes(
         &self,
         Parameters(request): Parameters<ReadDailyNotes>,
-    ) -> Result<Json<Days>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &index)
-        })
+    ) -> Result<Json<Enriched<Days>>, String> {
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis,
+            move |vault, search| request.run(vault, search),
+        )
         .await
     }
 
@@ -413,10 +417,11 @@ impl Server {
     async fn find_notes(
         &self,
         Parameters(request): Parameters<FindNotes>,
-    ) -> Result<Json<Notes>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |_| request.run(&index))
-            .await
+    ) -> Result<Json<Enriched<Notes>>, String> {
+        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
+            request.run(search)
+        })
+        .await
     }
 
     #[tool(
@@ -428,10 +433,11 @@ impl Server {
     async fn list_recent_notes(
         &self,
         Parameters(request): Parameters<ListRecentNotes>,
-    ) -> Result<Json<Notes>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |_| request.run(&index))
-            .await
+    ) -> Result<Json<Enriched<Notes>>, String> {
+        self.read_notes(request.vault.clone(), request.analysis, move |_, search| {
+            request.run(search)
+        })
+        .await
     }
 
     #[tool(
@@ -448,7 +454,7 @@ impl Server {
     async fn search_notes(
         &self,
         Parameters(request): Parameters<SearchNotes>,
-    ) -> Result<Json<SearchResults>, String> {
+    ) -> Result<Json<Enriched<SearchResults>>, String> {
         if request
             .vault
             .as_ref()
@@ -457,14 +463,17 @@ impl Server {
             return Err(VaultError::UnknownVault.to_string());
         }
         let server = self.clone();
-        tokio::task::spawn_blocking(move || {
-            let scope = request.vault.clone();
-            server
-                .guard(scope.as_deref(), || request.run(&server.search))
-                .map(Json)
+        self.enrich(request.vault.clone(), request.analysis, async move {
+            tokio::task::spawn_blocking(move || {
+                let scope = request.vault.clone();
+                server
+                    .guard(scope.as_deref(), || request.run(&server.search))
+                    .map(Json)
+            })
+            .await
+            .map_err(|_| "Search failed".to_string())?
         })
         .await
-        .map_err(|_| "Search failed".to_string())?
     }
 
     #[tool(
@@ -486,11 +495,12 @@ impl Server {
     async fn get_outline(
         &self,
         Parameters(request): Parameters<GetOutline>,
-    ) -> Result<Json<Outline>, String> {
-        let search = self.search.clone();
-        self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &search)
-        })
+    ) -> Result<Json<Enriched<Outline>>, String> {
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis,
+            move |vault, search| request.run(vault, search),
+        )
         .await
     }
 
@@ -504,11 +514,12 @@ impl Server {
     async fn read_section(
         &self,
         Parameters(request): Parameters<ReadSection>,
-    ) -> Result<Json<Section>, String> {
-        let search = self.search.clone();
-        self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &search)
-        })
+    ) -> Result<Json<Enriched<Section>>, String> {
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis,
+            move |vault, search| request.run(vault, search),
+        )
         .await
     }
 
@@ -562,11 +573,11 @@ impl Server {
             vault,
             path,
             include_comments,
+            analysis,
         }): Parameters<ReadFile>,
-    ) -> Result<Json<NoteInfo>, String> {
-        let search = self.search.clone();
-        self.in_vault(vault.clone(), move |source| {
-            NoteInfo::read(source, FileId { vault, path }, &search, include_comments)
+    ) -> Result<Json<Enriched<NoteInfo>>, String> {
+        self.read_notes(vault.clone(), analysis, move |source, search| {
+            NoteInfo::read(source, FileId { vault, path }, search, include_comments)
         })
         .await
     }
@@ -657,13 +668,13 @@ impl Server {
             vault,
             path,
             include_comments,
+            analysis,
         }): Parameters<ReadFile>,
-    ) -> Result<Json<FileContent>, String> {
-        let index = self.search.clone();
+    ) -> Result<Json<Enriched<FileContent>>, String> {
         let name = vault.clone();
-        self.in_vault(vault, move |vault| {
+        self.read_notes(vault, analysis, move |vault, index| {
             let content = vault.read_file(&path).map_err(|e| e.to_string())?;
-            let comments = crate::tools::comments::include(&index, &name, &path, include_comments)?;
+            let comments = crate::tools::comments::include(index, &name, &path, include_comments)?;
             Ok(FileContent {
                 path,
                 content,
@@ -684,13 +695,13 @@ impl Server {
             vault,
             date,
             include_comments,
+            analysis,
         }): Parameters<ReadDailyNote>,
-    ) -> Result<Json<FileContent>, String> {
-        let index = self.search.clone();
+    ) -> Result<Json<Enriched<FileContent>>, String> {
         let name = vault.clone();
-        self.in_vault(vault, move |vault| {
+        self.read_notes(vault, analysis, move |vault, index| {
             let (path, content) = vault.read_daily_note(&date).map_err(|e| e.to_string())?;
-            let comments = crate::tools::comments::include(&index, &name, &path, include_comments)?;
+            let comments = crate::tools::comments::include(index, &name, &path, include_comments)?;
             Ok(FileContent {
                 path,
                 content,
@@ -708,11 +719,12 @@ impl Server {
     async fn read_files(
         &self,
         Parameters(request): Parameters<ReadFiles>,
-    ) -> Result<Json<Batch>, String> {
-        let index = self.search.clone();
-        self.in_vault(request.vault.clone(), move |vault| {
-            request.run(vault, &index)
-        })
+    ) -> Result<Json<Enriched<Batch>>, String> {
+        self.read_notes(
+            request.vault.clone(),
+            request.analysis,
+            move |vault, search| request.run(vault, search),
+        )
         .await
     }
 

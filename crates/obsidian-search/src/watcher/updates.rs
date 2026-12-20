@@ -39,10 +39,19 @@ impl WatchedIndex {
 
 impl MediaUpdates {
     pub async fn changed(&mut self, vault: &str, path: &str) -> Result<(), &'static str> {
+        self.changed_matching(|name, file| name == vault && file.is_none_or(|p| p == path))
+            .await
+    }
+
+    /// A vault-wide update (no path) can change any of its media references.
+    pub async fn changed_matching(
+        &mut self,
+        matches: impl Fn(&str, Option<&str>) -> bool,
+    ) -> Result<(), &'static str> {
         loop {
             match self.0.recv().await {
-                Ok(Update::File(id)) if id.vault != vault || id.path != path => continue,
-                Ok(Update::Vault(name)) if name != vault => continue,
+                Ok(Update::File(id)) if !matches(&id.vault, Some(&id.path)) => continue,
+                Ok(Update::Vault(name)) if !matches(&name, None) => continue,
                 Err(RecvError::Closed) => return Err("Search index unavailable"),
                 Ok(_) | Err(RecvError::Lagged(_)) => return Ok(()),
             }

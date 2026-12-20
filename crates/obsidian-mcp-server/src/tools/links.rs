@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use super::page::Page;
 use obsidian_search::{
     WatchedIndex,
@@ -99,6 +100,8 @@ pub(crate) struct GetNoteContext {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Exact indexed Markdown path.
     path: String,
@@ -147,5 +150,17 @@ impl GetNoteContext {
             response.context.more_neighbors = true;
         }
         Ok(response)
+    }
+}
+
+impl Sources for NoteContext {
+    const LIMIT_EXCERPTS: bool = true;
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        vec![Source::new(
+            vault,
+            &self.path,
+            &self.context.revision,
+            &self.comments,
+        )]
     }
 }

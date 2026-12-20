@@ -84,6 +84,21 @@ def check(release, png, live=False, expected=None, comments=True):
             assert media["analysis"] == [dict(kind="image", index=0, status="ready",
                                               description=expected, reason=None)]
             assert "analysis" not in call("get_comment", **key)["structuredContent"]["media"]
+            for tool, params in [
+                ("read_file", {"path": hit["path"]}), ("read_files", {"paths": [hit["path"]]}),
+                ("get_note_info", {"path": hit["path"]}), ("get_outline", {"path": hit["path"]}),
+                ("get_note_context", {"path": hit["path"]}), ("find_notes", {"query": "Test"}),
+                ("search_notes", {"phrase": "Palette"}), ("list_recent_notes", {}),
+            ]:
+                data = call(tool, vault="Fixture", include_analysis=True, include_comments=True,
+                            max_wait_seconds=30, **params)["structuredContent"]
+                source, annotation = data["analysis"]["items"]
+                assert source["line"] == 2 and source["description"] == expected
+                assert annotation["comment_id"] == key["comment_id"] and "line" not in annotation
+                assert annotation["description"] == expected
+            source_only = call("read_file", vault="Fixture", path=hit["path"], include_analysis=True)["structuredContent"]
+            assert source_only["analysis"]["items"] == [source]
+            assert "red" not in source_only["content"].lower()
             assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 2
             assert call("delete_comment", **key)["structuredContent"]["deleted"]
             assert call("get_index_status", vault="Fixture")["structuredContent"]["image_descriptions"] == 1
@@ -107,6 +122,15 @@ def check_daily_comments(call):
     rest = read("list_comments", path=path, offset=day["comments"]["next_offset"])
     assert rest["comments"] == items[4:] and rest["next_offset"] is None and rest["total"] == 5
     assert read("search_notes", phrase="sundial")["results"][0]["path"] == path
+    comment_id = items[0]["id"]
+    read("update_comment", comment_id=comment_id, body="![](a.png)")
+    for tool, params in [("read_daily_note", {"date": date}),
+                         ("list_daily_notes", {"start_date": date, "end_date": date}),
+                         ("read_daily_notes", {"start_date": date, "end_date": date})]:
+        data = read(tool, include_analysis=True, include_comments=True, max_wait_seconds=30, **params)
+        item, = data["analysis"]["items"]
+        assert item["description"] == CAPTION and item["comment_id"] == comment_id
+    read("delete_comment", comment_id=comment_id)
 
 
 def seed(release, png, settings, reuse):

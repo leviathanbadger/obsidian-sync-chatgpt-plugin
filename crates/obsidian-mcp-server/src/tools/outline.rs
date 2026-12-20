@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use obsidian_search::WatchedIndex;
 use obsidian_vaults::{FileId, Vault};
 use rmcp::schemars;
@@ -11,6 +12,8 @@ pub(crate) struct GetOutline {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Vault-relative file path.
     path: String,
@@ -170,5 +173,16 @@ impl GetOutline {
             }
         }
         Ok(page)
+    }
+}
+
+impl Sources for Outline {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        vec![Source::new(
+            vault,
+            &self.path,
+            &self.revision,
+            &self.comments,
+        )]
     }
 }

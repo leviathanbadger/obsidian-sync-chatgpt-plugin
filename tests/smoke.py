@@ -175,6 +175,15 @@ class LocalMcp(unittest.TestCase):
                 self.assertEqual(props["max_wait_seconds"]["maximum"], 30)
                 self.assertNotIn("max_wait_seconds", tool["inputSchema"].get("required", []))
 
+        readers = {"read_file", "read_files", "read_daily_note", "read_daily_notes", "list_daily_notes",
+                   "get_outline", "get_note_context", "get_note_info", "read_section", "search_notes",
+                   "find_notes", "list_recent_notes"}
+        for tool in tools:
+            if tool["name"] in readers:
+                inputs = tool["inputSchema"]["properties"]
+                self.assertLessEqual({"include_analysis", "analysis_offset", "max_wait_seconds"}, set(inputs))
+                self.assertEqual(inputs["max_wait_seconds"]["maximum"], 30)
+                self.assertIn("analysis", tool["outputSchema"]["properties"])
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
         policy_fields = {"enabled", "loaded", "image_analysis", "video_metadata", "video_analysis"}
@@ -417,6 +426,22 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual([v["video_index"] for v in page["videos"]], [0, 1])
         self.assertEqual(page["videos"][0], dict(video_index=0, provider="youtube", video_id="aBc_1234-XY",
                                                 start_line=2, end_line=2))
+        enriched = dict(**args, include_analysis=True, max_wait_seconds=30)
+        section = call("read_section", start_line=3, context_lines=2, **enriched)["structuredContent"]
+        item, = section["analysis"]["items"]
+        self.assertEqual((item["kind"], item["index"], item["line"], item["status"]), ("video", 1, 3, "disabled"))
+        self.assertEqual(section["start_line"], 1)
+        first = call("read_files", vault="Example", paths=[path, "Missing.md", path],
+                     include_analysis=True)["structuredContent"]
+        self.assertIn("error", first["files"][1])
+        self.assertEqual(first["analysis"]["next_offset"], 4)
+        rest = call("read_files", vault="Example", paths=[path, "Missing.md", path],
+                    include_analysis=True, analysis_offset=4)["structuredContent"]["analysis"]
+        self.assertIsNone(rest["next_offset"])
+        self.assertEqual([i["line"] for i in rest["items"]], [2, 3])
+        for invalid in [dict(max_wait_seconds=1), dict(analysis_offset=0),
+                        dict(include_analysis=True, max_wait_seconds=31), dict(unknown_field=True)]:
+            self.assertTrue(call("read_file", **args, **invalid)["isError"])
         args.update(video_index=0, revision=outline["revision"])
         record = call("get_video_metadata", **args)["structuredContent"]
         self.assertIsNone(record["analysis"])

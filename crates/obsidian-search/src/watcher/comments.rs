@@ -324,10 +324,7 @@ impl State {
         c: &Comment,
         offset: Option<usize>,
     ) -> Result<crate::comments::Media, &'static str> {
-        use crate::{
-            DescriptionStatus,
-            comments::{Kind, Media, MediaStatus},
-        };
+        use crate::comments::{Kind, Media};
         let mut media = Media::new(offset);
         let Some(path) = &c.path else {
             return Ok(media);
@@ -346,16 +343,10 @@ impl State {
                 for i in 0..p.images.len() {
                     let (status, text) =
                         self.image_description(&file, &doc.metadata.revision, image + i)?;
-                    let status = match status {
-                        DescriptionStatus::Pending => MediaStatus::Pending,
-                        DescriptionStatus::Ready => MediaStatus::Ready,
-                        DescriptionStatus::Failed => MediaStatus::Failed,
-                        _ => MediaStatus::Skipped,
-                    };
-                    media.record(Kind::Image, i, status, text, None);
+                    media.image(i, status, text);
                 }
                 for (i, v) in p.videos.iter().enumerate() {
-                    let (status, text, reason) = self.comment_video(&file, video + i, &v.id);
+                    let (status, text, reason) = self.media_video(&file, video + i, &v.id);
                     media.record(Kind::Video, i, status, text, reason);
                 }
                 break;

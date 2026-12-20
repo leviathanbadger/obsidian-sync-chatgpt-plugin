@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use obsidian_vaults::Vault;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
@@ -28,6 +29,8 @@ pub(crate) struct ReadFile {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Vault-relative file path, including the extension.
     pub path: String,
@@ -39,6 +42,8 @@ pub(crate) struct ReadDailyNote {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Calendar date in YYYY-MM-DD format.
     pub date: String,
@@ -58,6 +63,8 @@ pub(crate) struct ReadFiles {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Vault-relative file paths including extensions, in the desired order.
     #[schemars(length(min = 1, max = 16))]
@@ -127,4 +134,33 @@ fn a_rejected_file_does_not_consume_the_rest_of_the_batch() {
     assert!(budget.reserve(3));
     assert!(!budget.reserve(1));
     assert!(budget.reserve(0));
+}
+
+impl FileContent {
+    fn source(&self, vault: &str) -> Source {
+        Source::new(
+            vault,
+            &self.path,
+            &obsidian_vaults::content_revision(&self.content),
+            &self.comments,
+        )
+    }
+}
+
+impl Sources for FileContent {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        vec![self.source(vault)]
+    }
+}
+
+impl Sources for Batch {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        self.files
+            .iter()
+            .filter_map(|result| match result {
+                FileResult::Success(file) => Some(file.source(vault)),
+                FileResult::Failure { .. } => None,
+            })
+            .collect()
+    }
 }

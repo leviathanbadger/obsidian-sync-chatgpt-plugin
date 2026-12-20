@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use super::{page::Page, status::timestamp};
 use obsidian_search::{Discovery, WatchedIndex};
 use rmcp::schemars;
@@ -10,6 +11,8 @@ pub(crate) struct FindNotes {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Literal name, alias or vault-relative path fragment. Case and accents are ignored.
     #[schemars(length(min = 1, max = 512))]
@@ -27,6 +30,8 @@ pub(crate) struct ListRecentNotes {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Inclusive RFC 3339 modification timestamp with UTC offset or Z.
     since: Option<String>,
@@ -144,5 +149,14 @@ impl Notes {
             notes,
             next_cursor,
         })
+    }
+}
+
+impl Sources for Notes {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        self.notes
+            .iter()
+            .map(|n| Source::new(vault, &n.path, &n.revision, &n.comments))
+            .collect()
     }
 }

@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use super::{
     files::{BATCH_FULL, BatchBudget, MAX_FILES},
     page::Page,
@@ -14,6 +15,8 @@ pub(crate) struct ListDailyNotes {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Inclusive YYYY-MM-DD calendar date.
     start_date: String,
@@ -32,6 +35,8 @@ pub(crate) struct ReadDailyNotes {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Inclusive YYYY-MM-DD calendar date.
     start_date: String,
@@ -180,5 +185,22 @@ impl ReadDailyNotes {
             index,
             self.include_comments,
         )
+    }
+}
+
+impl Sources for Days {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        self.days
+            .iter()
+            .filter_map(|day| match day {
+                Day::Found {
+                    location,
+                    revision,
+                    comments,
+                    ..
+                } => Some(Source::new(vault, &location.path, revision, comments)),
+                _ => None,
+            })
+            .collect()
     }
 }

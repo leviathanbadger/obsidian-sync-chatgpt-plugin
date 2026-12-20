@@ -1,3 +1,4 @@
+pub(crate) mod analysis;
 pub(crate) mod changes;
 pub(crate) mod comments;
 pub(crate) mod daily;

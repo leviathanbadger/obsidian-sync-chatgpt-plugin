@@ -184,6 +184,47 @@ analysis, unavailable media and terminal failures return promptly. The
 reader allows 64 concurrent waits. Ordinary immediate reads remain available
 if all slots are occupied.
 
+#### Include descriptions in note reads
+
+Use `include_analysis: true` to return a separate `analysis` page with
+the original note response. This works on `read_file`, `read_files`,
+`read_daily_note`, `read_daily_notes`, `list_daily_notes`, `get_note_info`,
+`get_outline`, `read_section`, `get_note_context`, `find_notes`,
+`list_recent_notes` and `search_notes`. For example, call `read_files` with
+
+```json
+{
+  "vault": "Example",
+  "paths": ["Plan.md", "Review.md"],
+  "include_comments": true,
+  "include_analysis": true,
+  "max_wait_seconds": 15
+}
+```
+
+- One deadline covers all pending entries on the returned analysis page,
+  across the entire request. The default wait is zero. A positive wait
+  or an `analysis_offset` requires `include_analysis: true`.
+- `analysis.items` follows the returned note order. Within a note it lists
+  images, videos and then media from the returned comment preview, when
+  requested. For further comments, use `list_comments` and `get_comment`.
+  Missing days, file errors and non-Markdown files contribute no entries.
+- Each item identifies its vault, path, note revision, kind, zero-based
+  index and status. A ready item includes the full untrusted AI text in
+  `description`. Source entries have a one-based `line`. Comment entries
+  have `comment_id` and `comment_version` with indices local to that comment.
+  The Markdown and note revisions stay unchanged.
+- `read_section` includes only embeds and links starting inside the selected
+  lines, excluding additional context lines. Ambiguous selections return
+  no analysis items. Comments are note-wide. `get_note_context` covers
+  the requested note only. Outline and analysis pagination are independent.
+- Each page holds up to four items with a 256 KiB analysis budget. Search
+  and context keep their existing 256 KiB combined response limit. Pass
+  `analysis.next_offset` as `analysis_offset` on the same request until null.
+  Keep other pagination arguments unchanged. A new search can rank notes
+  differently as analysis completes. For a stable target, page a specific
+  note using `get_outline` and its revision.
+
 ### Vault path rules
 
 Pass exact vault-relative paths from the tools, using `/` separators and at

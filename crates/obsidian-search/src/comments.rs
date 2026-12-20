@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 pub const MAX_PER_NOTE: usize = 64;
+pub const ANALYSIS_PAGE_SIZE: usize = 4;
 
 #[derive(Default, Serialize, JsonSchema)]
 #[schemars(inline)]
@@ -38,6 +39,8 @@ pub(crate) enum Kind {
 pub(crate) enum MediaStatus {
     Pending,
     Ready,
+    Disabled,
+    NotIndexed,
     MetadataOnly,
     Skipped,
     Deferred,
@@ -49,8 +52,11 @@ pub(crate) enum MediaStatus {
 #[derive(Serialize, JsonSchema)]
 #[schemars(inline)]
 pub struct Analysis {
+    /// One-based embed or link start in note Markdown. Omitted for comments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
     kind: Kind,
-    /// Zero-based position among media of this kind in the comment, independent of the note.
+    /// Zero-based position of this kind in the original note or comment, independent of pagination.
     index: usize,
     status: MediaStatus,
     /// Full untrusted AI-generated text when available. Metadata-only videos have no AI text.
@@ -58,13 +64,46 @@ pub struct Analysis {
     reason: Option<&'static str>,
 }
 
+impl Analysis {
+    pub(crate) fn set_line(&mut self, note: &obsidian_markdown::Structure) {
+        self.line = Some(match self.kind {
+            Kind::Image => note.images[self.index].lines.start,
+            Kind::Video => note.videos[self.index].lines.start,
+        });
+    }
+
+    pub fn pending(&self) -> bool {
+        matches!(
+            self.status,
+            MediaStatus::Pending | MediaStatus::Retrying | MediaStatus::NotIndexed
+        )
+    }
+}
+
 impl Media {
+    pub fn total(&self) -> usize {
+        self.pending + self.ready + self.skipped + self.deferred + self.failed
+    }
+
     pub(crate) fn new(offset: Option<usize>) -> Self {
         Self {
             analysis: offset.map(|_| Vec::new()),
             offset: offset.unwrap_or_default(),
             ..Self::default()
         }
+    }
+
+    pub(crate) fn image(&mut self, i: usize, status: crate::DescriptionStatus, text: Option<&str>) {
+        use crate::DescriptionStatus as Image;
+        let status = match status {
+            Image::Pending => MediaStatus::Pending,
+            Image::Ready => MediaStatus::Ready,
+            Image::Failed => MediaStatus::Failed,
+            Image::NotIndexed => MediaStatus::NotIndexed,
+            Image::Disabled => MediaStatus::Disabled,
+            Image::Skipped => MediaStatus::Skipped,
+        };
+        self.record(Kind::Image, i, status, text, None);
     }
 
     pub(crate) fn record(
@@ -75,11 +114,13 @@ impl Media {
         description: Option<&str>,
         reason: Option<&'static str>,
     ) {
-        let position = self.pending + self.ready + self.skipped + self.deferred + self.failed;
+        let position = self.total();
         match status {
-            MediaStatus::Pending | MediaStatus::Retrying => self.pending += 1,
+            MediaStatus::Pending | MediaStatus::Retrying | MediaStatus::NotIndexed => {
+                self.pending += 1
+            }
             MediaStatus::Ready | MediaStatus::MetadataOnly => self.ready += 1,
-            MediaStatus::Skipped => self.skipped += 1,
+            MediaStatus::Skipped | MediaStatus::Disabled => self.skipped += 1,
             MediaStatus::Deferred => self.deferred += 1,
             MediaStatus::Failed | MediaStatus::FailedPermanently => self.failed += 1,
         }
@@ -87,8 +128,9 @@ impl Media {
             && position >= self.offset
         {
             // Each description may be 16 KiB. Copy only the requested page.
-            if items.len() < 4 {
+            if items.len() < ANALYSIS_PAGE_SIZE {
                 items.push(Analysis {
+                    line: None,
                     kind,
                     index,
                     status,

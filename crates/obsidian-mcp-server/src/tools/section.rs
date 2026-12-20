@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use obsidian_markdown::{Lines, Structure};
 use obsidian_search::WatchedIndex;
 use obsidian_vaults::{FileId, Vault};
@@ -12,6 +13,8 @@ pub(crate) struct ReadSection {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     pub vault: String,
     /// Vault-relative file path.
     path: String,
@@ -41,6 +44,8 @@ pub(crate) struct Section {
     revision: String,
     #[serde(flatten)]
     result: Selection,
+    #[serde(skip)]
+    selected: Option<Lines>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]
@@ -151,6 +156,10 @@ impl ReadSection {
             },
         };
         Ok(Section {
+            selected: match matches.as_slice() {
+                [hit] => Some(*hit),
+                _ => None,
+            },
             comments: super::comments::include(
                 search,
                 &self.vault,
@@ -162,5 +171,16 @@ impl ReadSection {
             revision: note.revision,
             result,
         })
+    }
+}
+
+impl Sources for Section {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        let Some(lines) = self.selected else {
+            return Vec::new();
+        };
+        let mut source = Source::new(vault, &self.path, &self.revision, &self.comments);
+        source.lines = Some(lines);
+        vec![source]
     }
 }

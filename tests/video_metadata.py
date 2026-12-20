@@ -144,6 +144,10 @@ def check(deployment, note):
             assert data["analysis"] == dict(status="ready", text=SUMMARY, reason=None)
             assert data["metadata"] == DATA and data["status"] == "ready"
             assert data["line"] == index + 2 and data["video_id"] == VIDEO
+        selected = read("read_section", path=note.name, start_line=3, include_analysis=True, max_wait_seconds=30)
+        entry, = selected["analysis"]["items"]
+        assert entry["line"] == 3 and entry["index"] == 1 and entry["description"] == SUMMARY
+        assert SUMMARY not in selected["content"]
         samples = smoke.scrape(metrics)
         assert 'obsidian_mcp_video_cache_hits_total{vault="1"} 1\n' in samples
         assert 'obsidian_mcp_video_provider_attempts_total{vault="1"} 0\n' in samples
@@ -156,6 +160,10 @@ def check(deployment, note):
         timing = time.monotonic()
         pending = read("get_video_metadata", path=note.name, video_index=0, max_wait_seconds=1)
         assert pending["status"] == "pending" and 0.9 <= time.monotonic() - timing < 4
+        timing = time.monotonic()
+        batch = read("read_files", paths=[note.name] * 4, include_analysis=True, max_wait_seconds=1)
+        assert [item["status"] for item in batch["analysis"]["items"]] == ["pending"] * 4
+        assert 0.9 <= time.monotonic() - timing < 3, "Bulk read waited per result"
         # A second connection can edit a comment while the first is waiting.
         original = read("create_comment", path=note.name, source="fixture", title="Test",
                         body="https://youtu.be/abcdefghijk")["comment"]

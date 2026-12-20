@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use std::time::SystemTime;
 
 use obsidian_search::WatchedIndex;
@@ -120,5 +121,16 @@ impl NoteInfo {
                 .collect(),
             warning: meta.and_then(|m| m.warning),
         })
+    }
+}
+
+impl Sources for NoteInfo {
+    fn sources(&self, vault: &str) -> Vec<Source> {
+        vec![Source::new(
+            vault,
+            &self.path,
+            &self.revision,
+            &self.comments,
+        )]
     }
 }

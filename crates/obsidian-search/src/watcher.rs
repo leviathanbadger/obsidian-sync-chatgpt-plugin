@@ -10,6 +10,7 @@ mod changes;
 mod comments;
 pub use changes::{Change, ChangePage};
 mod images;
+mod media;
 mod updates;
 pub use updates::MediaUpdates;
 mod videos;

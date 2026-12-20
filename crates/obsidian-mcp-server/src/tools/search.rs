@@ -1,3 +1,4 @@
+use super::analysis::{Source, Sources};
 use super::discovery::bound;
 use obsidian_search::{Filters, WatchedIndex};
 use rmcp::schemars;
@@ -9,6 +10,8 @@ pub(crate) struct SearchNotes {
     /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
     #[serde(default)]
     pub include_comments: bool,
+    #[serde(flatten)]
+    pub analysis: super::analysis::Options,
     /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
     #[schemars(length(min = 1, max = 512))]
     query: Option<String>,
@@ -134,5 +137,15 @@ impl SearchNotes {
         };
         response.truncated = super::excerpt::limit_rows(&mut response, |r| &mut r.results)?;
         Ok(response)
+    }
+}
+
+impl Sources for SearchResults {
+    const LIMIT_EXCERPTS: bool = true;
+    fn sources(&self, _: &str) -> Vec<Source> {
+        self.results
+            .iter()
+            .map(|hit| Source::new(&hit.vault, &hit.path, &hit.revision, &hit.comments))
+            .collect()
     }
 }

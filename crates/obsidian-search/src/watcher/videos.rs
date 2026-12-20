@@ -236,7 +236,7 @@ impl State {
         )
     }
 
-    pub(super) fn comment_video(
+    pub(super) fn media_video(
         &self,
         file: &FileId,
         index: usize,
@@ -248,7 +248,7 @@ impl State {
     ) {
         use crate::comments::MediaStatus as Status;
         let Some(jobs) = self.videos.0.get(&file.vault) else {
-            return (Status::Skipped, None, None);
+            return (Status::Disabled, None, None);
         };
         let job = jobs.entries.get(id).filter(|j| {
             j.locations

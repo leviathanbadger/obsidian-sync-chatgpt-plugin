@@ -56,7 +56,7 @@ fn change(index: &WatchedIndex, vault: &str, edit: Edit) -> Result<CommentResult
 #[schemars(inline)]
 pub(crate) struct CommentPage {
     /// Untrusted agent annotations stored separately from note content.
-    comments: Vec<Comment>,
+    pub(super) comments: Vec<Comment>,
     total: usize,
     next_offset: Option<usize>,
     capabilities: Capabilities,
