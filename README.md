@@ -125,9 +125,19 @@ Give each logical create a unique `idempotency_key` (1–128 UTF-8 bytes, single
 line). On a timeout or uncertain save, resend **identical arguments**, including
 the original revision if supplied. The last 1,024 keyed creates per vault
 survive reader restarts. A replay returns the original comment with
-`replayed: true`, even after a move, edit or deletion. Check `get_comment` for
-current state. Media counts and capabilities describe available data at read
-time. A different payload with a retained key returns `idempotency_conflict`.
+`replayed: true`. Treat `comment` as the original create receipt.
+`deleted` describes the operation, so it stays false for a replayed create.
+Check `replay_state` for the record's state when the retry was handled.
+
+| `replay_state` | Meaning |
+|---|---|
+| `current` | The original version still exists. Media counts reflect current processing. |
+| `changed` | The comment has changed or moved. Use `get_comment` with its ID to read the latest version. |
+| `deleted` | The record is gone. Replaying the create never restores it. |
+
+Only replays include `replay_state`. Changed and deleted receipts have zero
+media counts. A replay produces no new comment change. A different payload
+with a retained key returns `idempotency_conflict`.
 Unkeyed requests and evicted keys create new records. Reconcile older or
 unkeyed requests before resubmitting.
 
@@ -147,8 +157,9 @@ before a destructive sweep.
 
 #### Following comment changes
 
-For a baseline, call `list_comments` with just the vault and enumerate all
-pages as above. This includes attached, pending and orphaned records. Pass
+`list_changes` tracks Markdown only. Comment writes leave both the Markdown
+and its change cursor untouched. For a comment baseline, call `list_comments`
+with just the vault and enumerate all pages as above. This includes attached, pending and orphaned records. Pass
 the first page's `change_cursor` as `cursor` to `list_comment_changes`.
 Process events oldest first, saving `next_cursor` after processing each
 page. Drain `has_more` before polling again. Limits are 1–100, default 50.
@@ -210,7 +221,9 @@ record arrays and writes the new history-bearing format on the next save.
 Back up Redis before upgrading. Older readers cannot load the new format.
 
 Comment failures set `isError` and return `structuredContent.error` with
-`code`, `message` and `retryable`. Invalid input can identify a `field`.
+`code`, `message` and `retryable`. Use this nested code for recovery even if
+a client labels the overall call `INVALID_ARGUMENT`. Invalid input can identify
+a `field`.
 Size errors include `actual`, `limit` and `unit`. For `version_conflict` or
 `revision_conflict`, read current state and reconcile. For
 `storage_unavailable`, `vault_unavailable` or `busy`, back off and retry
@@ -251,9 +264,10 @@ For example, after `create_comment`, pass its `comment.id` to `get_comment`.
 }
 ```
 
-The call waits for all pending media in that comment. Since `get_comment`
-always returns media counts, it can wait for counts alone when
-`include_analysis` is false. Note reads require `include_analysis` to wait. `media.pending`
+The call waits for all pending media in that comment. On `get_comment` and
+note reads, positive waits require `include_analysis: true`. Omit both for
+immediate comment counts. The dedicated image and video tools accept waits
+directly. `media.pending`
 includes scheduled video retries. Skipped, deferred and failed items
 do not extend the wait. At the deadline the tool returns the current
 snapshot, including any ready descriptions. If work is still pending,

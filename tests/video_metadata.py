@@ -170,12 +170,12 @@ def check(deployment, note):
         key = dict(vault="Fixture", comment_id=original["id"])
         other = test.connect_mcp(port)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            waiting = pool.submit(other, "get_comment", max_wait_seconds=30, **key)
+            waiting = pool.submit(other, "get_comment", include_analysis=True, max_wait_seconds=30, **key)
             time.sleep(0.5)
             assert not waiting.done()
             assert call("update_comment", body="Changed", **key)["structuredContent"]
             error = waiting.result(timeout=4)
-            assert error["isError"] and "changed while waiting" in str(error["content"])
+            assert error["isError"] and error["structuredContent"]["error"]["code"] == "version_conflict"
         assert call("delete_comment", **key)["structuredContent"]["deleted"]
         missing = read("get_video_metadata", path=note.name, video_index=0, max_wait_seconds=30)
         assert progress()["failed"] == 1

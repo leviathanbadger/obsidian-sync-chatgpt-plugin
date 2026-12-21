@@ -23,6 +23,27 @@ pub(crate) struct Options {
     pub max_wait_seconds: u8,
 }
 
+/// Comment and note reads share the same prerequisites for optional analysis.
+pub(crate) fn validate_request(
+    include: bool,
+    offset: Option<usize>,
+    snapshot: Option<&str>,
+    wait: u8,
+) -> Result<(), &'static str> {
+    if !include {
+        if offset.is_some() {
+            return Err("analysis_offset requires include_analysis");
+        }
+        if snapshot.is_some() {
+            return Err("analysis_snapshot requires include_analysis");
+        }
+        if wait > 0 {
+            return Err("Positive max_wait_seconds requires include_analysis");
+        }
+    }
+    Ok(())
+}
+
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct Enriched<T> {
     #[serde(flatten)]

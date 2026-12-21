@@ -403,6 +403,28 @@ impl WatchedIndex {
         let media = state.comment_media(name, &record.comment, offset)?;
         Ok((record.comment.clone(), media))
     }
+    /// Check the stable ID, including orphaned and pending records. An old
+    /// version must never pick up descriptions from a later edit.
+    pub fn replay_status(
+        &self,
+        name: &str,
+        original: &Comment,
+    ) -> Result<(crate::comments::ReplayState, crate::comments::Media), &'static str> {
+        use crate::comments::{Media, ReplayState};
+        let state = self.state.read().map_err(|_| OFFLINE)?;
+        let records = &state.comments.get(name)?.book.records;
+        match records.iter().find(|r| r.comment.id == original.id) {
+            None => Ok((ReplayState::Deleted, Media::default())),
+            Some(r) if r.comment.version != original.version => {
+                Ok((ReplayState::Changed, Media::default()))
+            }
+            Some(_) => Ok((
+                ReplayState::Current,
+                state.comment_media(name, original, None)?,
+            )),
+        }
+    }
+
     pub fn comment_media(
         &self,
         name: &str,

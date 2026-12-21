@@ -74,16 +74,12 @@ impl Server {
         lookup: impl Future<Output = Result<Json<T>, String>>,
     ) -> Result<Json<Enriched<T>>, String> {
         let mut wait = Wait::new(options.max_wait_seconds)?;
-        if !options.include_analysis
-            && (options.analysis_offset.is_some()
-                || options.analysis_snapshot.is_some()
-                || options.max_wait_seconds > 0)
-        {
-            return Err(
-                "Use include_analysis with analysis_offset, analysis_snapshot or max_wait_seconds"
-                    .into(),
-            );
-        }
+        crate::tools::analysis::validate_request(
+            options.include_analysis,
+            options.analysis_offset,
+            options.analysis_snapshot.as_deref(),
+            options.max_wait_seconds,
+        )?;
         let Json(result) = lookup.await?;
         let mut response = Enriched {
             result,

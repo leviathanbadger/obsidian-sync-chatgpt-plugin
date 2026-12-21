@@ -80,8 +80,12 @@ imageAnalysis:
 
         initial = read("list_comments")["change_cursor"]
         args = dict(path=path, title="Fixture", source="agent", body="baseline", idempotency_key="unique")
-        original = read("create_comment", **args)["comment"]
-        assert read("create_comment", **args)["comment"] == original
+        notes_cursor = read("list_changes")["next_cursor"]
+        creation = read("create_comment", **args)
+        assert not creation["replayed"] and "replay_state" not in creation
+        original = creation["comment"]
+        replay = read("create_comment", **args)
+        assert replay["comment"] == original and replay["replay_state"] == "current"
         assert read("create_comment", vault="Other", **args)["comment"]["id"] != original["id"]
         check_error("create_comment", "idempotency_conflict", **dict(args, body="different"))
         check_error("list_comments", "invalid_field", offset=-1)
@@ -89,9 +93,17 @@ imageAnalysis:
         assert (error["field"], error["actual"], error["limit"]) == ("title", 258, 256)
         check_error("get_comment", "comment_not_found", comment_id="absent")
         key = dict(comment_id=original["id"], expected_version=original["version"])
+        for tool, params in [("get_comment", key), ("get_note_info", dict(path=path))]:
+            read(tool, **params, max_wait_seconds=0)
+            for field, value in [("analysis_offset", 0), ("max_wait_seconds", 1)]:
+                error = check_error(tool, "invalid_field", **params, **{field: value})
+                assert error["field"] == field and error["retryable"] is False
         assert read("update_comment", **key, title="Fixture")["comment"] == original
         page = read("list_comments", path=path, limit=1)
         read("update_comment", **key, title="Updated")
+        replay = read("create_comment", **args)
+        assert replay["replay_state"] == "changed" and replay["comment"] == original
+        assert read("get_comment", comment_id=original["id"])["comment"]["title"] == "Updated"
         check_error("get_comment", "version_conflict", include_analysis=True, **key)
         check_error("update_comment", "version_conflict", title="again", **key)
         check_error("list_comments", "snapshot_changed", path=path, offset=1, snapshot=page["snapshot"])
@@ -122,6 +134,10 @@ imageAnalysis:
         check_error("list_comment_changes", "cursor_expired", cursor="obsolete")
         tombstone, = read("list_comment_changes", cursor=cursor)["changes"]
         assert tombstone["kind"] == "deleted" and tombstone["comment_id"] == original["id"]
+        checkpoint = read("list_comments")["change_cursor"]
+        assert read("create_comment", **args)["replay_state"] == "deleted"
+        assert not read("list_comment_changes", cursor=checkpoint)["changes"]
+        assert not read("list_changes", cursor=notes_cursor)["changes"]
         # Model a pending reservation owned by a different analysis worker.
         # The result becomes available while this reader is waiting to retry.
         seed(redis, png, "pending:fixture")
@@ -134,6 +150,8 @@ imageAnalysis:
         call = connect()
         replay = read("create_comment", **args)
         assert replay["replayed"] and replay["comment"] == original
+        assert replay["replay_state"] == "deleted" and not replay["deleted"]
+        check_error("get_comment", "comment_not_found", comment_id=original["id"])
         assert read("list_comments")["total"] == 5
         assert read("get_comment", **waiting_key, max_wait_seconds=10)["media"]["ready"] == 1
         assert len(read("list_comment_changes", cursor=initial)["changes"]) == 8

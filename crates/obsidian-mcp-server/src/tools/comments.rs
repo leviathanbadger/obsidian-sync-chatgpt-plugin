@@ -1,6 +1,6 @@
 use obsidian_search::{
     WatchedIndex,
-    comments::{Capabilities, Changes, Comment, CreateKey, Edit, Media, Scope},
+    comments::{Capabilities, Changes, Comment, CreateKey, Edit, Media, ReplayState, Scope},
 };
 use obsidian_vaults::{Vault, is_markdown};
 use rmcp::schemars;
@@ -21,9 +21,14 @@ fn destination(vault: &Vault, path: &str, revision: Option<String>) -> Result<St
 pub(crate) struct CommentResult {
     vault: String,
     comment: Comment,
+    /// True for a delete operation. A replayed create always returns false, even after deletion.
     deleted: bool,
-    /// True for an earlier successful create. The returned version may now be historical.
+    /// True when comment is the original create receipt. It may differ from the current record.
     replayed: bool,
+    /// Only on replay. Current means the original version still exists. For changed records use get_comment.
+    /// Deleted means the record is gone. A replay never restores it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    replay_state: Option<ReplayState>,
     capabilities: Capabilities,
     /// Counts for all eligible media. Use get_comment with include_analysis for individual results.
     media: Media,
@@ -36,16 +41,20 @@ fn result(
     deleted: bool,
     replayed: bool,
 ) -> Result<CommentResult, String> {
-    let media = if deleted {
-        Media::default()
+    let (replay_state, media) = if replayed {
+        let (state, media) = index.replay_status(vault, &comment)?;
+        (Some(state), media)
+    } else if deleted {
+        (None, Media::default())
     } else {
-        index.comment_media(vault, &comment)?
+        (None, index.comment_media(vault, &comment)?)
     };
     Ok(CommentResult {
         vault: vault.into(),
         comment,
         deleted,
         replayed,
+        replay_state,
         capabilities: index.comment_capabilities(vault)?,
         media,
     })
@@ -281,7 +290,7 @@ impl super::MediaResponse for CommentResult {
 pub(crate) struct GetComment {
     /// Pin all pages to this comment version. A mismatch requires a fresh read.
     expected_version: Option<String>,
-    /// Wait for pending media counts even without descriptions. Zero returns immediately.
+    /// Positive waits require include_analysis=true. Zero returns immediately.
     #[serde(default)]
     #[schemars(range(min = 0, max = 30))]
     pub max_wait_seconds: u8,
@@ -296,9 +305,12 @@ pub(crate) struct GetComment {
 }
 impl GetComment {
     pub fn run(self, _vault: &Vault, index: &WatchedIndex) -> Result<CommentResult, String> {
-        if !self.include_analysis && self.analysis_offset.is_some() {
-            return Err("analysis_offset requires include_analysis".into());
-        }
+        super::analysis::validate_request(
+            self.include_analysis,
+            self.analysis_offset,
+            None,
+            self.max_wait_seconds,
+        )?;
         let offset = self
             .include_analysis
             .then_some(self.analysis_offset.unwrap_or_default());
@@ -308,6 +320,7 @@ impl GetComment {
         }
         Ok(CommentResult {
             replayed: false,
+            replay_state: None,
             capabilities: index.comment_capabilities(&self.vault)?,
             vault: self.vault,
             deleted: false,

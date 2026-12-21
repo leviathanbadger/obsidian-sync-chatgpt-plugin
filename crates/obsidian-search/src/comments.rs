@@ -6,6 +6,16 @@ mod history;
 use history::History;
 pub use history::{Changes, CreateKey};
 
+/// Current relationship between an original create receipt and the live record.
+#[derive(Clone, Copy, Debug, Serialize, JsonSchema, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+#[schemars(inline)]
+pub enum ReplayState {
+    Current,
+    Changed,
+    Deleted,
+}
+
 pub const MAX_PER_NOTE: usize = 64;
 pub const ANALYSIS_PAGE_SIZE: usize = 4;
 

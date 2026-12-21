@@ -162,7 +162,7 @@ class LocalMcp(unittest.TestCase):
             "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes", "list_media_changes",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
-        self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments"},
+        self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments", "list_comment_changes"},
                              {tool["name"] for tool in tools})
         for tool in tools:
             self.assertIs(tool["annotations"]["readOnlyHint"], tool["name"] not in writes)
@@ -175,13 +175,19 @@ class LocalMcp(unittest.TestCase):
                 self.assertEqual(props["max_wait_seconds"]["maximum"], 30)
                 self.assertNotIn("max_wait_seconds", tool["inputSchema"].get("required", []))
 
+        parameters = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        for name, key in (("create_comment", "idempotency_key"), ("get_comment", "expected_version"),
+                          ("list_comments", "snapshot"), ("list_orphan_comments", "snapshot"),
+                          ("list_comment_changes", "cursor")):
+            self.assertIn(key, parameters[name])
+
         readers = {"read_file", "read_files", "read_daily_note", "read_daily_notes", "list_daily_notes",
                    "get_outline", "get_note_context", "get_note_info", "read_section", "search_notes",
                    "find_notes", "list_recent_notes"}
         for tool in tools:
             if tool["name"] in readers:
                 inputs = tool["inputSchema"]["properties"]
-                self.assertLessEqual({"include_analysis", "analysis_offset", "max_wait_seconds"}, set(inputs))
+                self.assertLessEqual({"include_analysis", "analysis_offset", "analysis_snapshot", "max_wait_seconds"}, set(inputs))
                 self.assertEqual(inputs["max_wait_seconds"]["maximum"], 30)
                 self.assertIn("analysis", tool["outputSchema"]["properties"])
         # Clients may show just the individual status variants of a daily result.
@@ -192,6 +198,7 @@ class LocalMcp(unittest.TestCase):
             fields = schemas[name]["properties"]
             self.assertLessEqual(policy_fields, set(fields["capabilities"]["properties"]))
             self.assertIn("pending", fields["media"]["properties"])
+        self.assertIn("replay_state", schemas["create_comment"]["properties"])
         analysis = schemas["get_video_metadata"]["properties"]["analysis"]
         self.assertLessEqual({"status", "text", "reason"}, set(analysis["properties"]))
         self.assertCountEqual(analysis["properties"]["status"]["enum"],

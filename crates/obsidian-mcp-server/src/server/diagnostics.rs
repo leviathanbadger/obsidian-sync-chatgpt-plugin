@@ -155,6 +155,10 @@ fn classify(message: &str) -> Value {
             false,
         ),
         "analysis_offset requires include_analysis" => invalid("analysis_offset", message),
+        "analysis_snapshot requires include_analysis" => invalid("analysis_snapshot", message),
+        "Positive max_wait_seconds requires include_analysis" => {
+            invalid("max_wait_seconds", message)
+        }
         "Expected a Markdown note"
         | "Use a relative path with / separators and no hidden or parent components" => {
             invalid("path", message)
@@ -206,6 +210,7 @@ pub(super) fn normalize(
         _ => return response,
     };
     if comments
+        || message.ends_with(" requires include_analysis")
         || message.starts_with("Analysis snapshot changed")
         || message.starts_with("Comment changed during the read")
     {

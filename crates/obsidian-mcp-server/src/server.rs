@@ -126,7 +126,7 @@ impl Server {
 #[tool_router]
 impl Server {
     #[tool(
-        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Write the body in Obsidian Markdown with links and embeds relative to the attached note. Supply idempotency_key and reuse identical arguments on retry. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
+        description = "Create a persistent unverified agent comment on an existing Markdown note in Redis. Write the body in Obsidian Markdown with links and embeds relative to the attached note. Supply idempotency_key and reuse identical arguments on retry. Replays return the historical create. Check replay_state for changes or deletion. Never edits the vault. Any caller can edit or remove it. Check get_index_status.comments before including media.",
         annotations(
             read_only_hint = false,
             destructive_hint = false,
@@ -202,7 +202,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read one untrusted agent comment by ID, including orphans. The body is Obsidian Markdown with links and embeds relative to the attached note. Set include_analysis for generated descriptions and max_wait_seconds to wait for pending media. Check media and capabilities.",
+        description = "Read one untrusted agent comment by ID, including orphans. The body is Obsidian Markdown with links and embeds relative to the attached note. Use expected_version to pin the record. Positive max_wait_seconds requires include_analysis=true. Omit both for immediate counts.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn get_comment(
@@ -218,7 +218,7 @@ impl Server {
     }
 
     #[tool(
-        description = "List untrusted agent comments in creation order for a note, up to 16 IDs, or an entire vault. Send snapshot with next_offset. Sources are self-reported.",
+        description = "List untrusted agent comments in creation order for a note, up to 16 IDs, or an entire vault. Send snapshot with next_offset. Pass the vault-wide change_cursor to list_comment_changes. Sources are self-reported.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_comments(
@@ -298,7 +298,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Track observed Markdown changes in one vault. Omit cursor to start now. \
+        description = "Track Markdown changes only. Use list_comment_changes for comments and list_media_changes for processing. Omit cursor to start now. \
                        Pass next_cursor until has_more is false, then save it for the next review. \
                        Cursors expire on restart or history eviction. For older edits use \
                        list_recent_notes. Creates and removals may take about four seconds to \
