@@ -12,11 +12,6 @@ pub(crate) struct SearchNotes {
     pub include_comments: bool,
     #[serde(flatten)]
     pub analysis: super::analysis::Options,
-    /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
-    #[schemars(length(min = 1, max = 512))]
-    query: Option<String>,
-    /// Restrict query, literal phrase and exclusions to this source. note_text includes filenames. Requires query or phrase.
-    source: Option<obsidian_search::Origin>,
     /// Exact configured vault name. Omit to search all vaults.
     pub vault: Option<String>,
     /// Maximum number of results, defaults to 10.
@@ -25,6 +20,18 @@ pub(crate) struct SearchNotes {
     /// Maximum characters per snippet, default 240. The combined response is capped at 256 KiB.
     #[schemars(range(min = 1, max = 2048))]
     excerpt_length: Option<usize>,
+    #[serde(flatten)]
+    criteria: Criteria,
+}
+
+#[derive(Deserialize, Serialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Criteria {
+    /// A question or keywords with up to 24 distinct terms. Omit for filter-only results in path order.
+    #[schemars(length(min = 1, max = 512))]
+    query: Option<String>,
+    /// Restrict query, literal phrase and exclusions to this source. note_text includes filenames. Requires query or phrase.
+    source: Option<obsidian_search::Origin>,
     /// Exact vault-relative folder and its descendants.
     folder: Option<String>,
     /// Require all these tags. Leading # is optional. Case-insensitive.
@@ -97,8 +104,8 @@ struct Match {
     snippet: String,
 }
 
-impl SearchNotes {
-    pub fn run(self, search: &WatchedIndex) -> Result<SearchResults, String> {
+impl Criteria {
+    fn prepare(self) -> Result<(Option<String>, Filters), String> {
         let filters = Filters {
             source: self.source,
             folder: self.folder,
@@ -113,8 +120,44 @@ impl SearchNotes {
             exclude_tags: self.exclude_tags.unwrap_or_default(),
             exclude_folders: self.exclude_folders.unwrap_or_default(),
         };
+        Ok((self.query, filters))
+    }
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct SnapshotRequest {
+    pub vault: String,
+    /// Same matching criteria as search_notes, without display options.
+    search: Criteria,
+    /// A previous complete snapshot for the same search.
+    if_snapshot: Option<String>,
+}
+
+impl SnapshotRequest {
+    pub fn run(self, index: &WatchedIndex) -> Result<obsidian_search::SearchSnapshot, String> {
+        let selector = serde_json::to_string(&self.search).map_err(|_| "Cannot encode search")?;
+        let (query, filters) = self.search.prepare()?;
+        let mut page = index.search_snapshot(
+            &self.vault,
+            query.as_deref(),
+            filters,
+            &selector,
+            self.if_snapshot.as_deref(),
+        )?;
+        if super::excerpt::limit_rows(&mut page, |r| &mut r.matches)? {
+            page.matches.clear();
+            page.overflow = true;
+        }
+        Ok(page)
+    }
+}
+
+impl SearchNotes {
+    pub fn run(self, search: &WatchedIndex) -> Result<SearchResults, String> {
+        let (query, filters) = self.criteria.prepare()?;
         let hits = search.search_with_excerpt(
-            self.query.as_deref(),
+            query.as_deref(),
             self.vault.as_deref(),
             self.limit.unwrap_or(10),
             filters,
@@ -188,6 +231,41 @@ mod tests {
     use obsidian_vaults::Vaults;
     use serde_json::json;
     use std::{fs, sync::Arc};
+
+    #[test]
+    fn snapshot_compares_all_matches_and_binds_the_filter() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Example");
+        fs::create_dir_all(folder.join(".obsidian")).unwrap();
+        for i in 0..60 {
+            fs::write(folder.join(format!("{i:02}.md")), "children #idea").unwrap();
+        }
+        let vaults = Vaults::new(vec!["Example".into()])
+            .unwrap()
+            .mount(root.path())
+            .unwrap();
+        let index = WatchedIndex::start(Arc::new(vaults)).unwrap();
+        let snapshot = |tag: &str, previous: Option<&str>| {
+            let req: SnapshotRequest = serde_json::from_value(json!({
+                "vault":"Example","search":{"query":"child","tags":[tag]},"if_snapshot":previous
+            }))
+            .unwrap();
+            req.run(&index).unwrap()
+        };
+        let all = snapshot("idea", None);
+        assert_eq!(all.matches.len(), 60);
+        assert!(!all.overflow && !all.unchanged);
+        let same = snapshot("idea", Some(&all.snapshot));
+        assert!(same.unchanged && same.matches.is_empty());
+        let other = snapshot("done", Some(&all.snapshot));
+        assert!(!other.unchanged && other.matches.is_empty());
+        let query: SearchNotes = serde_json::from_value(json!({
+            "vault":"Example","query":"child","tags":["idea"],"include_analysis":true,"limit":50
+        }))
+        .unwrap();
+        assert!(query.analysis.include_analysis);
+        assert_eq!(query.run(&index).unwrap().results.len(), 50);
+    }
 
     #[test]
     fn search_serializes_highlights_relative_to_the_returned_fields() {

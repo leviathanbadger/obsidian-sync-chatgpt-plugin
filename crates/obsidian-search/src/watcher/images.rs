@@ -115,7 +115,8 @@ fn failure_reason(code: &str) -> &'static str {
         "cache_publish_failed" => "cache_publish_failed",
         "invalid_cached_caption" => "invalid_cached_caption",
         "invalid_response" => "invalid_provider_response",
-        "timeout" | "transport" | "connect" => "provider_network_error",
+        "timeout" | "transport" | "connect" | "tls" | "dns" => "provider_network_error",
+        "http_500" | "http_502" | "http_503" | "http_504" => "provider_error",
         _ => "image_processing_failed",
     }
 }
@@ -197,6 +198,27 @@ impl State {
 }
 
 impl Queue {
+    pub(super) fn blocks(&self, vault: &str, blocks: &mut ProviderBlocks) {
+        for ((file, _), job) in &self.jobs {
+            if file.vault == vault
+                && let Some((_, code)) = &job.failure
+            {
+                let reason = failure_reason(code);
+                if matches!(
+                    reason,
+                    "missing_key"
+                        | "provider_access_denied"
+                        | "provider_rate_limited"
+                        | "provider_quota_exhausted"
+                        | "provider_network_error"
+                        | "provider_error"
+                ) {
+                    *blocks.openai.entry(reason).or_default() += 1;
+                }
+            }
+        }
+    }
+
     pub(super) fn enabled_for(&self, name: &str) -> bool {
         self.enabled.contains_key(name)
     }
@@ -575,6 +597,9 @@ mod tests {
             assert_eq!(progress.failed, 1);
             assert_eq!(progress.pending, 0);
             assert_eq!(progress.last_error.as_deref(), Some("http_429"));
+            let mut blocks = ProviderBlocks::default();
+            images.blocks("One", &mut blocks);
+            assert_eq!(blocks.openai["provider_rate_limited"], 1);
             assert!(progress.next_retry.is_some());
             assert!(!status["One"].stale());
             (id, job)

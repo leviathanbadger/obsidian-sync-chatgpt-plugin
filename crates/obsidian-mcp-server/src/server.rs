@@ -33,7 +33,7 @@ use crate::tools::{
     inventory::{ListMetadata, Properties, Tags},
     links::{GetNoteContext, Links, ListLinks, NoteContext, ResolveLink, Resolved},
     outline::{GetOutline, Outline},
-    search::{SearchNotes, SearchResults},
+    search::{SearchNotes, SearchResults, SnapshotRequest},
     section::{ReadSection, Section},
     status::{GetIndexStatus, IndexStatus, NoteInfo},
     sync::SyncStatus,
@@ -519,6 +519,19 @@ impl Server {
             },
         )
         .await
+    }
+
+    #[tool(
+        description = "Check complete search membership in one vault without snippets or ranking. Supply search_notes filters in search. Pass a previous complete snapshot as if_snapshot to skip unchanged generations. If overflow is true narrow the search. Never compare partial results.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_search_snapshot(
+        &self,
+        Parameters(request): Parameters<SnapshotRequest>,
+    ) -> Result<Json<obsidian_search::SearchSnapshot>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| request.run(&index))
+            .await
     }
 
     #[tool(

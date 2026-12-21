@@ -41,6 +41,9 @@ pub(crate) struct IndexStatus {
     image_references: usize,
     image_descriptions: usize,
     video_metadata: obsidian_search::VideoProgress,
+    /// Outstanding provider-related failures by safe reason and provider. Counts image references
+    /// or distinct videos, including comment media. A denial can be specific to a single video.
+    provider_blocks: obsidian_search::ProviderBlocks,
 }
 
 impl GetIndexStatus {
@@ -49,6 +52,7 @@ impl GetIndexStatus {
         Ok(IndexStatus {
             comments: search.comment_capabilities(&self.vault)?,
             video_metadata: search.video_progress(&self.vault)?,
+            provider_blocks: search.provider_blocks(&self.vault)?,
             vault: self.vault,
             last_scan_at: timestamp(status.last_scan_at)?,
             last_complete_scan_at: status.last_complete_scan_at.map(timestamp).transpose()?,

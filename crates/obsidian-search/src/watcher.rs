@@ -12,7 +12,7 @@ pub use changes::{Change, ChangePage};
 mod images;
 mod media;
 mod processing;
-pub use processing::{MediaChange, MediaChanges};
+pub use processing::{MediaChange, MediaChanges, ProviderBlocks};
 mod updates;
 pub use updates::MediaUpdates;
 mod videos;
@@ -32,6 +32,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 #[derive(Default)]
 struct State {
     index: Index,
+    search_epoch: std::sync::OnceLock<uuid::Uuid>,
     updates: updates::Publisher,
     processing: processing::Journal,
     comments: comments::Library,
@@ -182,6 +183,40 @@ impl WatchedIndex {
             .map_err(|_| "Search index unavailable")?
             .index
             .search(query, vault, limit)
+    }
+
+    /// Check and read the same generation under one lock. Restarting the
+    /// reader invalidates checkpoints even if the generation number repeats.
+    pub fn search_snapshot(
+        &self,
+        vault: &str,
+        query: Option<&str>,
+        filters: crate::Filters,
+        selector: &str,
+        previous: Option<&str>,
+    ) -> Result<crate::SearchSnapshot, &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        let status = state.status.get(vault).ok_or("Unknown vault")?;
+        if status.stale() {
+            return Err("Search unavailable during an incomplete scan");
+        }
+        let epoch = state.search_epoch.get_or_init(uuid::Uuid::new_v4);
+        let snapshot = obsidian_vaults::content_revision(&format!(
+            "{epoch}:{}:{vault}\0{selector}",
+            status.generation
+        ));
+        let unchanged = previous == Some(&snapshot);
+        let members = if unchanged {
+            Some(Vec::new())
+        } else {
+            state.index.membership(query, vault, filters)?
+        };
+        Ok(crate::SearchSnapshot {
+            snapshot,
+            unchanged,
+            overflow: members.is_none(),
+            matches: members.unwrap_or_default(),
+        })
     }
 
     pub fn search_filtered(

@@ -155,7 +155,24 @@ impl Journal {
     }
 }
 
+/// Count affected jobs, never link targets, provider messages or credentials.
+#[derive(Default, Serialize, JsonSchema)]
+#[schemars(inline)]
+pub struct ProviderBlocks {
+    pub openai: std::collections::BTreeMap<&'static str, usize>,
+    pub youtube: std::collections::BTreeMap<&'static str, usize>,
+    pub gemini: std::collections::BTreeMap<&'static str, usize>,
+}
+
 impl WatchedIndex {
+    pub fn provider_blocks(&self, vault: &str) -> Result<ProviderBlocks, &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        let mut blocks = ProviderBlocks::default();
+        state.images.blocks(vault, &mut blocks);
+        state.videos.blocks(vault, &mut blocks);
+        Ok(blocks)
+    }
+
     pub fn media_changes(
         &self,
         vault: &str,

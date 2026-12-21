@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes", "list_media_changes",
+            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes", "list_media_changes", "get_search_snapshot",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments", "list_comment_changes"},
@@ -199,6 +199,7 @@ class LocalMcp(unittest.TestCase):
             self.assertLessEqual(policy_fields, set(fields["capabilities"]["properties"]))
             self.assertIn("pending", fields["media"]["properties"])
         self.assertIn("replay_state", schemas["create_comment"]["properties"])
+        self.assertIn("provider_blocks", schemas["get_index_status"]["properties"])
         analysis = schemas["get_video_metadata"]["properties"]["analysis"]
         self.assertLessEqual({"status", "text", "reason"}, set(analysis["properties"]))
         self.assertCountEqual(analysis["properties"]["status"]["enum"],

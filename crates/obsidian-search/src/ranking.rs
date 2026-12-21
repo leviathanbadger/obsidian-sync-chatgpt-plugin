@@ -12,6 +12,15 @@ use crate::{
     language::{query_words, roots, synonyms},
 };
 
+#[derive(Debug, serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+pub struct SearchMember {
+    pub path: String,
+    pub revision: String,
+    /// Source of the best matching passage, or note_text for filter-only hits.
+    pub origin: Origin,
+}
+
 #[derive(Debug)]
 pub struct Hit {
     pub file: FileId,
@@ -142,42 +151,41 @@ impl Index {
         score.value *= 1.0 + total / score.matched.len() as f64;
     }
 
-    /// Score each query concept once per file. BM25 frequency saturation and
-    /// length normalization prevent large, repetitive files dominating results.
-    pub fn search(
-        &self,
-        query: &str,
-        vault: Option<&str>,
-        limit: usize,
-    ) -> Result<Vec<Hit>, &'static str> {
-        self.search_filtered(Some(query), vault, limit, Filters::default())
-    }
-
-    pub fn search_filtered(
+    /// A subscription compares the entire matching set, independent of rank,
+    /// result pagination, highlights and excerpt size.
+    pub(crate) fn membership(
         &self,
         query: Option<&str>,
-        vault: Option<&str>,
-        limit: usize,
-        filters: Filters,
-    ) -> Result<Vec<Hit>, &'static str> {
-        self.search_with_excerpt(query, vault, limit, filters, None)
-    }
-
-    pub fn search_with_excerpt(
-        &self,
-        query: Option<&str>,
-        vault: Option<&str>,
-        limit: usize,
+        vault: &str,
         mut filters: Filters,
-        excerpt_length: Option<usize>,
-    ) -> Result<Vec<Hit>, &'static str> {
-        if !(1..=50).contains(&limit) {
-            return Err("Use a result limit between 1 and 50");
+    ) -> Result<Option<Vec<SearchMember>>, &'static str> {
+        let matches =
+            self.candidates(query, Some(vault), &mut filters, &mut Highlights::default())?;
+        if matches.len() > 1024 {
+            return Ok(None);
         }
-        let excerpt_length = excerpt_length.unwrap_or(snippet::DEFAULT_LENGTH);
-        if !(1..=2048).contains(&excerpt_length) {
-            return Err("Use an excerpt_length between 1 and 2048 characters");
-        }
+        let mut members: Vec<_> = matches
+            .into_iter()
+            .map(|(file, score)| {
+                let doc = &self.docs[file];
+                SearchMember {
+                    path: file.path.clone(),
+                    revision: doc.metadata.revision.clone(),
+                    origin: doc.provenance(score.offset.unwrap_or_default()).origin,
+                }
+            })
+            .collect();
+        members.sort_unstable_by(|a, b| a.path.cmp(&b.path));
+        Ok(Some(members))
+    }
+
+    fn candidates<'a>(
+        &'a self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        filters: &mut Filters,
+        highlights: &mut Highlights<'a>,
+    ) -> Result<Vec<(&'a FileId, Score<'a>)>, &'static str> {
         filters.validate()?;
         if filters.source.is_some() && query.is_none() && filters.phrase.is_none() {
             return Err("A source filter requires query or phrase");
@@ -230,7 +238,6 @@ impl Index {
                 scores.insert(file, Score::default());
             }
         }
-        let mut highlights = Highlights::default();
         for word in &terms {
             let mut best = HashMap::new();
             for (form, weight) in self.variants(word, &eligible, filters.source) {
@@ -295,6 +302,47 @@ impl Index {
                 score.offset = Some(offset);
             }
         }
+        Ok(ranked)
+    }
+
+    /// Score each query concept once per file. BM25 frequency saturation and
+    /// length normalization prevent large, repetitive files dominating results.
+    pub fn search(
+        &self,
+        query: &str,
+        vault: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Hit>, &'static str> {
+        self.search_filtered(Some(query), vault, limit, Filters::default())
+    }
+
+    pub fn search_filtered(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        limit: usize,
+        filters: Filters,
+    ) -> Result<Vec<Hit>, &'static str> {
+        self.search_with_excerpt(query, vault, limit, filters, None)
+    }
+
+    pub fn search_with_excerpt(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        limit: usize,
+        mut filters: Filters,
+        excerpt_length: Option<usize>,
+    ) -> Result<Vec<Hit>, &'static str> {
+        if !(1..=50).contains(&limit) {
+            return Err("Use a result limit between 1 and 50");
+        }
+        let excerpt_length = excerpt_length.unwrap_or(snippet::DEFAULT_LENGTH);
+        if !(1..=2048).contains(&excerpt_length) {
+            return Err("Use an excerpt_length between 1 and 2048 characters");
+        }
+        let mut highlights = Highlights::default();
+        let mut ranked = self.candidates(query, vault, &mut filters, &mut highlights)?;
         // Partition first: only the returned page needs a complete sort.
         let order = |(a, x): &(&FileId, Score), (b, y): &(&FileId, Score)| {
             y.value.total_cmp(&x.value).then_with(|| a.cmp(b))

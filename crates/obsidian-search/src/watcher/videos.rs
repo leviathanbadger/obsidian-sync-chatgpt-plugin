@@ -36,6 +36,41 @@ enum Work {
     Fetch(Vec<VideoId>),
 }
 
+impl Queue {
+    pub(super) fn blocks(&self, name: &str, blocks: &mut ProviderBlocks) {
+        let Some(jobs) = self.0.get(name) else { return };
+        for job in jobs.entries.values() {
+            if let Outcome::Failed(
+                code @ ("provider_paused"
+                | "authorization_or_quota"
+                | "key_unavailable"
+                | "transport_error"
+                | "provider_error"),
+            ) = job.outcome
+            {
+                *blocks.youtube.entry(code).or_default() += 1;
+            }
+            if jobs.analysis.enabled
+                && matches!(job.outcome, Outcome::Ready(_))
+                && let Some(
+                    code @ ("provider_paused"
+                    | "authorization_or_quota"
+                    | "key_unavailable"
+                    | "daily_limit"
+                    | "daily_duration_limit"
+                    | "network_retries_exhausted"
+                    | "transient_network_error"
+                    | "transport_error"
+                    | "provider_error"
+                    | "permission_denied"),
+                ) = job.analysis.report.reason
+            {
+                *blocks.gemini.entry(code).or_default() += 1;
+            }
+        }
+    }
+}
+
 impl Jobs {
     fn resume_after_rotation(&mut self) {
         for job in self.entries.values_mut() {

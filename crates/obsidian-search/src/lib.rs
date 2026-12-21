@@ -17,7 +17,17 @@ pub use discovery::{Discovery, NoteMatch};
 pub use filters::Filters;
 pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
-pub use ranking::{Hit, Origin, Provenance};
+pub use ranking::{Hit, Origin, Provenance, SearchMember};
+
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub struct SearchSnapshot {
+    pub snapshot: String,
+    /// Reuse the previous complete set. Matches are omitted when unchanged.
+    pub unchanged: bool,
+    /// Too many results. Matches are empty. Narrow the search before comparing.
+    pub overflow: bool,
+    pub matches: Vec<SearchMember>,
+}
 pub use status::{DescriptionStatus, ImageProgress, IndexStatus};
 
 pub struct ImageReport<T> {
@@ -27,6 +37,6 @@ pub struct ImageReport<T> {
     pub retryable: bool,
 }
 pub use watcher::{
-    Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, VideoLookup, VideoProgress,
-    WatchedIndex,
+    Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, ProviderBlocks, VideoLookup,
+    VideoProgress, WatchedIndex,
 };
