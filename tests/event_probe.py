@@ -16,6 +16,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import event_probe as probe
 import event_relay as relay
 import event_webhook as hook
+import event_store
 
 URL = "https://chatgpt.com/callback/test?key=fixture"
 KEY = b"synthetic" * 4
@@ -32,7 +33,7 @@ class Events(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(probe, "DATABASE", Path(folder) / "test.db"))
         if os.name != "nt":
-            self.enterContext(patch.object(probe, "protect", lambda data, **kw: data))
+            self.enterContext(patch.object(event_store, "protect", lambda data, **kw: data))
         self.now = self.enterContext(patch.object(probe.time, "time", return_value=10000))
         self.post = self.enterContext(patch.object(probe, "post"))
         self.assertFalse(relay.active())
@@ -173,6 +174,14 @@ class Webhook(unittest.TestCase):
             with self.assertRaisesRegex(hook.CallbackError, "http_302"):
                 hook.post(sub, {"eventId": "fixture"})
             self.assertEqual(client.request.call_count, 4)
+            response.status = 200
+            sub.update(previous_secret="whsec_" + base64.b64encode(b"a" * 32).decode(),
+                       rotation_until=hook.time.time() + 300)
+            hook.post(sub, {"eventId": "new", "data": {}})
+            self.assertEqual(len(client.request.call_args.args[3]["webhook-signature"].split()), 2)
+            response.read.return_value = b'{"challenge":"fixture"}' + b' ' * 4096
+            with self.assertRaisesRegex(hook.CallbackError, "challenge_failed"):
+                hook.post(sub, {"type": "verification", "challenge": "fixture"})
 
     def test_block_private_dns_and_pin_public_connection(self):
         context = Mock()

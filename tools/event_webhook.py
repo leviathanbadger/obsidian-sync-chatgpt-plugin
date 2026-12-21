@@ -1,4 +1,4 @@
-"""Outbound-only transport for the synthetic ChatGPT event probe."""
+"""Outbound-only transport for the private ChatGPT event relay."""
 import base64
 import hashlib
 import hmac
@@ -25,7 +25,7 @@ def callback(url):
         parsed = urlsplit(url)
     except ValueError:
         raise CallbackError("invalid_url") from None
-    # Restrict this private experiment to ChatGPT/OpenAI, default HTTPS only.
+    # Restrict the private relay to ChatGPT/OpenAI, default HTTPS only.
     if parsed.scheme != "https" or not re.fullmatch(
         r"(?:[a-z0-9-]+\.)*(?:chatgpt\.com|openai\.com)(?::443)?", parsed.netloc.lower()
     ):
@@ -74,12 +74,16 @@ def post(subscription, message):
     # Verification uses a separate webhook ID, never an extra field in the body.
     identifier = message.get("eventId") or "verify_" + secrets.token_hex(16)
     signed = f"{identifier}.{stamp}.".encode() + body
-    signature = hmac.digest(signing_key(subscription["secret"]), signed, hashlib.sha256)
+    keys = [subscription["secret"]]
+    if subscription.get("rotation_until", 0) > time.time():
+        keys.append(subscription["previous_secret"])
+    signatures = [base64.b64encode(hmac.digest(signing_key(key), signed, hashlib.sha256)).decode()
+                  for key in keys]
     headers = {
         "Content-Type": "application/json",
         "webhook-id": identifier,
         "webhook-timestamp": stamp,
-        "webhook-signature": "v1," + base64.b64encode(signature).decode(),
+        "webhook-signature": " ".join("v1," + value for value in signatures),
         "X-MCP-Subscription-Id": subscription["id"],
     }
     connection = PublicHTTPS(parsed.hostname, timeout=6, context=ssl.create_default_context())
@@ -90,8 +94,11 @@ def post(subscription, message):
             # No redirects, no response body in logs, and no retry of permanent errors.
             raise CallbackError(f"http_{response.status}")
         if "challenge" in message:
+            raw = response.read(4097)
+            if len(raw) > 4096:
+                raise CallbackError("challenge_failed")
             try:
-                echo = json.loads(response.read(4097)).get("challenge")
+                echo = json.loads(raw).get("challenge")
                 if isinstance(echo, str) and hmac.compare_digest(echo, message["challenge"]):
                     return
             except (ValueError, TypeError, AttributeError, RecursionError):
