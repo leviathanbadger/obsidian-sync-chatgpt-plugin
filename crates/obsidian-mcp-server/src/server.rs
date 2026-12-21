@@ -277,6 +277,27 @@ impl Server {
     }
 
     #[tool(
+        description = "Track image analysis, video metadata and video analysis results for notes and comments. Omit cursor for a baseline, then pass next_cursor. Bounded history expires on reader restart. Use get_image_description, get_video_metadata or get_comment for content.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_media_changes(
+        &self,
+        Parameters(request): Parameters<ListChanges>,
+    ) -> Result<Json<obsidian_search::MediaChanges>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| {
+            index
+                .media_changes(
+                    &request.vault,
+                    request.cursor.as_deref(),
+                    request.limit.unwrap_or(20),
+                )
+                .map_err(String::from)
+        })
+        .await
+    }
+
+    #[tool(
         description = "Track observed Markdown changes in one vault. Omit cursor to start now. \
                        Pass next_cursor until has_more is false, then save it for the next review. \
                        Cursors expire on restart or history eviction. For older edits use \

@@ -88,6 +88,7 @@ pub(super) fn start(
                     images,
                     index,
                     status,
+                    processing,
                     ..
                 } = &mut *state;
                 let status = status.get_mut(name).unwrap();
@@ -95,7 +96,7 @@ pub(super) fn start(
                 status.image_activity.cache_hits += activity.cache_hits;
                 status.image_activity.provider_attempts += activity.provider_attempts;
                 status.image_activity.provider_errors += activity.provider_errors;
-                images.finish(index, status, id, &job, caption);
+                images.finish(processing, index, status, id, &job, caption);
             }
         })?;
     Ok(())
@@ -374,6 +375,7 @@ impl Queue {
 
     fn finish(
         &mut self,
+        processing: &mut processing::Journal,
         index: &mut Index,
         status: &mut IndexStatus,
         id: Id,
@@ -392,6 +394,7 @@ impl Queue {
             .err()
             .map(|code| (SystemTime::now(), code.clone()));
         // A failed recheck must not leave an obsolete description searchable.
+        let generation = status.generation;
         replace(index, status, &id, caption.ok());
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
@@ -404,6 +407,28 @@ impl Queue {
         } else {
             None
         };
+        // Suppress identical cache rechecks and repeated failures of the same kind.
+        let reason = failure.as_ref().map(|(_, code)| failure_reason(code));
+        if generation != status.generation
+            || reason != job.failure.as_ref().map(|(_, code)| failure_reason(code))
+        {
+            use crate::comments::MediaStatus;
+            let status = match (reason, next) {
+                (None, _) => MediaStatus::Ready,
+                (Some(_), Some(_)) => MediaStatus::Failed,
+                (Some(_), None) => MediaStatus::FailedPermanently,
+            };
+            processing.record(
+                index,
+                &id.0,
+                crate::index::Passage::Image(id.1),
+                processing::Outcome {
+                    stage: "analysis",
+                    status,
+                    reason,
+                },
+            );
+        }
         // Another poll may have rebuilt the schedule while we waited.
         if let Some(old) = job.next {
             self.order.remove(&(old, id.clone()));
@@ -476,12 +501,20 @@ mod tests {
         };
         assert_eq!(lookup(text, 0), (DescriptionStatus::Pending, None));
         assert_eq!(lookup(text, 2), (DescriptionStatus::Skipped, None));
+        let baseline = state
+            .read()
+            .unwrap()
+            .processing
+            .page("One", None, 1)
+            .unwrap()
+            .next_cursor;
         let (id, pending) = {
             let mut lock = state.write().unwrap();
             let State {
                 images,
                 index,
                 status,
+                processing,
                 ..
             } = &mut *lock;
             assert_eq!(status["One"].image_references, 3);
@@ -492,6 +525,7 @@ mod tests {
             assert_eq!(images.jobs.len(), 2);
             let (id, job) = images.take().unwrap();
             images.finish(
+                processing,
                 index,
                 status.get_mut("One").unwrap(),
                 id,
@@ -530,6 +564,7 @@ mod tests {
             assert_eq!(status["One"].image_descriptions, 1);
             let (id, job) = images.take().unwrap();
             images.finish(
+                processing,
                 index,
                 status.get_mut("One").unwrap(),
                 id.clone(),
@@ -594,9 +629,11 @@ mod tests {
             images,
             index,
             status,
+            processing,
             ..
         } = &mut *lock;
         images.finish(
+            processing,
             index,
             status.get_mut("One").unwrap(),
             id,
@@ -605,5 +642,13 @@ mod tests {
         );
         assert!(index.search("stale", None, 1).unwrap().is_empty());
         assert_eq!(status["One"].image_descriptions, 0);
+        let events = processing.page("One", Some(&baseline), 50).unwrap();
+        assert_eq!(events.changes.len(), 2);
+        assert_eq!(
+            events.changes[0].status,
+            crate::comments::MediaStatus::Ready
+        );
+        assert_eq!(events.changes[1].reason, Some("provider_rate_limited"));
+        assert!(!serde_json::to_string(&events).unwrap().contains("sailboat"));
     }
 }

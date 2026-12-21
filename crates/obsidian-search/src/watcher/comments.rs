@@ -673,6 +673,32 @@ mod tests {
             &book.records.iter().map(|r| &r.comment).collect::<Vec<_>>(),
             &caps,
         );
+        let mut journal = processing::Journal::default();
+        let cursor = journal.page("A", None, 1).unwrap().next_cursor;
+        for slot in [
+            crate::index::Passage::Image(9),
+            crate::index::Passage::Video(0),
+        ] {
+            journal.record(
+                &index,
+                &file,
+                slot,
+                processing::Outcome {
+                    stage: "analysis",
+                    status: crate::comments::MediaStatus::Ready,
+                    reason: None,
+                },
+            );
+        }
+        let changes = journal.page("A", Some(&cursor), 5).unwrap().changes;
+        for (event, (local, offset)) in changes.iter().zip([(4, 4), (0, 5)]) {
+            assert_eq!(event.comment_id.as_ref(), Some(&last.id));
+            assert_eq!(event.comment_version.as_ref(), Some(&last.version));
+            assert_eq!(
+                (event.media_index, event.analysis_offset),
+                (local, Some(offset))
+            );
+        }
         index.set_caption(&file, 9, Some("Harbor quartz".into()));
         index.set_video(&file, 0, Some(("publisher\nsandstone".into(), Some(10))));
         let find = |query: Option<&str>, phrase: Option<&str>, source| {

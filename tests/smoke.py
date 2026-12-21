@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes",
+            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes", "list_media_changes",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments"},
@@ -499,6 +499,11 @@ class LocalMcp(unittest.TestCase):
         def read(tool, **args):
             return call(tool, vault="Example", **args)["structuredContent"]
 
+        media = read("list_media_changes")
+        self.assertTrue(media["baseline"])
+        self.assertEqual(media["changes"], [])
+        self.assertEqual(read("list_media_changes", cursor=media["next_cursor"])["changes"], [])
+        self.assertTrue(call("list_media_changes", vault="Example", cursor="invalid")["isError"])
         start = read("list_changes")
         self.assertTrue(start["baseline"])
         self.assertEqual(start["changes"], [])
@@ -866,7 +871,8 @@ class LocalMcp(unittest.TestCase):
         self.assertTrue(call("get_image_description", path=name, vault="Example", image_index=1,
                              max_wait_seconds=31)["isError"])
         self.assertEqual(result, {"vault": "Example", "path": name, "revision": revision,
-                                  "line": 5, "image_index": 1, "status": "disabled", "description": None})
+                                  "line": 5, "image_index": 1, "status": "disabled", "description": None,
+                                  "reason": "image_analysis_disabled", "retryable": False})
         for args in [{"path": name, "image_index": 2}, {"path": name, "image_index": 0, "revision": "old"},
                      {"path": name}, {"path": "../Plan.md", "image_index": 0},
                      {"path": "https://example.org/test.png", "image_index": 0}]:

@@ -11,6 +11,8 @@ mod comments;
 pub use changes::{Change, ChangePage};
 mod images;
 mod media;
+mod processing;
+pub use processing::{MediaChange, MediaChanges};
 mod updates;
 pub use updates::MediaUpdates;
 mod videos;
@@ -31,6 +33,7 @@ const AUDIT_INTERVAL: Duration = Duration::from_secs(60);
 struct State {
     index: Index,
     updates: updates::Publisher,
+    processing: processing::Journal,
     comments: comments::Library,
     journals: HashMap<String, changes::Journal>,
     images: images::Queue,

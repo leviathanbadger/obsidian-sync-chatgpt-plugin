@@ -129,6 +129,34 @@ pub struct VideoLookup {
     pub error: Option<&'static str>,
 }
 
+impl Job {
+    fn outcomes(&self, analysis_enabled: bool) -> [Option<processing::Outcome>; 2] {
+        use crate::comments::MediaStatus;
+        let (status, reason) = match self.outcome {
+            Outcome::Pending => return [None, None],
+            Outcome::Ready(_) => (MediaStatus::Ready, None),
+            Outcome::Unavailable => (MediaStatus::Skipped, Some("metadata_unavailable")),
+            Outcome::Failed(code) => (MediaStatus::Failed, Some(code)),
+        };
+        let metadata = processing::Outcome {
+            stage: "metadata",
+            status,
+            reason,
+        };
+        let report = &self.analysis.report;
+        let status = report.media_status();
+        let analysis = (analysis_enabled
+            && matches!(self.outcome, Outcome::Ready(_))
+            && status != MediaStatus::Pending)
+            .then_some(processing::Outcome {
+                stage: "analysis",
+                status,
+                reason: report.reason,
+            });
+        [Some(metadata), analysis]
+    }
+}
+
 impl VideoLookup {
     pub fn pending(&self) -> bool {
         matches!(self.status, VideoStatus::NotIndexed | VideoStatus::Pending)
@@ -356,6 +384,7 @@ impl State {
         let Some(job) = jobs.entries.get_mut(video) else {
             return;
         };
+        let before = job.outcomes(jobs.analysis.enabled);
         let delay = match result {
             Ok(_) => TTL,
             Err("cache_unavailable") => Duration::from_secs(30),
@@ -372,17 +401,35 @@ impl State {
             job.analysis
                 .update(&job.outcome, jobs.analysis.max_duration_seconds);
         }
-        self.publish_video(name, video);
+        self.publish_video(name, video, before);
     }
 
-    fn publish_video(&mut self, name: &str, video: &VideoId) {
+    fn publish_video(
+        &mut self,
+        name: &str,
+        video: &VideoId,
+        before: [Option<processing::Outcome>; 2],
+    ) {
         let job = &self.videos.0[name].entries[video];
         let text = job.text();
+        let after = job.outcomes(self.videos.0[name].analysis.enabled);
         let mut changed = false;
         for (file, i) in &job.locations {
             // Failures and skips also release waiters even if indexed text did not change.
             self.updates.file(file);
             changed |= self.index.set_video(file, *i, text.clone());
+            for (old, new) in before.into_iter().zip(after) {
+                if old != new
+                    && let Some(outcome) = new
+                {
+                    self.processing.record(
+                        &self.index,
+                        file,
+                        crate::index::Passage::Video(*i),
+                        outcome,
+                    );
+                }
+            }
         }
         if changed {
             self.status.get_mut(name).unwrap().generation += 1;

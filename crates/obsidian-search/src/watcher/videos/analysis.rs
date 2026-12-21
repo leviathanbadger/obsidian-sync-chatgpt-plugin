@@ -242,6 +242,7 @@ impl State {
             return;
         };
         // A removal, re-addition or metadata change may invalidate in-flight work.
+        let before = job.outcomes(jobs.analysis.enabled);
         let analysis = &mut job.analysis;
         if analysis.next != Some(task.due) || analysis.seconds != Some(task.seconds) {
             return;
@@ -265,7 +266,7 @@ impl State {
             }
             Err(code) => analysis.fail(code, &attempt),
         }
-        self.publish_video(&task.vault, &task.id);
+        self.publish_video(&task.vault, &task.id, before);
     }
 }
 
@@ -455,6 +456,7 @@ mod tests {
             };
         }
         watcher.refresh(&vaults);
+        let baseline = search.media_changes("A", None, 1).unwrap().next_cursor;
         {
             let mut state = search.state.write().unwrap();
             state.finish_video("A", &id, Ok(Some(data.clone())));
@@ -474,6 +476,25 @@ mod tests {
                 },
             );
         }
+        let page = search.media_changes("A", Some(&baseline), 50).unwrap();
+        let stages: Vec<_> = page.changes.iter().map(|e| e.stage).collect();
+        assert_eq!(stages, ["metadata", "metadata", "metadata", "analysis"]);
+        assert_eq!(
+            page.changes.last().unwrap().status,
+            crate::comments::MediaStatus::Ready
+        );
+        search
+            .state
+            .write()
+            .unwrap()
+            .finish_video("A", &id, Ok(Some(data.clone())));
+        assert!(
+            search
+                .media_changes("A", Some(&page.next_cursor), 50)
+                .unwrap()
+                .changes
+                .is_empty()
+        );
         assert_eq!(
             search.video_progress("A").unwrap().analysis.total_tokens,
             42

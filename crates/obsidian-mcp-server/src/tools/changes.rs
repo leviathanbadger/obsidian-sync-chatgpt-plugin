@@ -8,10 +8,10 @@ use serde::{Deserialize, Serialize};
 pub(crate) struct ListChanges {
     pub vault: String,
     /// Omit to establish a baseline at the latest complete scan. Save next_cursor for later.
-    cursor: Option<String>,
+    pub cursor: Option<String>,
     /// Events per call, default 20.
     #[schemars(range(min = 1, max = 50))]
-    limit: Option<usize>,
+    pub limit: Option<usize>,
 }
 
 #[derive(Serialize, schemars::JsonSchema)]

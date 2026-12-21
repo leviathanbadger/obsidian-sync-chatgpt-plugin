@@ -26,4 +26,7 @@ pub struct ImageReport<T> {
     pub reason: Option<&'static str>,
     pub retryable: bool,
 }
-pub use watcher::{Change, ChangePage, MediaUpdates, VideoLookup, VideoProgress, WatchedIndex};
+pub use watcher::{
+    Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, VideoLookup, VideoProgress,
+    WatchedIndex,
+};
