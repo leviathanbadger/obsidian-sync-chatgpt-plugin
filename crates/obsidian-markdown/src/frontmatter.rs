@@ -5,6 +5,8 @@ pub struct Frontmatter {
     pub title: Option<String>,
     pub aliases: Vec<String>,
     pub properties: Map<String, Value>,
+    /// Parsing failed. An empty property map is not evidence that fields were removed.
+    pub invalid_yaml: bool,
     pub warning: Option<&'static str>,
 }
 
@@ -62,6 +64,7 @@ impl Frontmatter {
                 .map(str::to_owned)
                 .collect(),
             properties,
+            invalid_yaml: false,
             warning,
         })
     }
@@ -82,6 +85,7 @@ impl Frontmatter {
             return (Self::default(), 0);
         }
         let invalid = || Self {
+            invalid_yaml: true,
             warning: Some("Invalid or oversized YAML frontmatter. Properties ignored."),
             ..Self::default()
         };

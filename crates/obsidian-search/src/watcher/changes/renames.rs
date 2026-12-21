@@ -165,7 +165,13 @@ pub(super) fn reconcile(queue: &mut VecDeque<Waiting>, due: usize) {
         }
         consumed[i] = true;
         blocked[j] = true;
+        let first = &queue[i].event.change;
         queue[j].event.partner = Some(Partner {
+            properties: if first.kind == "created" {
+                first.after.clone()
+            } else {
+                first.before.clone()
+            },
             position: queue[i].event.position,
             path: queue[i].event.change.path.clone(),
             revision: queue[i].revision().to_owned(),

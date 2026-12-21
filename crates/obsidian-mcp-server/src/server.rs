@@ -303,7 +303,8 @@ impl Server {
                        Cursors expire on restart or history eviction. For older edits use \
                        list_recent_notes. Creates and removals may take about four seconds to \
                        reconcile. Inferred renames include previous_path and similarity. \
-                       Ambiguous moves remain separate events.",
+                       Ambiguous moves remain separate events. Optional property_filter selects typed \
+                       frontmatter changes. Advance next_cursor even on empty filtered pages.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_changes(

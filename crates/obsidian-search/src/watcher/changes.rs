@@ -8,7 +8,10 @@ use std::{
     time::{Duration, Instant, SystemTime},
 };
 
+mod properties;
 mod renames;
+use properties::Properties;
+pub use properties::PropertyChange;
 
 const CAPACITY: usize = 2048;
 const WINDOW: Duration = Duration::from_secs(4);
@@ -46,6 +49,8 @@ impl std::ops::Sub for NoteDelta {
 
 #[derive(Clone)]
 pub struct Change {
+    pub(super) before: Properties,
+    pub(super) after: Properties,
     pub delta: Option<NoteDelta>,
     pub path: String,
     pub previous_path: Option<String>,
@@ -58,6 +63,7 @@ pub struct Change {
 }
 
 struct Snapshot {
+    properties: Properties,
     counts: Option<NoteDelta>,
     revision: String,
     fingerprint: Option<Arc<Fingerprint>>,
@@ -66,6 +72,13 @@ struct Snapshot {
 
 fn snapshot(index: &Index, id: &FileId) -> Option<Snapshot> {
     index.docs.get(id).map(|doc| Snapshot {
+        properties: doc
+            .metadata
+            .structure
+            .as_ref()
+            .map_or(Properties::Unknown, |note| {
+                Properties::capture(&note.frontmatter)
+            }),
         counts: doc.metadata.structure.as_ref().map(|note| NoteDelta {
             bytes: doc.text.len() as i64,
             lines: note.line_count() as i64,
@@ -98,6 +111,7 @@ struct Event {
 }
 
 struct Partner {
+    properties: Properties,
     position: u64,
     path: String,
     revision: String,
@@ -109,9 +123,11 @@ impl Event {
         let mut change = self.change.clone();
         if let Some(first) = self.partner.as_ref().filter(|p| p.position > baseline) {
             if change.kind == "created" {
+                change.before = first.properties.clone();
                 change.previous_path = Some(first.path.clone());
                 change.previous_revision = Some(first.revision.clone());
             } else {
+                change.after = first.properties.clone();
                 change.previous_path =
                     Some(std::mem::replace(&mut change.path, first.path.clone()));
                 change.revision = Some(first.revision.clone());
@@ -211,6 +227,14 @@ impl Journal {
                     position: self.sequence,
                     partner: None,
                     change: Change {
+                        before: before
+                            .as_ref()
+                            .map(|s| s.properties.clone())
+                            .unwrap_or_default(),
+                        after: after
+                            .as_ref()
+                            .map(|s| s.properties.clone())
+                            .unwrap_or_default(),
                         path: id.path,
                         previous_path: None,
                         rename_basis: None,
@@ -340,6 +364,7 @@ mod tests {
             journal.pending.insert(
                 id.clone(),
                 Some(Snapshot {
+                    properties: Properties::default(),
                     counts: None,
                     revision: "old".into(),
                     fingerprint: None,

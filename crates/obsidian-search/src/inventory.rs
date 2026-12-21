@@ -22,7 +22,7 @@ pub struct Count {
     pub types: BTreeMap<&'static str, usize>,
 }
 
-fn kind(value: &Value) -> &'static str {
+pub(crate) fn kind(value: &Value) -> &'static str {
     match value {
         Value::Null => "null",
         Value::Bool(_) => "boolean",

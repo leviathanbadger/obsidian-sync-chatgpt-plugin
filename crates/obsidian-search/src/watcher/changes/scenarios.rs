@@ -88,6 +88,126 @@ fn either_order_preserves_mid_move_baselines_and_pagination() {
     }
 }
 
+#[test]
+fn typed_properties_track_each_revision_without_reporting_body_or_yaml_formatting() {
+    let mut f = Fixture::default();
+    f.scan(0, &[]);
+    let start = f.baseline();
+    let versions = [
+        "---\nstate:\n---\nbody",
+        "---\nstate: false\n---\nbody",
+        "---\nstate: 'false'\n---\nbody",
+        "---\nstate: {a: 1, b: [2]}\n---\nbody",
+        "---\nstate: {b: [2], a: 1}\n---\nedited",
+        "---\nstate: {b: [3], a: 1}\n---\nedited",
+        "---\nother: true\n---\nedited",
+        "---\nstate: 2\n---\nedited",
+    ];
+    for (i, text) in versions.iter().enumerate() {
+        f.scan(i as u64 + 1, &[("X.md", Some(text))]);
+    }
+    f.scan(9, &[("X.md", None)]);
+    f.scan(14, &[]);
+    let changes = f.page(&start, 20).changes;
+    let props: Vec<_> = changes
+        .iter()
+        .filter_map(|c| c.property_change("state", None, None))
+        .collect();
+    assert_eq!(props.len(), 8);
+    assert_eq!(props[0].kind, "added");
+    assert_eq!(props[0].previous_type, None);
+    assert_eq!(props[0].current_type, Some("null"));
+    assert_eq!(props[1].current_type, Some("boolean"));
+    assert_eq!(props[2].current_type, Some("string"));
+    assert_eq!(props[4].kind, "updated");
+    assert_eq!(props[5].kind, "removed");
+    assert_eq!(props[7].previous_type, Some("number"));
+    assert!(
+        changes[0]
+            .property_change("state", Some(&serde_json::Value::Null), None)
+            .is_none()
+    );
+    assert!(
+        changes[1]
+            .property_change("state", Some(&serde_json::Value::Null), Some(&false.into()))
+            .is_some()
+    );
+    assert!(
+        changes[1]
+            .property_change("state", None, Some(&"false".into()))
+            .is_none()
+    );
+    assert!(
+        changes
+            .iter()
+            .all(|c| c.property_change("State", None, None).is_none())
+    );
+}
+
+#[test]
+fn invalid_yaml_does_not_invent_removals_or_additions() {
+    let mut f = Fixture::default();
+    let valid = "---\nstate: open\n---\nbody";
+    f.scan(0, &[("X.md", Some(valid))]);
+    let start = f.baseline();
+    f.scan(1, &[("X.md", Some("---\nstate: [\n---\nbody"))]);
+    f.scan(2, &[("X.md", Some(valid))]);
+    f.scan(
+        3,
+        &[("X.md", Some("---\ntags: [2]\nstate: done\n---\nbody"))],
+    );
+    let changes = f.page(&start, 5).changes;
+    assert_eq!(changes.len(), 3);
+    assert!(
+        changes[..2]
+            .iter()
+            .all(|c| c.property_change("state", None, None).is_none())
+    );
+    assert_eq!(
+        changes[2]
+            .property_change("state", None, None)
+            .unwrap()
+            .kind,
+        "updated"
+    );
+}
+
+#[test]
+fn rename_compares_original_properties_and_preserves_mid_move_baselines() {
+    let old = format!("---\nstate: open\n---\n{BODY}");
+    let new = format!("---\nstate: done\n---\n{BODY}");
+    assert!(
+        compare(&old, &old, "New.md")[0]
+            .property_change("state", None, None)
+            .is_none()
+    );
+    for create_first in [true, false] {
+        let mut f = Fixture::default();
+        f.scan(0, &[("Old.md", Some(&old))]);
+        let before = f.baseline();
+        let create = ("New.md", Some(new.as_str()));
+        let remove = ("Old.md", None);
+        f.scan(1, &[if create_first { create } else { remove }]);
+        let between = f.baseline();
+        f.scan(2, &[if create_first { remove } else { create }]);
+        f.scan(6, &[]);
+        let moved = &f.page(&before, 1).changes[0];
+        assert_eq!(moved.kind, "renamed");
+        assert_eq!(
+            moved
+                .property_change("state", Some(&"open".into()), Some(&"done".into()))
+                .unwrap()
+                .kind,
+            "updated"
+        );
+        let tail = &f.page(&between, 1).changes[0];
+        assert_eq!(
+            tail.property_change("state", None, None).unwrap().kind,
+            if create_first { "removed" } else { "added" }
+        );
+    }
+}
+
 fn compare(old: &str, new: &str, destination: &str) -> Vec<Change> {
     let mut f = Fixture::default();
     f.scan(0, &[("Draft.md", Some(old))]);

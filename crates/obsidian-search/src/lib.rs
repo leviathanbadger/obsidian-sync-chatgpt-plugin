@@ -37,6 +37,6 @@ pub struct ImageReport<T> {
     pub retryable: bool,
 }
 pub use watcher::{
-    Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, NoteDelta, ProviderBlocks,
-    VideoLookup, VideoProgress, WatchedIndex,
+    Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, NoteDelta, PropertyChange,
+    ProviderBlocks, VideoLookup, VideoProgress, WatchedIndex,
 };
