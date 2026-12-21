@@ -19,7 +19,7 @@ use rmcp::{
 
 use crate::tools::{
     analysis::Enriched,
-    changes::{Changes, ListChanges},
+    changes::{Changes, ListChanges, ListMediaChanges},
     comments::{
         CommentPage, CommentResult, CreateComment, DeleteComment, GetComment, ListCommentChanges,
         ListComments, Orphans, ReattachComment, UpdateComment,
@@ -282,7 +282,7 @@ impl Server {
     )]
     async fn list_media_changes(
         &self,
-        Parameters(request): Parameters<ListChanges>,
+        Parameters(request): Parameters<ListMediaChanges>,
     ) -> Result<Json<obsidian_search::MediaChanges>, String> {
         let index = self.search.clone();
         self.in_vault(request.vault.clone(), move |_| {

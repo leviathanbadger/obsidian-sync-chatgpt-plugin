@@ -176,6 +176,8 @@ class LocalMcp(unittest.TestCase):
                 self.assertNotIn("max_wait_seconds", tool["inputSchema"].get("required", []))
 
         parameters = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        self.assertIn("property_filter", parameters["list_changes"])
+        self.assertNotIn("property_filter", parameters["list_media_changes"])
         for name, key in (("create_comment", "idempotency_key"), ("get_comment", "expected_version"),
                           ("list_comments", "snapshot"), ("list_orphan_comments", "snapshot"),
                           ("list_comment_changes", "cursor")):

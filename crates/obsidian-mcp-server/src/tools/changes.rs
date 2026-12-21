@@ -25,6 +25,17 @@ fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ListMediaChanges {
+    pub vault: String,
+    /// Omit to establish a baseline. Save next_cursor for later.
+    pub cursor: Option<String>,
+    /// Events per call, default 20.
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListChanges {
     pub vault: String,
     /// Omit to establish a baseline at the latest complete scan. Save next_cursor for later.
@@ -138,6 +149,14 @@ impl ListChanges {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_markdown_changes_accept_property_filters() {
+        let args =
+            serde_json::json!({"vault": "Example", "property_filter": {"property": "state"}});
+        assert!(serde_json::from_value::<ListChanges>(args.clone()).is_ok());
+        assert!(serde_json::from_value::<ListMediaChanges>(args).is_err());
+    }
 
     #[test]
     fn filter_distinguishes_absent_from_yaml_null() {
