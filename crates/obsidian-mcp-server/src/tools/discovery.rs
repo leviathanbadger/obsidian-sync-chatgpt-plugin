@@ -8,7 +8,7 @@ use std::time::SystemTime;
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct FindNotes {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -27,7 +27,7 @@ pub(crate) struct FindNotes {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListRecentNotes {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -53,8 +53,8 @@ pub(crate) struct Notes {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Note {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<super::comments::CommentPage>,
+    #[serde(flatten)]
+    pub comments: super::comments::NoteComments,
     path: String,
     /// YAML title, first H1 or filename stem.
     title: String,
@@ -134,7 +134,13 @@ impl Notes {
             .into_iter()
             .map(|n| {
                 Ok(Note {
-                    comments: super::comments::include(index, vault, &n.path, include_comments)?,
+                    comments: super::comments::NoteComments::indexed(
+                        index,
+                        vault,
+                        &n.path,
+                        include_comments,
+                        n.comment_count,
+                    )?,
                     path: n.path,
                     title: n.title,
                     aliases: n.aliases,

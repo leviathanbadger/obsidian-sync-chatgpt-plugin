@@ -26,7 +26,7 @@ pub(super) const BATCH_FULL: &str = "Batch exceeds 1 MiB. Retry this file separa
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFile {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -39,7 +39,7 @@ pub(crate) struct ReadFile {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadDailyNote {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -51,8 +51,8 @@ pub(crate) struct ReadDailyNote {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct FileContent {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<super::comments::CommentPage>,
+    #[serde(flatten)]
+    pub comments: super::comments::NoteComments,
     pub path: String,
     pub content: String,
 }
@@ -60,7 +60,7 @@ pub(crate) struct FileContent {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadFiles {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]

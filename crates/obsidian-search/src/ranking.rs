@@ -15,6 +15,8 @@ use crate::{
 #[derive(Debug, serde::Serialize, schemars::JsonSchema)]
 #[schemars(inline)]
 pub struct SearchMember {
+    /// Indexed annotations on this note. Use list_comments for their contents.
+    pub comment_count: usize,
     pub path: String,
     pub revision: String,
     /// Source of the best matching passage, or note_text for filter-only hits.
@@ -169,6 +171,7 @@ impl Index {
             .map(|(file, score)| {
                 let doc = &self.docs[file];
                 SearchMember {
+                    comment_count: doc.metadata.comments.len(),
                     path: file.path.clone(),
                     revision: doc.metadata.revision.clone(),
                     origin: doc.provenance(score.offset.unwrap_or_default()).origin,

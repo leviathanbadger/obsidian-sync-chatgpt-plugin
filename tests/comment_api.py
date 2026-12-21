@@ -29,6 +29,7 @@ def exercise():
         path = "Anchor.md"
         for name in ("Fixture", "Other"):
             (root / "vaults" / name / path).write_text("Original note", encoding="utf8")
+        (vault / "Source.md").write_text("[[Anchor]]", encoding="utf8")
         (root / "config.yaml").write_text("""vaults: [Fixture, Other]
 comments: {imageAnalysis: true}
 invalidateImageCacheOnSettingsChange: false
@@ -78,12 +79,41 @@ imageAnalysis:
             assert error["code"] == code and isinstance(error["retryable"], bool), error
             return error
 
+        def check_counts(total):
+            single = dict(path=path)
+            rows = [read(tool, **single) for tool in ("read_file", "get_note_info", "get_outline",
+                                                      "get_note_context", "get_links", "get_backlinks")]
+            rows.extend([read("read_section", path=path, start_line=1),
+                         read("read_files", paths=[path])["files"][0],
+                         read("resolve_link", link="[[Anchor]]"),
+                         read("get_note_context", path="Source.md")["neighbors"][0],
+                         read("get_links", path="Source.md")["links"][0]["resolution"]])
+            for tool, field, params in [
+                ("list_directory", "entries", {}),
+                ("find_notes", "notes", dict(query="Anchor")),
+                ("list_recent_notes", "notes", {}),
+                ("search_notes", "results", dict(phrase="Original note")),
+                ("get_search_snapshot", "matches", dict(search=dict(phrase="Original note"))),
+            ]:
+                rows.append(next(item for item in read(tool, **params)[field] if item["path"] == path))
+            for row in rows:
+                assert row["comment_count"] == total and "comments" not in row, row
+            assert read("read_file", path=path, include_comments=False) == rows[0]
+            assert rows[0]["content"] == "Original note"
+            if total:
+                preview = read("read_file", path=path, include_comments=True)
+                assert preview["comment_count"] == preview["comments"]["total"] == total
+                assert len(preview["comments"]["comments"]) == min(4, total)
+
+        check_counts(0)
         initial = read("list_comments")["change_cursor"]
         args = dict(path=path, title="Fixture", source="agent", body="baseline", idempotency_key="unique")
         notes_cursor = read("list_changes")["next_cursor"]
         creation = read("create_comment", **args)
         assert not creation["replayed"] and "replay_state" not in creation
         original = creation["comment"]
+        check_counts(1)
+        assert read("read_file", vault="Other", path=path)["comment_count"] == 0
         replay = read("create_comment", **args)
         assert replay["comment"] == original and replay["replay_state"] == "current"
         assert read("create_comment", vault="Other", **args)["comment"]["id"] != original["id"]
@@ -112,6 +142,7 @@ imageAnalysis:
         body = "![](missing.png) ![](missing.png) ![](missing.png) ![](missing.png) " \
                "![](sample.png) ![](data:image/png;base64,YmFk) ![](sample.png)"
         fifth = read("create_comment", **dict(args, body=body, idempotency_key="media"))["comment"]
+        check_counts(5)
         media_key = dict(comment_id=fifth["id"], expected_version=fifth["version"], include_analysis=True)
         first = read("get_comment", **media_key, max_wait_seconds=10)["media"]
         assert all(i["reason"] == "image_not_found_or_inaccessible" and not i["retryable"] for i in first["analysis"])
@@ -119,6 +150,7 @@ imageAnalysis:
         assert [i["status"] for i in second["analysis"]] == ["ready", "failed", "ready"], second
         assert second["analysis"][1]["reason"] == "invalid_image" and not second["analysis"][1]["retryable"]
         hit, = read("search_notes", phrase="quartz", include_comments=True, include_analysis=True)["results"]
+        assert hit["comment_count"] == hit["comments"]["total"] == 5
         assert hit["matching_comment"] == fifth and fifth not in hit["comments"]["comments"]
         match = hit["match"]
         assert match["comment_version"] == fifth["version"] and match["origin"] == "comment_media_analysis"
@@ -129,6 +161,7 @@ imageAnalysis:
         analysis = read("read_file", path=path, include_comments=True, include_analysis=True)["analysis"]
         cursor = read("list_comments")["change_cursor"]
         read("delete_comment", comment_id=original["id"])
+        check_counts(4)
         check_error("read_file", "snapshot_changed", path=path, include_analysis=True, include_comments=True,
                     analysis_snapshot=analysis["snapshot"])
         check_error("list_comment_changes", "cursor_expired", cursor="obsolete")
@@ -180,6 +213,7 @@ imageAnalysis:
         move_cursor = read("list_comments")["change_cursor"]
         (vault / path).rename(vault / "Moved.md")
         eventually(lambda: read("get_comment", comment_id=fifth["id"])["comment"]["path"] == "Moved.md")
+        assert read("read_file", path="Moved.md")["comment_count"] == 6
         (vault / "Moved.md").unlink()
         orphans = eventually(lambda: read("list_orphan_comments")["comments"])
         assert len(orphans) == 6 and all(c["orphan_reason"] for c in orphans)

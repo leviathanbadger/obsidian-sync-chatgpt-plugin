@@ -12,7 +12,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ListDailyNotes {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -32,7 +32,7 @@ pub(crate) struct ListDailyNotes {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct ReadDailyNotes {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -66,8 +66,8 @@ struct DayLocation {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum Day {
     Found {
-        #[serde(skip_serializing_if = "Option::is_none")]
-        comments: Option<super::comments::CommentPage>,
+        #[serde(flatten)]
+        comments: super::comments::NoteComments,
         #[serde(flatten)]
         location: DayLocation,
         revision: String,

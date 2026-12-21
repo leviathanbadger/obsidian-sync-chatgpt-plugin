@@ -27,6 +27,9 @@ impl From<Lines> for Range {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Resolution {
+    /// Attached comments when the destination identifies one indexed note.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<usize>,
     /// Destination without URL query parameters or inline image data.
     pub target: String,
     /// resolved, unresolved, ambiguous, missing_fragment, ambiguous_fragment, external or inline.
@@ -45,6 +48,7 @@ pub struct Resolution {
 
 #[derive(Serialize, JsonSchema)]
 pub struct LinkItem {
+    pub source_comment_count: usize,
     pub source_path: String,
     pub source_revision: String,
     pub line: usize,
@@ -57,6 +61,7 @@ pub struct LinkItem {
 }
 
 pub struct LinkPage {
+    pub comment_count: Option<usize>,
     pub revision: Option<String>,
     pub links: Vec<LinkItem>,
     pub more: bool,
@@ -64,6 +69,9 @@ pub struct LinkPage {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Neighbor {
+    /// Attached comments for note neighbors. Omitted for attachments.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comment_count: Option<usize>,
     pub path: String,
     pub kind: &'static str,
     /// outgoing, incoming or both.
@@ -139,6 +147,7 @@ impl<'a> View<'a> {
 
     fn resolution(&self, dest: &Destination) -> Resolution {
         let mut result = Resolution {
+            comment_count: None,
             target: dest.target.clone(),
             status: "unresolved",
             kind: None,
@@ -174,7 +183,9 @@ impl<'a> View<'a> {
                 result.status = "resolved";
                 if let Some(note) = self.graph.notes.get(path) {
                     result.kind = Some("note");
-                    result.revision = Some(self.document(note).metadata.revision.clone());
+                    let metadata = &self.document(note).metadata;
+                    result.revision = Some(metadata.revision.clone());
+                    result.comment_count = Some(metadata.comments.len());
                     if let Some(fragment) = &dest.fragment {
                         let mut matches = note.structure.fragment(fragment, MAX_CHOICES + 1);
                         match matches.len() {
@@ -199,9 +210,11 @@ impl<'a> View<'a> {
 
     fn item(&self, source: &Note, edge: &Edge) -> LinkItem {
         let link = &source.structure.links[edge.link];
+        let metadata = &self.document(source).metadata;
         LinkItem {
             source_path: source.id.path.clone(),
-            source_revision: self.document(source).metadata.revision.clone(),
+            source_revision: metadata.revision.clone(),
+            source_comment_count: metadata.comments.len(),
             line: link.lines.start,
             end_line: link.lines.end,
             syntax: if link.wiki { "wiki" } else { "markdown" },
@@ -259,8 +272,10 @@ impl<'a> View<'a> {
         if offset < total && links.is_empty() {
             return Err("Link exceeds the page size limit");
         }
+        let metadata = note.map(|n| &self.document(n).metadata);
         Ok(LinkPage {
-            revision: note.map(|n| self.document(n).metadata.revision.clone()),
+            revision: metadata.map(|m| m.revision.clone()),
+            comment_count: metadata.map(|m| m.comments.len()),
             more: offset + links.len() < total,
             links,
         })

@@ -47,7 +47,7 @@ of `python` so the hidden prompt can read from the console.
 | `get_note_info` | `{"vault":"Example","path":"Notes/Plan.md"}` | Live aliases, tags, typed properties, warnings, byte size, modification time and revisions on disk and in search. |
 | `list_tags` | `{"vault":"Example","limit":50}` | Exact tags and distinct note counts, including nested tags. |
 | `list_properties` | `{"vault":"Example","limit":50}` | Top-level property names, distinct note counts and counts per JSON type. |
-| `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Omit `path` for the root. |
+| `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Markdown files include `comment_count`. Omit `path` for the root. |
 | `find_notes` | `{"vault":"Example","query":"launch plan"}` | Markdown notes matching a title, filename, alias or path fragment. |
 | `resolve_link` | `{"vault":"Example","source_path":"Index.md","link":"[[Notes/Plan#Review]]"}` | Resolve one destination, including headings, blocks, aliases and ambiguous matches. |
 | `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
@@ -195,6 +195,20 @@ A video metadata hit can have no generated description. With
 `include_comments: true`, a matching comment outside the ordinary preview
 is returned separately as `matching_comment`. The preview and its media
 pagination remain in creation order.
+
+#### Discover attached comments
+
+Successful note reads, listings and search results include `comment_count`
+even when you omit `include_comments`. This is the total number of indexed
+comments attached to that note, including any beyond the preview. Pending
+and orphaned comments are excluded. A zero means none are currently indexed.
+Check `get_index_status.comments.loaded` if storage availability matters.
+Missing days, failed reads and directory folders omit the count.
+
+Search snapshots, resolved notes and note neighbors also include the count.
+Link rows use `source_comment_count` for the source and
+`resolution.comment_count` for a resolved note. Use `list_comments` with
+the vault and path to read the annotations separately.
 
 Pass `include_comments: true` on search, file and daily reads (including bulk),
 daily listings, `find_notes`, `list_recent_notes`, `get_outline`, `read_section`,

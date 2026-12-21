@@ -112,12 +112,18 @@ def check_daily_comments(call):
     path = date + ".md"
     items = [read("create_comment", path=path, source="agent", title="Clock", body=f"sundial {i}")["comment"]
              for i in range(5)]
+    plain = read("read_daily_note", date=date)
+    assert plain["comment_count"] == 5 and "comments" not in plain
     day = read("read_daily_note", date=date, include_comments=True)
+    assert day["comment_count"] == day["comments"]["total"] == 5
     assert day == read("read_file", path=path, include_comments=True)
     assert day["content"] == "Thursday" and day["comments"]["comments"] == items[:4]
     assert read("read_files", paths=[path], include_comments=True)["files"] == [day]
     for tool in ["list_daily_notes", "read_daily_notes"]:
+        plain, = read(tool, start_date=date, end_date=date)["days"]
+        assert plain["comment_count"] == 5 and "comments" not in plain
         row, = read(tool, start_date=date, end_date=date, include_comments=True)["days"]
+        assert row["comment_count"] == 5
         assert row["comments"] == day["comments"]
     rest = read("list_comments", path=path, offset=day["comments"]["next_offset"])
     assert rest["comments"] == items[4:] and rest["next_offset"] is None and rest["total"] == 5

@@ -11,6 +11,7 @@ pub enum Discovery<'a> {
 }
 
 pub struct NoteMatch {
+    pub comment_count: usize,
     pub path: String,
     pub revision: String,
     pub modified: SystemTime,
@@ -98,13 +99,7 @@ impl Index {
                 }
                 (0, Some(Reverse(modified)))
             };
-            matches.push((
-                (rank, &file.path),
-                title,
-                fields,
-                modified,
-                &doc.metadata.revision,
-            ));
+            matches.push(((rank, &file.path), title, fields, modified, &doc.metadata));
         }
         if offset >= matches.len() {
             return Ok((Vec::new(), false));
@@ -125,9 +120,10 @@ impl Index {
         let notes = page
             .iter()
             .copied()
-            .map(|((_, path), title, fields, modified, revision)| NoteMatch {
+            .map(|((_, path), title, fields, modified, metadata)| NoteMatch {
+                comment_count: metadata.comments.len(),
                 path: path.clone(),
-                revision: revision.clone(),
+                revision: metadata.revision.clone(),
                 modified,
                 title: title.to_owned(),
                 aliases: fields.aliases.clone(),

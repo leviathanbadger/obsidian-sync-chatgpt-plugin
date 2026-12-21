@@ -192,6 +192,8 @@ class LocalMcp(unittest.TestCase):
                 self.assertLessEqual({"include_analysis", "analysis_offset", "analysis_snapshot", "max_wait_seconds"}, set(inputs))
                 self.assertEqual(inputs["max_wait_seconds"]["maximum"], 30)
                 self.assertIn("analysis", tool["outputSchema"]["properties"])
+                self.assertIn("comment_count", inputs["include_comments"]["description"])
+                self.assertIn('"comment_count"', json.dumps(tool["outputSchema"]), tool["name"])
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
         policy_fields = {"enabled", "loaded", "image_analysis", "video_metadata", "video_analysis"}
@@ -212,6 +214,8 @@ class LocalMcp(unittest.TestCase):
                 self.assertCountEqual([v["properties"]["status"]["const"] for v in variants],
                                       ["found", "missing", "error"])
                 for variant in variants:
+                    found = variant["properties"]["status"]["const"] == "found"
+                    self.assertEqual("comment_count" in variant["required"], found)
                     self.assertLessEqual({"date", "path", "status"}, set(variant["required"]))
                     for field in ("date", "path"):
                         self.assertEqual(variant["properties"][field]["type"], "string")
@@ -378,8 +382,10 @@ class LocalMcp(unittest.TestCase):
         page = read("list_directory", offset=page["next_offset"])
         self.assertEqual([e["path"] for e in page["entries"]], ["large.txt", "other.txt"])
         self.assertIsNone(page["next_offset"])
-        self.assertEqual(read("list_directory", path="Daily Notes")["entries"][0]["path"], path)
-        expected = {"path": path, "content": text}
+        self.assertTrue(all("comment_count" not in e for e in page["entries"]))
+        self.assertEqual(read("list_directory", path="Daily Notes")["entries"][0],
+                         {"path": path, "is_directory": False, "comment_count": 0})
+        expected = {"path": path, "content": text, "comment_count": 0}
         self.assertEqual(read("read_file", path=path), expected)
         self.assertEqual(read("read_daily_note", date="2024-02-29"), expected)
         span = dict(start_date="2024-02-28", end_date="2024-02-29", limit=1)
@@ -397,6 +403,7 @@ class LocalMcp(unittest.TestCase):
         for item in files[1:4]:
             self.assertIn("error", item)
             self.assertNotIn("content", item)
+            self.assertNotIn("comment_count", item)
         self.assertEqual(files[4]["content"], "second")
         special = [r"\\?\C:\private.md", "//server/share/a.md", "OBSIDI~1/a.md",
                    "file:///etc/passwd", "other.txt:stream", "../other.txt", "NUL.md"]
@@ -761,6 +768,8 @@ class LocalMcp(unittest.TestCase):
         first = read("list_daily_notes", **window, limit=2)
         self.assertEqual([item["status"] for item in first["days"]], ["missing", "found"])
         self.assertNotIn("content", first["days"][1])
+        self.assertEqual(first["days"][1]["comment_count"], 0)
+        self.assertNotIn("comment_count", first["days"][0])
         last = read("list_daily_notes", **window, cursor=first["next_cursor"])
         self.assertIsNone(last["next_cursor"])
         self.assertEqual(last["days"], [{"date": "2024-03-01", "path": "Daily Notes/2024-03-01.md",

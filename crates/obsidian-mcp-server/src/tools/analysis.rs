@@ -1,5 +1,5 @@
 //! A single bounded page across all returned notes, independent of source pagination.
-use super::{comments::CommentPage, excerpt, note::Note};
+use super::{comments::NoteComments, excerpt, note::Note};
 use obsidian_markdown::Lines;
 use obsidian_search::{
     WatchedIndex,
@@ -90,7 +90,7 @@ pub(crate) struct Source {
 }
 
 impl Source {
-    pub fn new(vault: &str, path: &str, revision: &str, comments: &Option<CommentPage>) -> Self {
+    pub fn new(vault: &str, path: &str, revision: &str, comments: &NoteComments) -> Self {
         Self {
             file: FileId {
                 vault: vault.into(),
@@ -99,6 +99,7 @@ impl Source {
             revision: revision.into(),
             lines: None,
             comments: comments
+                .page
                 .iter()
                 .flat_map(|p| &p.comments)
                 .map(|c| (c.id.clone(), c.version.clone()))
@@ -245,7 +246,12 @@ mod tests {
             let dir = root.path().join(name);
             fs::create_dir_all(dir.join(".obsidian")).unwrap();
             fs::write(dir.join("Note.md"), text).unwrap();
-            sources.push(Source::new(name, "Note.md", &content_revision(text), &None));
+            sources.push(Source::new(
+                name,
+                "Note.md",
+                &content_revision(text),
+                &NoteComments::default(),
+            ));
         }
         let vaults = Arc::new(
             Vaults::new(vec!["A".into(), "B".into()])

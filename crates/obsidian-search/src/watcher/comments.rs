@@ -435,6 +435,23 @@ impl WatchedIndex {
             .map_err(|_| OFFLINE)?
             .comment_media(name, c, None)
     }
+    /// Count attached annotations without cloning bodies or contacting Redis.
+    /// A directory page can look up every visible note under one read lock.
+    pub fn with_comment_counts<T>(
+        &self,
+        vault: &str,
+        read: impl FnOnce(&dyn Fn(&str) -> usize) -> T,
+    ) -> Result<T, &'static str> {
+        let state = self.state.read().map_err(|_| OFFLINE)?;
+        Ok(read(&|path| {
+            state
+                .index
+                .docs
+                .get(&file(vault, path))
+                .map_or(0, |doc| doc.metadata.comments.len())
+        }))
+    }
+
     pub fn comment_capabilities(&self, name: &str) -> Result<Capabilities, &'static str> {
         Ok(self.state.read().map_err(|_| OFFLINE)?.capabilities(name))
     }

@@ -1,4 +1,5 @@
-use obsidian_vaults::Vault;
+use obsidian_search::WatchedIndex;
+use obsidian_vaults::{Vault, is_markdown};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
@@ -25,12 +26,15 @@ pub(crate) struct DirectoryPage {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct DirectoryEntry {
+    /// Indexed comments on Markdown notes. Use list_comments with the path to read them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_count: Option<usize>,
     path: String,
     is_directory: bool,
 }
 
 impl ListDirectory {
-    pub fn run(self, vault: &Vault) -> Result<DirectoryPage, String> {
+    pub fn run(self, vault: &Vault, index: &WatchedIndex) -> Result<DirectoryPage, String> {
         let limit = self.limit.unwrap_or(100);
         if !(1..=500).contains(&limit) {
             return Err("Expected a limit from 1 to 500".into());
@@ -39,17 +43,21 @@ impl ListDirectory {
             .list_directory(&self.path)
             .map_err(|e| e.to_string())?;
         let end = self.offset.saturating_add(limit);
-        Ok(DirectoryPage {
-            next_offset: (end < entries.len()).then_some(end),
-            entries: entries
-                .into_iter()
-                .skip(self.offset)
-                .take(limit)
-                .map(|entry| DirectoryEntry {
-                    path: entry.path,
-                    is_directory: entry.is_directory,
-                })
-                .collect(),
-        })
+        Ok(
+            index.with_comment_counts(&self.vault, |count| DirectoryPage {
+                next_offset: (end < entries.len()).then_some(end),
+                entries: entries
+                    .into_iter()
+                    .skip(self.offset)
+                    .take(limit)
+                    .map(|entry| DirectoryEntry {
+                        comment_count: (!entry.is_directory && is_markdown(&entry.path))
+                            .then(|| count(&entry.path)),
+                        path: entry.path,
+                        is_directory: entry.is_directory,
+                    })
+                    .collect(),
+            })?,
+        )
     }
 }

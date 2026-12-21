@@ -668,15 +668,18 @@ impl Server {
 
     #[tool(
         description = "List one folder in a vault, sorted by path. Omit path for the root. Use \
-                       next_offset to continue.",
+                       next_offset to continue. Markdown entries include comment_count. Use list_comments for annotations.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_directory(
         &self,
         Parameters(request): Parameters<ListDirectory>,
     ) -> Result<Json<DirectoryPage>, String> {
-        self.in_vault(request.vault.clone(), move |vault| request.run(vault))
-            .await
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |vault| {
+            request.run(vault, &index)
+        })
+        .await
     }
 
     #[tool(

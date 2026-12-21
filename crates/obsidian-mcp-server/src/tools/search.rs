@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchNotes {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -72,8 +72,8 @@ pub(crate) struct SearchResults {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Match {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<super::comments::CommentPage>,
+    #[serde(flatten)]
+    pub comments: super::comments::NoteComments,
     /// Get the untrusted source comment with get_comment when the matching passage comes from a comment.
     #[serde(skip_serializing_if = "Option::is_none")]
     comment_id: Option<String>,
@@ -83,7 +83,6 @@ struct Match {
     /// Returned with include_comments when the matching comment is outside the preview.
     #[serde(skip_serializing_if = "Option::is_none")]
     matching_comment: Option<obsidian_search::comments::Comment>,
-    comment_count: usize,
     vault: String,
     path: String,
     /// Indexed revision to pass with line to read_section.
@@ -166,14 +165,15 @@ impl SearchNotes {
         let results = hits
             .into_iter()
             .map(|hit| {
-                let comments = super::comments::include(
+                let comments = super::comments::NoteComments::indexed(
                     search,
                     &hit.file.vault,
                     &hit.file.path,
                     self.include_comments,
+                    hit.comment_count,
                 )?;
                 let mut matching_comment = None;
-                if let (Some(page), Some(id)) = (&comments, &hit.comment_id) {
+                if let (Some(page), Some(id)) = (&comments.page, &hit.comment_id) {
                     let matched = if let Some(c) = page.comments.iter().find(|c| &c.id == id) {
                         c
                     } else {
@@ -191,7 +191,6 @@ impl SearchNotes {
                     matching_comment,
                     provenance: hit.provenance,
                     comment_id: hit.comment_id,
-                    comment_count: hit.comment_count,
                     vault: hit.file.vault,
                     path: hit.file.path,
                     revision: hit.revision,

@@ -112,14 +112,50 @@ fn list(
     Ok(page)
 }
 
+#[derive(Default, Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+pub(crate) struct NoteComments {
+    /// Total attached comments, including those outside the preview. Use list_comments for details.
+    comment_count: usize,
+    #[serde(rename = "comments", skip_serializing_if = "Option::is_none")]
+    pub(super) page: Option<CommentPage>,
+}
+
+impl NoteComments {
+    /// Keep the count from the same index snapshot as the search or discovery hit.
+    pub(super) fn indexed(
+        index: &WatchedIndex,
+        vault: &str,
+        path: &str,
+        requested: bool,
+        comment_count: usize,
+    ) -> Result<Self, String> {
+        if requested {
+            include(index, vault, path, true)
+        } else {
+            Ok(Self {
+                comment_count,
+                page: None,
+            })
+        }
+    }
+}
+
 pub(crate) fn include(
     index: &WatchedIndex,
     name: &str,
     path: &str,
     requested: bool,
-) -> Result<Option<CommentPage>, String> {
-    if !requested || !is_markdown(path) {
-        return Ok(None);
+) -> Result<NoteComments, String> {
+    if !is_markdown(path) {
+        return Ok(NoteComments::default());
+    }
+    if !requested {
+        let comment_count = index.with_comment_counts(name, |count| count(path))?;
+        return Ok(NoteComments {
+            comment_count,
+            page: None,
+        });
     }
     let mut page = list(index, name, Scope::Attached(path), None, None, Some(4))?;
     while page.comments.len() > 1
@@ -131,7 +167,10 @@ pub(crate) fn include(
         page.comments.pop();
         page.next_offset = Some(page.comments.len());
     }
-    Ok(Some(page))
+    Ok(NoteComments {
+        comment_count: page.total,
+        page: Some(page),
+    })
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]

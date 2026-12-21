@@ -70,8 +70,8 @@ impl GetIndexStatus {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct NoteInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<super::comments::CommentPage>,
+    #[serde(flatten)]
+    pub comments: super::comments::NoteComments,
     vault: String,
     path: String,
     size_bytes: usize,

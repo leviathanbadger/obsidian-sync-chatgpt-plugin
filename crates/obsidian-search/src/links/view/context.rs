@@ -182,6 +182,7 @@ impl View<'_> {
         let mut neighbors = Vec::new();
         for (name, connection) in connections.into_iter().take(limit) {
             let mut neighbor = Neighbor {
+                comment_count: None,
                 path: name.to_string(),
                 kind: "attachment",
                 direction: match (connection.outgoing, connection.incoming) {
@@ -205,7 +206,9 @@ impl View<'_> {
                 });
                 let (line, excerpt) = self.excerpt(other, anchor, excerpt_length);
                 neighbor.kind = "note";
-                neighbor.revision = Some(self.document(other).metadata.revision.clone());
+                let metadata = &self.document(other).metadata;
+                neighbor.revision = Some(metadata.revision.clone());
+                neighbor.comment_count = Some(metadata.comments.len());
                 neighbor.line = Some(line);
                 neighbor.excerpt = Some(excerpt);
             }

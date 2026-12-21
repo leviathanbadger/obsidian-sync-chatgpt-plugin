@@ -59,6 +59,8 @@ pub(crate) struct ListLinks {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct Links {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    comment_count: Option<usize>,
     vault: String,
     path: String,
     revision: Option<String>,
@@ -85,6 +87,7 @@ impl ListLinks {
         })?;
         let next_cursor = page.finish(batch.links.len(), batch.more)?;
         Ok(Links {
+            comment_count: batch.comment_count,
             vault: self.vault,
             path: self.path,
             revision: batch.revision,
@@ -97,7 +100,7 @@ impl ListLinks {
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct GetNoteContext {
-    /// Include a separate page of untrusted agent comments. Follow next_offset with list_comments.
+    /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
     #[serde(flatten)]
@@ -117,8 +120,8 @@ pub(crate) struct GetNoteContext {
 
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct NoteContext {
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub comments: Option<super::comments::CommentPage>,
+    #[serde(flatten)]
+    pub comments: super::comments::NoteComments,
     vault: String,
     path: String,
     #[serde(flatten)]

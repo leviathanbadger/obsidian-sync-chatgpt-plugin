@@ -64,7 +64,8 @@ def check_comments(call, read, wait_for, note):
     media = read("get_comment", max_wait_seconds=30, include_analysis=True, **key)["media"]
     assert media["ready"] == 1 and media["pending"] == 0
     assert media["analysis"] == [dict(kind="video", index=0, status="ready", description=SUMMARY, reason=None)]
-    assert read("read_file", path=path.name) == before
+    assert before["comment_count"] == 0
+    assert read("read_file", path=path.name) == dict(before, comment_count=1)
     for tool in ["read_file", "get_outline", "get_note_info", "get_note_context", "read_section"]:
         extra = dict(start_line=1) if tool == "read_section" else {}
         assert read(tool, path=path.name, include_comments=True, **extra)["comments"]["comments"] == [c]
@@ -91,10 +92,13 @@ def check_comments(call, read, wait_for, note):
     moved.write_text("Replacement", encoding="utf-8")
     wait_for(lambda: read("search_notes", phrase="Replacement")["results"])
     assert not read("list_comments", path=moved.name)["total"]
+    assert read("read_file", path=moved.name)["comment_count"] == 0
     assert not read("search_notes", phrase="Compass rose")["results"]
     assert read("reattach_comment", path=moved.name, **key)["comment"]["id"] == c["id"]
     assert read("search_notes", phrase="Compass rose")["results"]
+    assert read("read_file", path=moved.name)["comment_count"] == 1
     assert read("delete_comment", **key)["deleted"]
+    assert read("read_file", path=moved.name)["comment_count"] == 0
     assert not read("search_notes", phrase="Compass rose")["results"]
     assert call("get_comment", vault="Fixture", **key)["isError"]
     moved.unlink()
