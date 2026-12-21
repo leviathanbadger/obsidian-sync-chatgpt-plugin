@@ -1,5 +1,8 @@
 """Discovery and canonical subscription arguments for the private vault relay."""
+from datetime import datetime
 import json
+import re
+import unicodedata
 import note_changes as notes
 from event_batch import MAX_BATCH
 
@@ -14,18 +17,28 @@ GAP = "subscription.history_gap"
 SOURCES = [notes.NAME, notes.DAILY, PROPERTY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
 ORIGINS = ["note_text", "comment_text", "note_media_analysis", "comment_media_analysis",
            "note_video_metadata", "comment_video_metadata"]
-PROVIDERS = ["openai", "youtube", "gemini"]
-BLOCK_REASONS = ["missing_key", "provider_access_denied", "provider_quota_exhausted",
-                 "provider_rate_limited", "key_unavailable", "authorization_or_quota", "permission_denied",
-                 "provider_paused", "daily_limit", "daily_duration_limit", "provider_network_error",
-                 "transient_network_error", "network_retries_exhausted", "transport_error", "provider_error"]
+# Keep each set aligned with the outcomes emitted by the reader's queues.
+PROVIDER_REASONS = {
+    "openai": {"missing_key", "provider_access_denied", "provider_rate_limited", "provider_quota_exhausted",
+               "provider_network_error", "provider_error"},
+    "youtube": {"provider_paused", "authorization_or_quota", "key_unavailable", "transport_error", "provider_error"},
+    "gemini": {"provider_paused", "authorization_or_quota", "key_unavailable", "daily_limit",
+               "daily_duration_limit", "network_retries_exhausted", "transient_network_error",
+               "transport_error", "provider_error", "permission_denied"},
+}
+PROVIDERS = list(PROVIDER_REASONS)
+BLOCK_REASONS = sorted(set().union(*PROVIDER_REASONS.values()))
 GAP_REASONS = ["cursor_expired", "delivery_failed", "search_overflow", "callback_revoked"]
 PROPERTY_KINDS = ["added", "updated", "removed"]
 PROPERTY_TYPES = ["null", "boolean", "number", "string", "array", "object"]
 COMMENT_KINDS = ["created", "updated", "pending_rename", "renamed", "orphaned", "reattached", "deleted"]
 STATES = ["synced", "syncing", "paused", "offline", "error", "unknown", "stale", "unconfigured"]
 IMAGE_STATUSES = ["ready", "failed", "failed_permanently"]
-VIDEO_STATUSES = IMAGE_STATUSES + ["retrying", "deferred", "skipped"]
+VIDEO_OUTCOMES = {
+    "metadata": {"ready", "failed", "skipped"},
+    "analysis": {"ready", "failed_permanently", "retrying", "deferred", "skipped"},
+}
+VIDEO_STATUSES = sorted(set().union(*VIDEO_OUTCOMES.values()))
 TEXT = {"type": "string"}
 FLAG = {"type": "boolean"}
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
@@ -117,7 +130,7 @@ def delivery_options(event):
             "description": (
                 "Watch daily notes from today through N calendar days ahead, inclusive, in the tunnel "
                 "computer's time zone at observation. Zero means today only. "
-                + ("Defaults to zero." if daily else "Omit for no daily filter.")
+                + ("Defaults to zero." if daily else "Omit for no daily filter. Location filters must overlap the vault's daily paths during the subscription.")
             ),
         }
         row = dict(row, properties=row["properties"] | DAILY_FIELDS)
@@ -163,7 +176,7 @@ EVENTS = tuple(map(delivery_options, (
     ),
     media_contract(IMAGE, "image", IMAGE_STATUSES, ["analysis"],
                    "Image description results and failures. For notes use get_image_description."),
-    media_contract(VIDEO, "video", VIDEO_STATUSES, ["metadata", "analysis"],
+    media_contract(VIDEO, "video", VIDEO_STATUSES, list(VIDEO_OUTCOMES),
                    "Video metadata and AI analysis outcomes. For notes use get_video_metadata. "
                    "Select stages [analysis] and statuses [ready] for completed descriptions only."),
     contract(
@@ -193,6 +206,10 @@ EVENTS = tuple(map(delivery_options, (
 CATALOG = {event["name"]: event for event in EVENTS}
 
 
+class InvalidFilter(ValueError):
+    """Only fixed, user-facing messages may be returned by the relay."""
+
+
 def validate_search(search):
     if (not isinstance(search, dict) or not search or set(search) - SEARCH_FIELDS.keys()
             or len(json.dumps(search, ensure_ascii=False, allow_nan=False).encode()) > 16384):
@@ -214,14 +231,78 @@ def validate_search(search):
         notes.validate_path(folder, folder=True)
 
 
-def filters(args, name):
+def normalized_tag(tag):
+    # Mirror the reader's leading # removal, decomposition and lowercase comparison.
+    return "".join(c.lower() for c in unicodedata.normalize("NFD", tag.removeprefix("#"))
+                   if not unicodedata.combining(c))
+
+
+def search_time(value):
+    try:
+        stamp = datetime.fromisoformat(value.replace("z", "Z"))
+        if stamp.tzinfo is None:
+            raise ValueError
+    except ValueError:
+        raise InvalidFilter("Use search.since and search.before timestamps with a UTC offset or Z.") from None
+    # Preserve sub-microsecond ordering accepted by the reader.
+    fraction = re.search(r"[.,](\d+)", value)
+    return stamp, (fraction[1][6:9] if fraction else "").ljust(3, "0")
+
+
+def check_search(search):
+    times = {key: search_time(search[key]) for key in ("since", "before") if key in search}
+    if len(times) == 2 and times["since"] >= times["before"]:
+        raise InvalidFilter("search.since must precede search.before.")
+    if "source" in search and not ("query" in search or "phrase" in search):
+        raise InvalidFilter("search.source requires search.query or search.phrase.")
+    if not any(value for key, value in search.items() if key != "include_subtags"):
+        raise InvalidFilter("Provide a search query or at least one nonempty search filter.")
+    folder = search.get("folder")
+    if folder and any(folder == f or folder.startswith(f + "/") for f in search.get("exclude_folders", [])):
+        raise InvalidFilter("search.exclude_folders excludes the entire search.folder.")
+    if any(term in search.get("phrase", "") for term in search.get("exclude", [])):
+        raise InvalidFilter("search.exclude rules out the required search.phrase.")
+    excluded = [normalized_tag(tag) for tag in search.get("exclude_tags", [])]
+    for tag in map(normalized_tag, search.get("tags", [])):
+        if tag in excluded or (search.get("include_subtags", True) and any(tag.startswith(e + "/") for e in excluded)):
+            raise InvalidFilter("search.exclude_tags rules out a required tag. Check include_subtags.")
+
+
+def check_combinations(name, args):
+    if name == SEARCH:
+        check_search(args["search"])
+    elif name == PROPERTY:
+        possible = set(args["kinds"])
+        if "from" in args:
+            possible.discard("added")
+        if "to" in args:
+            possible.discard("removed")
+        if not possible:
+            raise InvalidFilter("No selected property kind can match. An addition has no from value "
+                                "and a removal has no to value.")
+        # JSON comparison preserves true vs 1 and distinguishes null from absence.
+        if ("from" in args and "to" in args
+                and json.dumps(args["from"], sort_keys=True) == json.dumps(args["to"], sort_keys=True)):
+            raise InvalidFilter("Property from and to must differ to produce a change.")
+    elif name == VIDEO:
+        if not any(VIDEO_OUTCOMES[s].intersection(args["statuses"]) for s in args["stages"]):
+            raise InvalidFilter("No selected video stage emits the requested statuses. Metadata supports "
+                                "ready, failed and skipped. Analysis uses failed_permanently for failures.")
+    elif name == PROVIDER:
+        if not any(PROVIDER_REASONS[p].intersection(args["reasons"]) for p in args["providers"]):
+            raise InvalidFilter("No selected provider reports the requested reasons. Omit reasons or change providers.")
+
+
+def filters(args, name, *, remove=False):
     if not isinstance(name, str) or name not in CATALOG:
         raise ValueError("Unknown event")
     fields = CATALOG[name]["inputSchema"]["properties"]
     if (not isinstance(args, dict) or set(args) - fields.keys()
             or not isinstance(args.get("vault"), str) or not args["vault"].strip()
-            or len(args["vault"].encode()) > 512 or ("folder" in args and "path" in args)):
-        raise ValueError("Invalid filter")
+            or len(args["vault"].encode()) > 512):
+        raise InvalidFilter("Supply a vault and only filters supported by this event.")
+    if "folder" in args and "path" in args:
+        raise InvalidFilter("Choose either path or folder.")
     if name == PROPERTY:
         key = args.get("property")
         if not isinstance(key, str) or not key.strip() or len(key.encode()) > 256:
@@ -238,9 +319,9 @@ def filters(args, name):
     for key in ("debounce_seconds", "max_batch_size", "days_ahead"):
         if key in args and (type(args[key]) is not int
                             or not fields[key]["minimum"] <= args[key] <= fields[key]["maximum"]):
-            raise ValueError("Invalid event window")
+            raise InvalidFilter(f"Use an integer between {fields[key]['minimum']} and {fields[key]['maximum']} for {key}.")
     if "max_batch_size" in args and not args.get("aggregate"):
-        raise ValueError("Batch size requires aggregation")
+        raise InvalidFilter("max_batch_size requires aggregate=true.")
     if "subscription_id" in args and (not isinstance(args["subscription_id"], str)
                                       or not 1 <= len(args["subscription_id"]) <= ID["maxLength"]):
         raise ValueError("Invalid subscription ID")
@@ -252,8 +333,9 @@ def filters(args, name):
             notes.validate_path(args[key], folder=key == "folder")
     if "comment_id" in args:
         cid = args["comment_id"]
-        if (not isinstance(cid, str) or not cid.strip() or len(cid) > ID["maxLength"]
-                or args.get("owner") == "note"):
+        if args.get("owner") == "note":
+            raise InvalidFilter("comment_id requires owner=comment or an omitted owner.")
+        if not isinstance(cid, str) or not cid.strip() or len(cid) > ID["maxLength"]:
             raise ValueError("Invalid comment selection")
     if "owner" in args and args["owner"] not in fields["owner"]["enum"]:
         raise ValueError("Invalid media owner")
@@ -269,4 +351,6 @@ def filters(args, name):
                     or any(v not in allowed for v in values) or len(set(values)) != len(values)):
                 raise ValueError("Invalid selection")
             result[key] = sorted(values)
+    if not remove:
+        check_combinations(name, result)
     return result

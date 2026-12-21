@@ -1,7 +1,7 @@
 """Shared location filters for observations with one or more note paths."""
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 
-from event_contracts import PATH_FIELDS
+from event_contracts import InvalidFilter, LOOKAHEAD, PATH_FIELDS
 import note_changes as notes
 
 
@@ -29,6 +29,37 @@ def daily_paths(vault, start, days_ahead):
     return paths
 
 
+def matches_location(location, path):
+    return (("path" not in location or path == location["path"])
+            and ("folder" not in location or path.startswith(location["folder"] + "/"))
+            and not any(path.startswith(f + "/") for f in location.get("exclude_folders", [])))
+
+
+def validate_daily_scope(args, now, lifetime):
+    """Use the reader's layout, including missing notes and nested date folders."""
+    start = date.fromtimestamp(now)
+    ahead = args["days_ahead"]
+    location = args.get("search", args)
+    if not lifetime or not any(k in location for k in ("path", "folder", "exclude_folders")):
+        daily_paths(args["vault"], start, ahead)
+        return
+
+    # Today's window can be disjoint even when tomorrow's matches. Cover all
+    # local calendar days before expiration, in at most two reader pages.
+    last = date.fromtimestamp(int(now) + lifetime - 1) + timedelta(days=ahead)
+    while start <= last:
+        span = min(LOOKAHEAD["maximum"], (last - start).days)
+        paths = daily_paths(args["vault"], start, span)
+        if any(matches_location(location, path) for path in paths):
+            return
+        start += timedelta(days=span + 1)
+    if "search" in args:
+        raise InvalidFilter("No daily note path matches search.folder and search.exclude_folders during this "
+                            "subscription. Adjust the folders or omit days_ahead.")
+    raise InvalidFilter("No daily note path matches the path or folder during this subscription. "
+                        "Use the vault's daily layout, adjust days_ahead or omit the daily filter.")
+
+
 def observation_day(stamp):
     try:
         observed = datetime.fromisoformat(stamp)
@@ -51,9 +82,7 @@ def filter_paths(name, args, rows):
     for row in rows:
         for key in PATH_FIELDS[name]:
             path = row.get(key)
-            if not path or ("path" in args and path != args["path"]):
-                continue
-            if "folder" in args and not path.startswith(args["folder"] + "/"):
+            if not path or not matches_location(args, path):
                 continue
             if "days_ahead" in args:
                 start = observation_day(row["observed_at"])

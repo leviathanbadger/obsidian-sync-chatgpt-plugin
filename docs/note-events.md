@@ -55,6 +55,34 @@ For searches, put `days_ahead` beside `search`. The relay filters actual
 entries and departures, so a date rolling into or out of scope stays silent.
 The saved search still needs to fit the full snapshot limit.
 
+## Filter compatibility
+
+A subscription or renewal with incompatible filters returns JSON-RPC
+`-32602` before webhook verification. A rejected renewal leaves the original
+subscription and its checkpoint intact. You can still unsubscribe using
+the original arguments.
+
+- When combining `days_ahead` with `path`, `folder` or a saved search's
+  folder filters, at least one expected daily path must match during the
+  requested lifetime (up to seven days), including the rolling lookahead.
+  The relay checks the vault's actual layout across month and year boundaries.
+  Missing notes qualify because they can still be created. To watch a
+  separate journal, omit `days_ahead` and use `folder`.
+- A property addition has no `from` value and a removal has no `to` value.
+  Supplying both requires an update between different typed values.
+- A saved search needs a query or a nonempty filter. A `source` requires
+  `query` or `phrase`. The required folder, tags and literal phrase must
+  survive the exclusions. `since` must precede `before`.
+- Video metadata can report `ready`, `failed` or `skipped`. Video analysis
+  can report `ready`, `retrying`, `deferred`, `failed_permanently` or
+  `skipped`. At least one selected stage must support a selected status.
+  Likewise, at least one selected provider must support a requested block reason.
+- When a history gap filter names a known subscription, its vault and
+  source event must agree with that subscription.
+
+A compatible filter does not guarantee a future event. An empty current
+search result or an inactive provider is allowed.
+
 ## Watch a fixed path, folder or whole vault
 
 After enabling the relay and rescanning the plugin in ChatGPT, try this

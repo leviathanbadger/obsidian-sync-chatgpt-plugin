@@ -1,8 +1,7 @@
 """Poll each vault subscription from its own checkpoint without starting analysis."""
-from datetime import date
 import time
 
-from event_paths import daily_paths, filter_paths
+from event_paths import filter_paths, validate_daily_scope
 from event_contracts import (
     DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS,
 )
@@ -27,10 +26,10 @@ def journal_page(name, args, cursor=None):
     return notes.page(args["vault"], cursor, tool)
 
 
-def baseline(name, args):
+def baseline(name, args, *, lifetime=0):
     vault = args["vault"]
     if "days_ahead" in args:
-        daily_paths(vault, date.today(), args["days_ahead"])
+        validate_daily_scope(args, time.time(), lifetime)
     if name == SEARCH:
         return search_baseline(args)
     if name == PROVIDER:

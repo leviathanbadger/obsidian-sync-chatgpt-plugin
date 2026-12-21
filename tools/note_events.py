@@ -12,7 +12,7 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from event_store import iso, state
 from event_webhook import callback, CallbackError, post, signing_key
-from event_contracts import CATALOG, filters
+from event_contracts import CATALOG, GAP, InvalidFilter, filters
 from event_sources import baseline
 from event_snapshots import SearchOverflow
 from note_changes import ReaderUnavailable
@@ -61,7 +61,7 @@ def catalog():
 
 def subscribe(params, remove=False):
     name = params.get("name")
-    args = filters(params.get("arguments"), name)
+    args = filters(params.get("arguments"), name, remove=remove)
     delivery = params.get("delivery")
     if not isinstance(delivery, dict) or delivery.get("mode") != "webhook":
         raise ValueError
@@ -77,6 +77,11 @@ def subscribe(params, remove=False):
         if remove:
             subs.pop(sid, None)
             return {}
+        if name == GAP and (source := subs.get(args.get("subscription_id"))):
+            if (source["args"]["vault"] != args["vault"]
+                    or source.get("name", "note.changed") not in args["source_events"]):
+                raise InvalidFilter("subscription_id must match the chosen vault and source_events. "
+                                    "History gap subscriptions cannot monitor each other.")
         previous = subs.get(sid)
         if not previous and len(subs) >= LIMIT:
             raise ValueError
@@ -87,7 +92,8 @@ def subscribe(params, remove=False):
             raise ValueError
         # Validate access and baseline on the reader. Never trust a caller-provided
         # source cursor. A refresh must not skip edits or discard pending sends.
-        checkpoint = baseline(name, args)
+        lifetime = min(ttl // 1000, LIFETIME) if ttl else LIFETIME
+        checkpoint = baseline(name, args, lifetime=lifetime)
         sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=checkpoint,
                                queue=[], gaps=0, delivered=0, failed=0, more=False)
         old = sub.get("secret")
@@ -96,7 +102,7 @@ def subscribe(params, remove=False):
                  {"type": "verification", "challenge": secrets.token_urlsafe(32)})
             sub["verified"] = time.time()
         now = int(time.time())
-        expires = now + (min(ttl // 1000, LIFETIME) if ttl else LIFETIME)
+        expires = now + lifetime
         if old and old != secret:
             sub.update(previous_secret=old, rotation_until=now + 300)
         sub.update(secret=secret, expires=expires)
@@ -110,6 +116,8 @@ def rpc(method, params):
     except CallbackError as error:
         return {"error": {"code": -32015, "message": "Callback verification failed",
                           "data": {"reason": str(error)}}}
+    except InvalidFilter as error:
+        return {"error": {"code": -32602, "message": str(error)}}
     except SearchOverflow:
         return {"error": {"code": -32602, "message": "Too many matches. Narrow the search by folder, tag or property."}}
     except ReaderUnavailable:

@@ -170,6 +170,116 @@ class Lifecycle(Fixture):
         self.reader.assert_not_called()
         self.verify.assert_not_called()
 
+    def test_impossible_combinations_are_actionable_before_reader_or_challenge(self):
+        conflicts = [
+            (notes.NAME, dict(path="A.md", folder="B"), "folder"),
+            (COMMENT, dict(max_batch_size=2), "aggregate"),
+            (PROPERTY, {"property": "state", "from": None, "kinds": ["added"]}, "from"),
+            (PROPERTY, dict(property="state", to=False, kinds=["removed"]), "to"),
+            (PROPERTY, {"property": "state", "from": 1, "to": 2, "kinds": ["added", "removed"]}, "kind"),
+            (PROPERTY, {"property": "state", "from": {"private": True, "b": 3},
+                        "to": {"b": 3, "private": True}}, "differ"),
+            (IMAGE, dict(owner="note", comment_id="private"), "comment_id"),
+            (VIDEO, dict(stages=["metadata"], statuses=["deferred", "retrying"]), "stage"),
+            (VIDEO, dict(stages=["analysis"], statuses=["failed"]), "stage"),
+            (PROVIDER, dict(providers=["openai", "youtube"], reasons=["daily_limit"]), "provider"),
+            (PROVIDER, dict(providers=["gemini"], reasons=["missing_key"]), "provider"),
+            (SEARCH, dict(search={"source": "comment_text", "tags": ["x"]}), "source"),
+            (SEARCH, dict(search={"include_subtags": True, "tags": []}), "nonempty"),
+            (SEARCH, dict(search={"phrase": "private plan", "exclude": ["plan"]}), "phrase"),
+            (SEARCH, dict(search={"folder": "private/Plan", "exclude_folders": ["private"]}), "folder"),
+            (SEARCH, dict(search={"tags": ["#Café/work"], "exclude_tags": ["cafe"]}), "tag"),
+            (SEARCH, dict(search={"tags": ["#Test"], "exclude_tags": ["test"], "include_subtags": False}), "tag"),
+            (SEARCH, dict(search={"since": "2026-01-01T01:00:00+01:00", "before": "2026-01-01T00:00:00Z"}), "since"),
+        ]
+        for name, args, hint in conflicts:
+            with self.subTest(name=name, hint=hint):
+                result = events.rpc("events/subscribe", request(name, **args))
+                self.assertEqual(result["error"]["code"], -32602)
+                self.assertIn(hint, result["error"]["message"])
+                self.assertNotIn("private", result["error"]["message"])
+        self.reader.assert_not_called()
+        self.verify.assert_not_called()
+        self.assertEqual(self.subscriptions(), [])
+
+    def test_compatible_alternatives_and_zero_current_matches_are_allowed(self):
+        self.rpc(name=VIDEO, stages=["metadata"], statuses=["retrying", "skipped"])
+        self.rpc(name=PROVIDER, providers=["openai", "gemini"], reasons=["daily_limit"])
+        self.rpc(name=PROPERTY, property="state", kinds=["updated", "removed"], to=None)
+        self.rpc(name=PROPERTY, **{"property": "state", "from": False, "to": 0})
+        self.rpc(name=SEARCH, search=dict(tags=["work/plans"], exclude_tags=["work"], include_subtags=False))
+        self.rpc(name=SEARCH, search=dict(folder="Workshops", exclude_folders=["Work"], tags=["x"],
+                                        exclude_tags=["x/y"], phrase="Plan", exclude=["plan"]))
+        self.rpc(name=SEARCH, search=dict(since="2026-01-01T00:00:00.000000001Z",
+                                        before="2026-01-01T00:00:00.000000002Z"))
+        self.assertEqual(len(self.subscriptions()), 7)
+
+    def test_daily_scope_rejected_for_all_incompatible_locations(self):
+        for name, args in [
+            (notes.NAME, dict(folder="JournalBackup")),
+            (COMMENT, dict(path="Other/2026-01-01.md")),
+            (PROPERTY, dict(property="state", path="Journal/Plan.md")),
+            (IMAGE, dict(folder="Other")),
+            (VIDEO, dict(folder="Journal/Other")),
+            (SEARCH, dict(search={"folder": "Other"})),
+            (SEARCH, dict(search={"query": "plan", "exclude_folders": ["Journal"]})),
+        ]:
+            with self.subTest(name=name, args=args):
+                result = events.rpc("events/subscribe", request(name, days_ahead=0, **args))
+                self.assertEqual(result["error"]["code"], -32602)
+                self.assertIn("days_ahead", result["error"]["message"])
+                self.assertNotIn("Journal", result["error"]["message"])
+        self.assertTrue(all(c.args[0] == "list_daily_notes" for c in self.reader.call_args_list))
+        self.verify.assert_not_called()
+        self.assertFalse(self.subscriptions())
+
+    def test_daily_scope_checks_rolling_lifetime_missing_files_and_reader_page_limit(self):
+        self.now.return_value = datetime(2026, 1, 30, 12).timestamp()
+        def nested(tool, **kwargs):
+            response = self.read(tool, **kwargs)
+            if tool == "list_daily_notes":
+                self.assertLessEqual(len(response["days"]), 31)
+                for row in response["days"]:
+                    row["path"] = "Plans/Log/" + row["date"].replace("-", "/") + ".md"
+            return response
+        self.reader.side_effect = nested
+        self.rpc(name=COMMENT, folder="Plans", days_ahead=0)
+        self.rpc(name=IMAGE, folder="Plans/Log/2026/02", days_ahead=0)
+        self.rpc(name=SEARCH, days_ahead=0, search={"folder": "Plans", "exclude_folders": ["Plans/Log/2026/01"]})
+        self.rpc(name=notes.NAME, path="Plans/Log/2026/03/08.md", days_ahead=30)
+        short = request(VIDEO, path="Plans/Log/2026/02/01.md", days_ahead=1)
+        short["ttlMs"] = 60000
+        self.assertIn("error", events.rpc("events/subscribe", short))
+        short["ttlMs"] = 86400000
+        self.assertIn("result", events.rpc("events/subscribe", short))
+        self.assertEqual(self.verify.call_count, 5)
+
+    def test_daily_rejection_preserves_checkpoint_and_unsubscribe_after_layout_change(self):
+        args = dict(name=COMMENT, folder="Journal", days_ahead=0)
+        self.rpc(**args)
+        original = self.subscriptions()
+        def relocated(tool, **kwargs):
+            response = self.read(tool, **kwargs)
+            for day in response.get("days", []):
+                day["path"] = "Another/" + day["path"]
+            return response
+        self.reader.side_effect = relocated
+        self.assertIn("error", events.rpc("events/subscribe", request(**args)))
+        self.assertEqual(self.subscriptions(), original)
+        self.reader.reset_mock()
+        self.rpc("unsubscribe", **args)
+        self.reader.assert_not_called()
+        self.assertFalse(self.subscriptions())
+
+    def test_gap_target_must_match_known_subscription(self):
+        source = self.rpc(name=COMMENT)
+        gap = self.rpc(name=GAP, subscription_id=source["id"], source_events=[COMMENT])
+        for sid, sources in [(source["id"], [VIDEO]), (gap["id"], [COMMENT])]:
+            reply = events.rpc("events/subscribe", request(GAP, subscription_id=sid, source_events=sources))
+            self.assertEqual(reply["error"]["code"], -32602)
+            self.assertIn("source_events", reply["error"]["message"])
+        self.assertEqual(self.verify.call_count, 2)
+
     def test_overflow_rejected_before_callback(self):
         self.overflow = True
         response = events.rpc("events/subscribe", request(SEARCH, search={"query": "common"}))
@@ -535,19 +645,22 @@ class Lifecycle(Fixture):
         self.assertEqual([c.args[1]["data"]["days_ahead"] for c in self.send.call_args_list], [1, 0])
 
     def test_daily_filter_matches_same_side_of_note_and_comment_moves(self):
+        self.now.return_value = datetime(2028, 2, 28, 12).timestamp()
         self.rpc(name=COMMENT, days_ahead=1)
-        self.rpc(name=COMMENT, days_ahead=1, folder="Other")
+        # This exact path becomes eligible later in the subscription, but is
+        # outside both windows when these moves are observed.
+        self.rpc(name=COMMENT, days_ahead=1, path="Journal/2028-03-01.md")
         self.rpc(name=notes.NAME, days_ahead=0)
-        self.rpc(name=notes.NAME, days_ahead=0, path="Other/Plan.md")
+        self.rpc(name=notes.NAME, days_ahead=0, path="Journal/2028-03-01.md")
         stamp = event_store.iso(datetime(2028, 2, 28, 12).timestamp())
         row = dict(comment_id="c", version="v", observed_at=stamp, date="bogus", days_ahead=20)
         self.comments.extend([
             dict(row, kind="updated", new_path="Journal/2028-03-01.md"),
             dict(row, kind="deleted", new_path=None, old_path=None),
-            dict(row, kind="reattached", old_path="Journal/2028-02-29.md", new_path="Other/Plan.md"),
+            dict(row, kind="reattached", old_path="Journal/2028-02-29.md", new_path="Journal/2028-03-01.md"),
             dict(row, kind="renamed", old_path="Journal/2028-02-28.md", new_path="Journal/2028-02-29.md"),
         ])
-        self.changes.append(change("renamed", "Other/Plan.md", previous_path="Journal/2028-02-28.md",
+        self.changes.append(change("renamed", "Journal/2028-03-01.md", previous_path="Journal/2028-02-28.md",
                                    observed_at=stamp, rename_basis="exact", similarity=1.0))
         self.tick()
         self.tick()
@@ -874,6 +987,9 @@ class Reader(Fixture):
             self.assertEqual(event["data"]["path"], relative)
 
         self.rpc("unsubscribe", name=notes.DAILY)
+        rejected = events.rpc("events/subscribe", request(COMMENT, days_ahead=1, folder="Other"))
+        self.assertEqual(rejected["error"]["code"], -32602)
+        self.assertIn("days_ahead", rejected["error"]["message"])
         self.rpc(name=notes.DAILY, days_ahead=2)
         future = day + timedelta(days=2)
         relative = future.strftime("Planner/%Y/%m/%d.md")
