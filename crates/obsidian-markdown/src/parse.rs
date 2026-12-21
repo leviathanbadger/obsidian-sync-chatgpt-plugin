@@ -96,6 +96,9 @@ impl Structure {
         let mut video_block = false;
         let mut anchor = false;
         let mut blocks = Vec::new();
+        // Each open list item remembers the nearest enclosing checkbox, even
+        // when a plain list item separates a parent from its subtasks.
+        let mut task_stack = Vec::new();
         let mut previous = None;
         let mut visible_block = false;
         let parser = Parser::new_ext(markdown, options);
@@ -188,15 +191,21 @@ impl Structure {
                     // previous newline. Locate the marker before resolving its line.
                     let start = if matches!(event, Event::Start(Tag::List(_) | Tag::Item)) {
                         span.end
-                            - text[span]
+                            - text[span.clone()]
                                 .trim_start_matches([' ', '\t', '\r', '\n', '>'])
                                 .len()
                     } else {
                         span.start
                     };
                     let line = result.line_at(start);
-                    if matches!(event, Event::Start(Tag::Item)) && !comment {
-                        result.collect_task(text, start, line);
+                    if matches!(event, Event::Start(Tag::Item)) {
+                        let parent = task_stack.last().copied().flatten();
+                        let task = if comment {
+                            None
+                        } else {
+                            result.collect_task(text, start..span.end, line, parent)
+                        };
+                        task_stack.push(task.or(parent));
                     }
                     blocks.push(line);
                 }
@@ -208,6 +217,9 @@ impl Structure {
                     | TagEnd::Table,
                 ) => {
                     anchor = false;
+                    if matches!(event, Event::End(TagEnd::Item)) {
+                        task_stack.pop();
+                    }
                     let start = blocks.pop();
                     if blocks.is_empty() && visible_block {
                         previous = start;

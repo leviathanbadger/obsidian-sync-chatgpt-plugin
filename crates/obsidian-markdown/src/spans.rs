@@ -93,11 +93,24 @@ impl Structure {
         Some(self.starts[lines.start - 1]..self.starts.get(lines.end).copied().unwrap_or(len))
     }
 
-    pub fn heading_path(&self, line: usize) -> Vec<&str> {
-        let mut next = self
-            .headings
+    pub fn heading_index(&self, line: usize) -> Option<usize> {
+        self.headings
             .partition_point(|h| h.lines.start <= line)
-            .checked_sub(1);
+            .checked_sub(1)
+    }
+
+    /// End before the first subsection, or at the end of the section.
+    pub fn direct_section(&self, heading: usize) -> Lines {
+        let start = self.headings[heading].lines.start;
+        let end = self
+            .headings
+            .get(heading + 1)
+            .map_or(self.line_count(), |next| next.lines.start - 1);
+        Lines { start, end }
+    }
+
+    pub fn heading_path(&self, line: usize) -> Vec<&str> {
+        let mut next = self.heading_index(line);
         let mut path = Vec::new();
         while let Some(index) = next {
             let heading = &self.headings[index];

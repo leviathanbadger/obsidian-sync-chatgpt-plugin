@@ -6,6 +6,12 @@ use std::{collections::BTreeSet, ops::Range};
 pub struct Task {
     pub marker: char,
     pub line: usize,
+    /// Inclusive last line of this list item, including continuations and subtasks.
+    pub end_line: usize,
+    /// Nearest enclosing checkbox, independent of any filtering.
+    pub parent_line: Option<usize>,
+    pub depth: usize,
+    pub child_count: usize,
     /// The first line after the checkbox, excluding line endings.
     pub body: Range<usize>,
     pub tags: BTreeSet<String>,
@@ -71,38 +77,58 @@ fn date(value: &str) -> Option<Date> {
 }
 
 impl Structure {
+    /// Tasks starting within an inclusive source range, in document order.
+    pub fn tasks_in(&self, lines: crate::Lines) -> &[Task] {
+        let first = self.tasks.partition_point(|t| t.line < lines.start);
+        let last = self.tasks.partition_point(|t| t.line <= lines.end);
+        &self.tasks[first..last.max(first)]
+    }
+
     /// Inspect genuine Markdown list items so that code examples, escaped
     /// bullets and ordinary bracketed prose cannot become tasks. The GFM
     /// checkbox option alone would lose Obsidian's custom markers.
-    pub(crate) fn collect_task(&mut self, text: &str, start: usize, line: usize) {
+    pub(crate) fn collect_task(
+        &mut self,
+        text: &str,
+        span: Range<usize>,
+        line: usize,
+        parent: Option<usize>,
+    ) -> Option<usize> {
+        let start = span.start;
         let end = self.starts.get(line).copied().unwrap_or(text.len());
         let item = text[start..end].trim_end_matches(['\n', '\r']);
-        let Some(rest) = item
+        let rest = item
             .trim_start_matches(|c: char| c.is_ascii_digit())
-            .strip_prefix(['-', '*', '+', '.', ')'])
-        else {
-            return;
-        };
-        let Some(boxed) = rest.trim_start_matches([' ', '\t']).strip_prefix('[') else {
-            return;
-        };
-        let Some(marker) = boxed.chars().next().filter(|c| !c.is_control()) else {
-            return;
-        };
-        let Some(body) = boxed[marker.len_utf8()..].strip_prefix(']') else {
-            return;
-        };
+            .strip_prefix(['-', '*', '+', '.', ')'])?;
+        let boxed = rest.trim_start_matches([' ', '\t']).strip_prefix('[')?;
+        let marker = boxed.chars().next().filter(|c| !c.is_control())?;
+        let body = boxed[marker.len_utf8()..].strip_prefix(']')?;
         if !body.is_empty() && !body.starts_with([' ', '\t']) {
-            return;
+            return None;
         }
         let end = start + item.len();
+        let last = start + text[span].trim_end_matches([' ', '\t', '\r', '\n']).len();
+        let end_line = self.line_at(last.saturating_sub(1)).max(line);
+        let (parent_line, depth) = match parent {
+            Some(index) => {
+                let parent = &mut self.tasks[index];
+                parent.child_count += 1;
+                (Some(parent.line), parent.depth + 1)
+            }
+            None => (None, 0),
+        };
         self.tasks.push(Task {
             marker,
             line,
+            end_line,
+            parent_line,
+            depth,
+            child_count: 0,
             body: end - body.trim_start_matches([' ', '\t']).len()..end,
             tags: BTreeSet::new(),
             dates: TaskDates::default(),
         });
+        Some(self.tasks.len() - 1)
     }
 }
 
@@ -147,12 +173,47 @@ mod tests {
                     (9, 'X', "Quoted"),
                 ]
             );
+            assert_eq!(
+                tasks
+                    .iter()
+                    .map(|t| (t.parent_line, t.depth, t.child_count, t.end_line))
+                    .collect::<Vec<_>>(),
+                [
+                    (None, 0, 4, 7),
+                    (Some(2), 1, 0, 3),
+                    (Some(2), 1, 1, 5),
+                    (Some(4), 2, 0, 5),
+                    (Some(2), 1, 0, 6),
+                    (Some(2), 1, 0, 7),
+                    (None, 0, 0, 9)
+                ]
+            );
             assert!(tasks[1].tags.contains("team"));
             assert!(tasks[0].tags.is_empty());
             assert!(tasks[2].dates.done.is_none());
             assert_eq!(tasks[3].dates.done.unwrap().to_string(), "2024-04-07");
             assert_eq!(note.heading_path(tasks[3].line), ["Sprint"]);
         }
+    }
+
+    #[test]
+    fn subtree_includes_continuations_and_crosses_plain_items_but_not_siblings() {
+        let text = "- [ ] Dinner\n  details\n  - Menu\n    1. [ ] Dessert\n       recipe\n\n  More details\n\n- [ ] Later\n# Next\n- [ ] Independent";
+        let note = Structure::parse(text);
+        assert_eq!(
+            note.tasks
+                .iter()
+                .map(|t| (t.line, t.end_line, t.parent_line))
+                .collect::<Vec<_>>(),
+            [(1, 7, None), (4, 5, Some(1)), (9, 9, None), (11, 11, None)]
+        );
+        let start = note.tasks[0].line;
+        let end = note.tasks[0].end_line;
+        let bytes = note.bytes(crate::Lines { start, end }, text.len()).unwrap();
+        assert_eq!(
+            &text[bytes],
+            &text[..text.find("\n\n- [ ] Later").unwrap() + 1]
+        );
     }
 
     #[test]
