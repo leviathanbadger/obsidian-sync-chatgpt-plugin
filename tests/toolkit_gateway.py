@@ -50,10 +50,14 @@ class ToolkitTest(unittest.TestCase):
         reader = self.obsidian_tools()
         self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes",
                               "list_tags", "list_properties", "resolve_link", "get_links",
-                              "get_backlinks", "get_note_context", "get_image_description", "get_video_metadata", "list_tasks", "list_changes"},
+                              "get_backlinks", "get_note_context", "get_image_description", "get_video_metadata", "list_tasks", "list_changes",
+                              "list_comment_changes", "list_media_changes"},
                              set(reader))
         self.assertLessEqual({"phrase", "tags", "properties", "exclude", "since", "before", "folder"},
                              set(reader["search_notes"]["inputSchema"]["properties"]))
+        for name, key in (("create_comment", "idempotency_key"), ("list_comments", "snapshot"),
+                          ("get_comment", "expected_version"), ("get_note_info", "analysis_snapshot")):
+            self.assertIn(key, reader[name]["inputSchema"]["properties"])
         expected = list(reader) + [
             "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
             "kubectl_scale", "list_api_resources", "ping",
@@ -64,6 +68,7 @@ class ToolkitTest(unittest.TestCase):
                                "clientInfo": {"name": "toolkit-test", "version": "1"}}),
             (None, "notifications/initialized", {}),
             (2, "tools/list", {}),
+            (6, "tools/call", {"name": "get_comment", "arguments": {}}),
             (3, "tools/call", {"name": "echo_probe", "arguments": {"nonce": nonce}}),
             (4, "tools/call", {"name": "kubectl_get", "arguments": {
                 "resourceType": "deployments", "namespace": "kube-system",
@@ -109,6 +114,10 @@ raise SystemExit(toolkit_gateway.main())
                         break
                 self.assertNotIn("error", reply.keys())
                 result = reply["result"]
+                if request_id == 6:
+                    self.assertTrue(result.get("isError"))
+                    self.assertIn("invalid_field", json.dumps(result))
+                    continue
                 self.assertFalse(result.get("isError", False))
                 if request_id == 1:
                     self.assertEqual("events" in result["capabilities"], events)
@@ -128,6 +137,16 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertTrue(nonce in str(result))
                 elif request_id == 4:
                     self.assertTrue("coredns" in str(result).lower())
+        if events:
+            sys.path.insert(0, str(ROOT / "tools"))
+            import gateway_schema
+            import note_events
+            from unittest.mock import patch
+            with patch.object(note_events, "DATABASE", Path(folder) / "notes.sqlite"), note_events.store() as data:
+                receipt = data["tools_list"]
+            self.assertEqual(receipt["count"], len(expected))
+            self.assertIn(f"matching reader schemas {len(reader)}/{len(reader)}",
+                          gateway_schema.describe(receipt, reader))
 
 
 if __name__ == "__main__":

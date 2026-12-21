@@ -17,6 +17,7 @@ import event_delivery as worker
 import event_probe
 import event_relay as relay
 import event_store
+import gateway_schema
 import note_changes as notes
 import note_events as events
 from event_webhook import CallbackError
@@ -105,6 +106,29 @@ class Lifecycle(Fixture):
         self.assertFalse(relay.active())
         self.assertIn("error", events.rpc("events/subscribe", request()))
         self.verify.assert_not_called()
+
+    def test_schema_receipt_compares_inputs_and_expires_on_reattach(self):
+        tool = dict(name="read", description="synthetic sensitive example",
+                    inputSchema={"properties": {"snapshot": {"type": "string"}}})
+        self.assertEqual(gateway_schema.fingerprints([dict(tool, outputSchema={"maximum": 1.0})]),
+                         gateway_schema.fingerprints([dict(tool, outputSchema={"maximum": 1})]))
+        gateway_schema.record(dict(tools=[tool, dict(name="other")]))
+        with events.store() as data:
+            receipt = data["tools_list"]
+        self.assertNotIn("sensitive", json.dumps(receipt))
+        self.assertNotIn("snapshot", json.dumps(receipt))
+        describe = gateway_schema.describe
+        self.assertIn("matching reader schemas 1/1", describe(receipt, {"read": tool}))
+        diff = describe(receipt, {"read": dict(tool, inputSchema={}), "new": dict(name="new")})
+        self.assertIn("Missing from Gateway: new", diff)
+        self.assertIn("Different on Gateway: read", diff)
+        for extra, continuation in [({"nextCursor": "more"}, False), ({}, True)]:
+            gateway_schema.record(dict(tools=[tool], **extra), continuation)
+            with events.store() as data:
+                self.assertIn("partial page", describe(data["tools_list"], {"read": tool}))
+        events.attached()
+        with events.store() as data:
+            self.assertNotIn("tools_list", data)
 
     def test_reject_invalid_event_filters_before_read_or_challenge(self):
         for name, args in [

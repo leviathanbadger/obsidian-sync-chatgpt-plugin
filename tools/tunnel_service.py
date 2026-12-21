@@ -69,7 +69,7 @@ def request(port, method, path, body=None):
 COMMENT_MUTATIONS = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
 
 
-def reader_schema():
+def reader_tools():
     # The local reader supports stateless JSON discovery. No vault contents are read.
     try:
         data = request(8765, "POST", "/mcp", json.dumps({
@@ -86,9 +86,16 @@ def reader_schema():
             for name, tool in by_name.items()
         ):
             return None
-        return hashlib.sha256(json.dumps(by_name, sort_keys=True).encode()).hexdigest()
+        return by_name
     except (OSError, http.client.HTTPException, KeyError, ValueError, TypeError, AttributeError):
         return None
+
+
+def reader_schema():
+    tools = reader_tools()
+    if tools:
+        return hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest()
+    return None
 
 
 def ready():
@@ -247,6 +254,8 @@ def main():
         age = max(0, int(time.time()) - data["updated"])
         state = data["state"] if age < 60 else "stale"
         print(f"Worker {state} (last update {age}s ago). Tunnel ready: {ready()}")
+        import gateway_schema
+        gateway_schema.report(reader_tools)
 
 
 if __name__ == "__main__":

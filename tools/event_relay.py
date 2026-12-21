@@ -7,6 +7,7 @@ from threading import Event, Lock, Thread
 
 import event_probe as probe
 import event_delivery
+import gateway_schema
 import note_events
 from event_contracts import CATALOG
 
@@ -84,7 +85,9 @@ def relay(command, env):
                         send(encode(dict(jsonrpc="2.0", id=message["id"], **handled)))
                     continue
                 if message.get("method") in ("initialize", "tools/list") and "id" in message:
-                    pending[message["id"]] = message["method"]
+                    params = message.get("params")
+                    continued = isinstance(params, dict) and bool(params.get("cursor"))
+                    pending[message["id"]] = (message["method"], continued)
                 process.stdin.write(raw)
                 process.stdin.flush()
         finally:
@@ -97,13 +100,19 @@ def relay(command, env):
             Thread(target=event_delivery.run, args=(stop,), daemon=True).start()
         Thread(target=input_loop, daemon=True).start()
         for raw in process.stdout:
+            discovery = None
             if pending:
                 response = json.loads(raw)
                 if "method" not in response and "id" in response:
-                    method = pending.pop(response["id"], None)
-                    if method:
+                    request = pending.pop(response["id"], None)
+                    if request:
+                        method, continued = request
                         augment(method, response)
                         raw = encode(response)
+                        if method == "tools/list":
+                            discovery = response.get("result")
             send(raw)
+            if discovery is not None:
+                gateway_schema.record(discovery, continued)
         stop.set()
         return process.wait()

@@ -47,6 +47,7 @@ def attached():
         if data:
             data["attached"] = iso(time.time())
             data["discovered"] = False
+            data.pop("tools_list", None)
 
 
 def catalog():

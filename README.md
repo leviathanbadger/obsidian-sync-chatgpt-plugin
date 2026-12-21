@@ -1774,10 +1774,29 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
    automatic reload and check status. Allow about a minute after deployment.
    With the foreground launcher, press **Ctrl+C** and
    [start it again](#restart-an-existing-setup) once the reader is ready.
-3. Refresh the existing connection in ChatGPT and start a new chat. Check
-   that `resolve_link`, `get_links`, `get_backlinks` and `get_note_context`
-   are available. Try following a link in a synthetic note, then verify
-   that its target lists the source as a backlink.
+3. [Refresh the existing connection](https://developers.openai.com/plugins/deploy/connect-chatgpt)
+   in ChatGPT and check the advertised metadata. In a new chat check for
+   `list_comment_changes` and `list_media_changes`, plus `idempotency_key` on
+   `create_comment`, `snapshot` on `list_comments`, `expected_version` on
+   `get_comment` and `analysis_snapshot` on `get_note_info`. Tool counts alone
+   cannot identify which version a chat sees.
+
+With the [vault event relay](docs/note-events.md) enabled, run
+`python -I -B tools/tunnel_service.py status` before and after Refresh.
+The last `tools/list` line reports the UTC time and total tool count
+forwarded by this relay. It compares the descriptions and input/output
+schemas of the Obsidian tools in that response against the current reader.
+It lists missing or different reader tools. Kubernetes and the optional
+probe count toward the total only. The relay stores tool names and hashes
+in its encrypted local database. A new relay clears the previous receipt.
+
+A full match confirms what the Gateway sent to the tunnel client. It cannot
+confirm what ChatGPT saved or made available to a particular conversation.
+An unchanged timestamp means the relay observed no new tool list. Event
+discovery and a successful tool call are separate from tool discovery. If
+the Gateway is missing tools, reload the service and compare again after
+Refresh. If the timestamp advances and schemas match, check the selected
+connection and any workspace restrictions before investigating client caching.
 
 The tunnel ID, profile and Kubernetes allowlist stay the same.
 
