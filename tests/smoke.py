@@ -553,6 +553,22 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(tasks[1]["status"], "custom")
         self.assertIsNone(tasks[2]["due"])
         self.assertEqual(tasks[0]["heading_path"], ["Sprint", "Next"])
+        self.assertEqual([(t["parent_line"], t["depth"], t["child_count"], t["end_line"]) for t in tasks],
+                         [(None, 0, 1, 8), (6, 1, 1, 8), (7, 2, 0, 8)])
+        self.assertTrue(all(t["heading_line"] == 5 for t in tasks))
+        pin = dict(path=daily, revision=tasks[0]["revision"])
+        outline = read("get_outline", **pin)
+        self.assertEqual([(h["start_line"], h["direct_end_line"], h["direct_task_count"])
+                          for h in outline["headings"]], [(4, 4, 0), (5, 11, 3)])
+        self.assertEqual(read("list_tasks", **pin, heading_path=["Next"])["tasks"], tasks)
+        self.assertEqual(read("list_tasks", heading_path=["Sprint", "Next"], depth=0)["tasks"], [tasks[0]])
+        self.assertEqual(read("list_tasks", **pin, heading_line=4, include_subheadings=False)["tasks"], [])
+        self.assertEqual(read("list_tasks", **pin, heading_line=5, parent_line=6)["tasks"], [tasks[1]])
+        self.assertEqual(read("list_tasks", **pin, parent_line=6, include_descendants=True)["tasks"], tasks[1:])
+        group = read("read_section", **pin, start_line=tasks[0]["line"], end_line=tasks[0]["end_line"])
+        self.assertIn("Ask for feedback", group["content"])
+        self.assertIn("Follow up", group["content"])
+        self.assertNotIn("code", group["content"])
         due, = read("list_tasks", status="open", folder="Daily Notes", tags=["TEAM", "#work"], **week)["tasks"]
         self.assertEqual(due, tasks[0])
         self.assertEqual(read("list_tasks", tags=["work"], include_subtags=False)["tasks"], [])
@@ -564,7 +580,12 @@ class LocalMcp(unittest.TestCase):
         for args in [dict(path="../X.md"), dict(folder=".hidden"), dict(limit=0),
                      dict(status="custom", marker="X"), dict(start_date="2024-02-30"),
                      dict(start_date="2024-01-02", end_date="2024-01-01"),
-                     dict(cursor=first["next_cursor"]), dict(update=True)]:
+                     dict(cursor=first["next_cursor"]), dict(update=True),
+                     dict(path=daily, cursor=first["next_cursor"], depth=0),
+                     dict(path=daily, cursor=first["next_cursor"], heading_path=["Next"]),
+                     dict(**pin, parent_line=5), dict(**pin, heading_line=6),
+                     dict(path=daily, parent_line=6), dict(**pin, heading_path=[]),
+                     dict(**pin, heading_line=4, heading_path=["Sprint"])]:
             self.assertTrue(call("list_tasks", vault="Example", **args)["isError"])
         for args in [dict(cursor="invalid"), dict(cursor=first["next_cursor"]), dict(limit=51)]:
             self.assertTrue(call("list_changes", vault="Example", **args)["isError"])
@@ -586,6 +607,7 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(changed[daily]["previous_revision"], due["revision"])
         self.assertEqual(changed[moved]["kind"], "removed")
         self.assertFalse(read("list_tasks", path=daily, status="open")["tasks"])
+        self.assertTrue(call("list_tasks", vault="Example", **pin, parent_line=6)["isError"])
         self.assertTrue(call("list_tasks", vault="Example", path=daily, cursor=first["next_cursor"])["isError"])
 
     def check_links(self, call, vault):
@@ -870,6 +892,7 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(revision, "sha256:" + hashlib.sha256(text.encode()).hexdigest())
         self.assertEqual(outline["headings"][1], {
             "title": "Review", "level": 2, "parent_line": 1, "start_line": 2, "end_line": 7,
+            "direct_end_line": 5, "direct_task_count": 0,
         })
         more = read("get_outline", offset=outline["next_offset"], revision=revision)
         self.assertEqual([h["title"] for h in more["headings"]], ["Detail", "Review", "Final"])

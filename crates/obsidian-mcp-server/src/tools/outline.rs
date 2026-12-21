@@ -50,6 +50,10 @@ struct Heading {
     /// Starting line of the parent heading, or null for a root.
     parent_line: Option<usize>,
     start_line: usize,
+    /// Last line before the next heading, excluding subsections. May equal start_line.
+    direct_end_line: usize,
+    /// Checkboxes in this section including subtasks, excluding subsections.
+    direct_task_count: usize,
     /// Last line of the section, including its descendants.
     end_line: usize,
 }
@@ -123,7 +127,10 @@ impl GetOutline {
         let mut remaining = 256 * 1024usize;
         for i in offset..end {
             if let Some(h) = doc.headings.get(i) {
+                let direct = doc.direct_section(i);
                 page.headings.push(Heading {
+                    direct_end_line: direct.end,
+                    direct_task_count: doc.tasks_in(direct).len(),
                     level: h.level,
                     title: h.title.clone(),
                     parent_line: h.parent.map(|p| doc.headings[p].lines.start),

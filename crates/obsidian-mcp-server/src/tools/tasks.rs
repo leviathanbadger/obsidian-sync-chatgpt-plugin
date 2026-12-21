@@ -17,6 +17,24 @@ pub(crate) struct ListTasks {
     marker: Option<char>,
     /// Exact Markdown note, useful for daily reviews.
     path: Option<String>,
+    /// Pin the indexed revision of path. Required with heading_line or parent_line.
+    revision: Option<String>,
+    /// Exact case-sensitive titles like read_section. One title matches at any level.
+    /// Longer paths start at the root. All matching sections are included.
+    #[schemars(length(min = 1, max = 6))]
+    heading_path: Option<Vec<String>>,
+    /// Select one heading by get_outline start_line instead of heading_path. Requires path and revision.
+    #[schemars(range(min = 1))]
+    heading_line: Option<usize>,
+    /// Include subsections of a selected heading (default true). Independent of checkbox nesting.
+    include_subheadings: Option<bool>,
+    /// Direct children of this checkbox line in path and revision. The parent itself is excluded.
+    #[schemars(range(min = 1))]
+    parent_line: Option<usize>,
+    /// With parent_line, return all levels below it instead of direct children only.
+    include_descendants: Option<bool>,
+    /// Exact number of ancestor checkboxes. Zero selects top-level tasks.
+    depth: Option<usize>,
     /// Vault-relative folder including descendants.
     folder: Option<String>,
     /// Require every tag on the task line or in frontmatter. Leading # is optional.
@@ -56,6 +74,13 @@ impl ListTasks {
             status: self.status,
             marker: self.marker,
             path: self.path,
+            revision: self.revision,
+            heading_path: self.heading_path,
+            heading_line: self.heading_line,
+            include_subheadings: self.include_subheadings,
+            parent_line: self.parent_line,
+            include_descendants: self.include_descendants.unwrap_or(false),
+            depth: self.depth,
             folder: self.folder,
             tags: self.tags.unwrap_or_default(),
             include_subtags: self.include_subtags.unwrap_or(true),

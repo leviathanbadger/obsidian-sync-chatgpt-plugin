@@ -40,6 +40,33 @@ confirmation dialog is an authorization boundary.
 | W3 | `set_task_state` for one identified checkbox. | Match path, heading, line context, revision and prior marker. Preview the one-character change. Preserve custom statuses unless explicitly mapped. No bulk changes. |
 | W4 | Optional creation through a locally reviewed template workflow. | Pass the engine-specific checks below on every syncing device first. Keep disabled if completion or side effects cannot be verified. |
 
+### Locating tasks and sections for a future writer
+
+The [read-only task API](../README.md#find-tasks) supplies revision-scoped
+locations. These are proposals for a future editor. The reader has no task
+write handlers.
+
+1. Resolve a destination with `get_outline`. For an existing category, pin
+   the heading's `start_line`, the note path and revision. A title path can
+   match several sections. Require one explicit line in that case.
+   `direct_end_line` bounds the content before the next heading, including
+   when `direct_task_count` is zero. Inspect the source for a valid insertion
+   point within that boundary. Never append blindly after a child section.
+2. If the category is missing, preview section creation as an explicit
+   operation with a selected parent heading or note root, level, literal
+   title and sibling position. Do not infer a missing section from an empty
+   filtered task list. Do not run templates.
+3. Address a checkbox by vault, path, revision and `line`. To nest a new
+   task, use that same location as its parent. For an update or completion,
+   check the actual marker and preserve unaffected text. For moves or removal,
+   inspect the full `line` through `end_line` source, including non-task items,
+   continuations, and descendants hidden by filters or pagination.
+4. Reparse the actual source before editing. Reject a target inside the
+   moving subtree or ambiguous list boundaries. Preserve tabs, quotes, list
+   markers and line endings. Preview every affected line, including proposed
+   indentation changes, then reparse the result to verify the intended
+   parentage and unaffected siblings. Return fresh locations after approval.
+
 ### One approved change
 
 1. Resolve a logical destination such as `inbox` from local policy. The caller

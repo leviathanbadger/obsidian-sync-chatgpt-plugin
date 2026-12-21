@@ -53,7 +53,7 @@ of `python` so the hidden prompt can read from the console.
 | `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
 | `get_backlinks` | `{"vault":"Example","path":"Notes/Plan.md"}` | References to a note or attachment, ordered by referring path and position. |
 | `get_note_context` | `{"vault":"Example","path":"Notes/Plan.md","limit":5}` | An excerpt and direct neighbors with incoming, outgoing or mutual links. |
-| `list_tasks` | `{"vault":"Example","status":"open","folder":"Projects","tags":["work"]}` | Checkboxes with original markers, dates, headings, lines and source revisions. |
+| `list_tasks` | `{"vault":"Example","status":"open","heading_path":["Tasks","Home"]}` | Checkboxes by section or parent, with hierarchy, dates, source ranges and revisions. |
 | `list_changes` | `{"vault":"Example"}` | Establish a checkpoint, then pass `cursor` to read later Markdown changes. |
 | `get_search_snapshot` | `{"vault":"Example","search":{"tags":["project"]}}` | Check complete saved search membership. Narrow the criteria if `overflow` is true. |
 | `list_media_changes` | `{"vault":"Example"}` | Establish a separate checkpoint for image analysis, video metadata and video analysis outcomes on notes and comments. |
@@ -438,8 +438,46 @@ example, find open tasks due in the first week of April in a project folder.
 | `done` | ✅ | `[completion:: 2024-04-07]` |
 | `cancelled` | ❌ | `[cancelled:: 2024-04-06]` |
 
+**Categories and subtasks**
+
+To find open top-level tasks in a category across daily notes, try
+
+```json
+{
+  "vault": "Example",
+  "folder": "Daily Notes",
+  "heading_path": ["Tasks", "Home"],
+  "depth": 0,
+  "status": "open"
+}
+```
+
+- `heading_path` uses the same exact, case-sensitive titles as `read_section`.
+  One title matches at any level. Two to six titles give the full path
+  from the root. All matching sections contribute, with each task returned
+  once. Set `include_subheadings` to false for the selected section alone.
+- To distinguish repeated headings, use `get_outline` and pass the note's
+  `path`, `revision` and the heading's `start_line` as `heading_line` instead
+  of `heading_path`. Each outline heading includes `direct_task_count`
+  and `direct_end_line`, excluding subsections. This also locates categories
+  that contain no checkboxes. A missing title filter yields no tasks.
+- Rows stay in source order. `depth` counts ancestor checkboxes, starting at
+  zero. `parent_line` points to the nearest enclosing checkbox through any
+  ordinary bullets. `child_count` counts direct children. These fields
+  describe the original note even when filters or paging omit relatives.
+  `heading_line` identifies the innermost heading, or is null before the first.
+- For a task at line 12, pass the row's `path`, `revision` and
+  `"parent_line":12` for its immediate children. Add
+  `"include_descendants":true` to include grandchildren and deeper levels.
+  Neither query includes the parent. Heading and checkbox nesting are independent.
+- Line selectors require both `path` and `revision`. Selecting a stale
+  indexed revision or the wrong kind of line returns an error. Refresh
+  `get_outline` or `list_tasks` to get current locations. Revisions apply
+  to the whole note. Line numbers can change after any edit.
+
 Use `path`, `revision` and one-based `line` as `start_line` with `read_section`
-for context or continuation lines. `text` covers the first line after the
+and pass `end_line` for the whole list item, including continuation lines,
+ordinary children and all subtasks. `text` covers the first line after the
 checkbox. `truncated` signals a shortened field or omitted inline image data.
 Pages default to 20 tasks and stop at 50 tasks or 256 KiB of task rows.
 Follow `next_cursor` until null, retaining the filters. An index generation

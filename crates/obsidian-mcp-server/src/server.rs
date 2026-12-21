@@ -261,10 +261,11 @@ impl Server {
     }
 
     #[tool(
-        description = "List Markdown checkbox tasks in path and line order. Filter by status, exact \
-                       marker, path, folder, tags or explicit task dates. For a daily review use \
-                       the daily note path without date filters to include undated tasks. Follow \
-                       next_cursor for more. Use line and revision with read_section.",
+        description = "List Markdown checkboxes in path and line order, with parent_line, depth, child_count \
+                       and inclusive end_line. Filter by heading_path, heading_line, parent_line, depth, status, \
+                       marker, path, folder, tags or task dates. Use get_outline for empty or duplicate headings. \
+                       For daily reviews use the note path without date filters. Follow next_cursor for more. \
+                       Use line through end_line and revision with read_section for a whole task subtree.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_tasks(
@@ -548,6 +549,7 @@ impl Server {
     #[tool(
         description = "Get a note's revision and one-based source ranges for headings, block IDs \
                        and image and video references. Follow next_offset with the same revision for more. \
+                       Headings include direct_end_line and direct_task_count even for empty sections. \
                        No image is fetched.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]

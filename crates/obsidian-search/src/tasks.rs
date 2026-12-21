@@ -1,7 +1,7 @@
 //! Task queries over the existing note structures, in path and source order.
 use crate::{Filters, Index, filters::in_folder, index::Document};
 use jiff::civil::Date;
-use obsidian_markdown::{Structure, Task};
+use obsidian_markdown::{Lines, Structure, Task};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -39,6 +39,13 @@ pub struct Query {
     pub marker: Option<char>,
     pub path: Option<String>,
     pub folder: Option<String>,
+    pub revision: Option<String>,
+    pub heading_path: Option<Vec<String>>,
+    pub heading_line: Option<usize>,
+    pub include_subheadings: Option<bool>,
+    pub parent_line: Option<usize>,
+    pub include_descendants: bool,
+    pub depth: Option<usize>,
     pub tags: Vec<String>,
     pub include_subtags: bool,
     pub date_field: Option<DateField>,
@@ -68,18 +75,115 @@ impl Query {
         {
             return Err("start_date must be on or before end_date");
         }
+        if self.heading_path.is_some() && self.heading_line.is_some() {
+            return Err("Choose heading_path or heading_line");
+        }
+        if self.heading_path.as_ref().is_some_and(|path| {
+            !(1..=6).contains(&path.len()) || path.iter().any(|title| title.trim().is_empty())
+        }) {
+            return Err("Use one to six nonblank titles from get_outline");
+        }
+        if self.include_subheadings.is_some()
+            && self.heading_path.is_none()
+            && self.heading_line.is_none()
+        {
+            return Err("include_subheadings requires heading_path or heading_line");
+        }
+        if self.revision.is_some() && self.path.is_none() {
+            return Err("revision requires an exact note path");
+        }
+        if (self.heading_line.is_some() || self.parent_line.is_some()) && self.revision.is_none() {
+            return Err("Line selectors require path and revision from get_outline or list_tasks");
+        }
+        if self.include_descendants && self.parent_line.is_none() {
+            return Err("include_descendants requires parent_line");
+        }
         let mut filters = Filters {
             folder: self.folder.take(),
             tags: std::mem::take(&mut self.tags),
             ..Default::default()
         };
         filters.validate()?;
+        if let Some((path, folder)) = self.path.as_deref().zip(filters.folder.as_deref())
+            && !in_folder(path, folder)
+        {
+            return Err("The note path must be within the selected folder");
+        }
         self.folder = filters.folder;
         self.tags = filters.tags;
         Ok(())
     }
 
+    fn selected<'a>(
+        &'a self,
+        note: &'a Structure,
+    ) -> Result<impl Iterator<Item = &'a Task>, &'static str> {
+        let parent = self
+            .parent_line
+            .map(|line| {
+                note.tasks
+                    .binary_search_by_key(&line, |t| t.line)
+                    .map(|i| &note.tasks[i])
+                    .map_err(|_| "parent_line must identify a checkbox in this revision")
+            })
+            .transpose()?;
+        if let Some((parent, depth)) = parent.zip(self.depth)
+            && (depth <= parent.depth || (!self.include_descendants && depth != parent.depth + 1))
+        {
+            return Err("depth is incompatible with this parent_line");
+        }
+        let heading = self
+            .heading_line
+            .map(|line| {
+                note.headings
+                    .binary_search_by_key(&line, |h| h.lines.start)
+                    .map(|i| note.headings[i].lines)
+                    .map_err(|_| "heading_line must identify a heading in this revision")
+            })
+            .transpose()?;
+        let whole = (heading.is_none() && self.heading_path.is_none()).then_some(Lines {
+            start: 1,
+            end: note.line_count(),
+        });
+        let ranges = self
+            .heading_path
+            .iter()
+            .flat_map(|path| note.sections(path))
+            .chain(heading)
+            .chain(whole);
+
+        // A repeated title may be nested under another match. Visit each source
+        // line once, without duplicating tasks or constructing a second tree.
+        let mut covered = 0;
+        Ok(ranges
+            .filter_map(move |lines| {
+                let lines = if self.include_subheadings == Some(false) {
+                    note.direct_section(note.heading_index(lines.start)?)
+                } else {
+                    lines
+                };
+                if lines.start <= covered {
+                    return None;
+                }
+                covered = lines.end;
+                Some(note.tasks_in(lines))
+            })
+            .flatten()
+            .filter(move |task| {
+                parent.is_none_or(|p| {
+                    if self.include_descendants {
+                        task.line > p.line && task.line <= p.end_line
+                    } else {
+                        task.parent_line == Some(p.line)
+                    }
+                })
+            }))
+    }
+
     fn matches(&self, task: &Task, note: &Structure) -> bool {
+        if self.depth.is_some_and(|depth| depth != task.depth) {
+            return false;
+        }
         if self.status.is_some_and(|s| status(task.marker) != s)
             || self.marker.is_some_and(|m| m != task.marker)
         {
@@ -115,7 +219,18 @@ impl Query {
 pub struct Item {
     pub path: String,
     pub revision: String,
+    /// One-based checkbox line. Identify a task by vault, path, revision and line.
     pub line: usize,
+    /// Inclusive end of the list item including continuations and the entire subtree.
+    pub end_line: usize,
+    /// Nearest parent checkbox in this revision, even outside this page. Null for roots.
+    pub parent_line: Option<usize>,
+    /// Number of ancestor checkboxes, independent of filtering.
+    pub depth: usize,
+    /// Direct child checkboxes before filtering or pagination.
+    pub child_count: usize,
+    /// Innermost heading's start_line from get_outline. Null before the first heading.
+    pub heading_line: Option<usize>,
     pub heading_path: Vec<String>,
     pub marker: char,
     pub status: Status,
@@ -158,6 +273,13 @@ impl Item {
             path: path.into(),
             revision: doc.metadata.revision.clone(),
             line: task.line,
+            end_line: task.end_line,
+            parent_line: task.parent_line,
+            depth: task.depth,
+            child_count: task.child_count,
+            heading_line: note
+                .heading_index(task.line)
+                .map(|i| note.headings[i].lines.start),
             heading_path: note
                 .heading_path(task.line)
                 .into_iter()
@@ -192,23 +314,36 @@ impl Index {
         query.validate()?;
         let mut items = Vec::new();
         let mut budget = 256 * 1024;
-        for id in self
+        // Resolve an exact path even for notes with no checkboxes. A stale
+        // anchor must never look like an existing empty section.
+        let target = query.path.as_ref().and_then(|path| {
+            self.docs.get_key_value(&crate::FileId {
+                vault: vault.into(),
+                path: path.clone(),
+            })
+        });
+        if let Some(expected) = &query.revision
+            && target.is_none_or(|(_, doc)| doc.metadata.revision != *expected)
+        {
+            return Err("Revision mismatch or note missing. Refresh get_outline or list_tasks.");
+        }
+        let all = self
             .corpora
             .get(vault)
+            .filter(|_| query.path.is_none())
             .into_iter()
             .flat_map(|c| &c.task_files)
-        {
-            if query.path.as_ref().is_some_and(|p| p != &id.path)
-                || query
-                    .folder
-                    .as_ref()
-                    .is_some_and(|f| !in_folder(&id.path, f))
+            .map(|id| (id, &self.docs[id]));
+        for (id, doc) in target.into_iter().chain(all) {
+            if query
+                .folder
+                .as_ref()
+                .is_some_and(|f| !in_folder(&id.path, f))
             {
                 continue;
             }
-            let doc = &self.docs[id];
             let note = doc.metadata.structure.as_ref().unwrap();
-            for task in &note.tasks {
+            for task in query.selected(note)? {
                 if !query.matches(task, note) {
                     continue;
                 }
@@ -283,6 +418,177 @@ mod tests {
             path: "Work/A.md".into(),
         });
         assert!(index.tasks("A", query(), 0, 5).unwrap().0.is_empty());
+    }
+
+    #[test]
+    fn headings_match_at_any_level_or_by_full_path_and_preserve_tree_links() {
+        let mut index = Index::default();
+        let text = concat!(
+            "- [ ] Before\n## Tasks\n### Home\n- [x] Dinner\n\t- [ ] Dessert\n",
+            "\t\t- [ ] Buy fruit\n\t- [ ] Plates\n#### Home\n- [ ] Errands\n",
+            "### Work\n- [ ] Email\n## Other\n### Home\n- [ ] Visit\n## Empty\n",
+        );
+        index.insert(
+            FileId {
+                vault: "A".into(),
+                path: "Plan.md".into(),
+            },
+            text.into(),
+        );
+        let lines = |q| {
+            index
+                .tasks("A", q, 0, 50)
+                .unwrap()
+                .0
+                .iter()
+                .map(|t| t.line)
+                .collect::<Vec<_>>()
+        };
+        let heading = |titles: &[&str]| Query {
+            heading_path: Some(titles.iter().map(|s| s.to_string()).collect()),
+            ..Default::default()
+        };
+        assert_eq!(lines(heading(&["Home"])), [4, 5, 6, 7, 9, 14]);
+        assert_eq!(lines(heading(&["Tasks", "Home"])), [4, 5, 6, 7, 9]);
+        assert!(lines(heading(&["Tasks", "home"])).is_empty());
+        assert_eq!(
+            lines(Query {
+                include_subheadings: Some(false),
+                ..heading(&["Tasks", "Home"])
+            }),
+            [4, 5, 6, 7]
+        );
+        assert_eq!(
+            lines(Query {
+                depth: Some(0),
+                ..Default::default()
+            }),
+            [1, 4, 9, 11, 14]
+        );
+        let (page, more) = index
+            .tasks(
+                "A",
+                Query {
+                    status: Some(Status::Open),
+                    ..heading(&["Home"])
+                },
+                0,
+                1,
+            )
+            .unwrap();
+        assert!(more);
+        let child = &page[0];
+        assert_eq!(
+            (child.line, child.end_line, child.depth, child.child_count),
+            (5, 6, 1, 1)
+        );
+        assert_eq!((child.heading_line, child.parent_line), (Some(3), Some(4)));
+        let pinned = || Query {
+            path: Some(child.path.clone()),
+            revision: Some(child.revision.clone()),
+            ..Default::default()
+        };
+        assert_eq!(
+            lines(Query {
+                heading_line: Some(13),
+                ..pinned()
+            }),
+            [14]
+        );
+        assert!(
+            lines(Query {
+                heading_line: Some(15),
+                ..pinned()
+            })
+            .is_empty()
+        );
+        assert_eq!(
+            lines(Query {
+                parent_line: Some(4),
+                ..pinned()
+            }),
+            [5, 7]
+        );
+        assert_eq!(
+            lines(Query {
+                parent_line: Some(4),
+                include_descendants: true,
+                ..pinned()
+            }),
+            [5, 6, 7]
+        );
+        assert_eq!(
+            lines(Query {
+                parent_line: Some(4),
+                include_descendants: true,
+                depth: Some(2),
+                ..pinned()
+            }),
+            [6]
+        );
+        for invalid in [
+            Query {
+                heading_line: Some(4),
+                ..pinned()
+            },
+            Query {
+                parent_line: Some(3),
+                ..pinned()
+            },
+            Query {
+                parent_line: Some(4),
+                depth: Some(0),
+                ..pinned()
+            },
+            Query {
+                heading_line: Some(3),
+                heading_path: Some(vec!["Home".into()]),
+                ..pinned()
+            },
+            Query {
+                heading_line: Some(3),
+                revision: None,
+                ..pinned()
+            },
+            Query {
+                parent_line: Some(4),
+                path: None,
+                ..pinned()
+            },
+            Query {
+                include_descendants: true,
+                ..pinned()
+            },
+            Query {
+                include_subheadings: Some(false),
+                ..pinned()
+            },
+            heading(&[]),
+            heading(&[" "]),
+            heading(&["Home"; 7]),
+        ] {
+            assert!(index.tasks("A", invalid, 0, 50).is_err());
+        }
+    }
+
+    #[test]
+    fn pinned_anchors_distinguish_missing_or_stale_notes_from_empty_sections() {
+        let mut index = Index::default();
+        let file = FileId {
+            vault: "A".into(),
+            path: "Empty.md".into(),
+        };
+        let anchor = || Query {
+            path: Some(file.path.clone()),
+            revision: Some(obsidian_vaults::content_revision("# Empty")),
+            heading_line: Some(1),
+            ..Default::default()
+        };
+        assert!(index.tasks("A", anchor(), 0, 50).is_err());
+        index.insert(file.clone(), "# Empty".into());
+        assert!(index.tasks("A", anchor(), 0, 50).unwrap().0.is_empty());
+        index.insert(file.clone(), "# New\n- [ ] Another".into());
+        assert!(index.tasks("A", anchor(), 0, 50).is_err());
     }
 
     #[test]
