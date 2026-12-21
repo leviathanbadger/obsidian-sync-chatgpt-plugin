@@ -51,7 +51,7 @@ class ToolkitTest(unittest.TestCase):
         self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes",
                               "list_tags", "list_properties", "resolve_link", "get_links",
                               "get_backlinks", "get_note_context", "get_image_description", "get_video_metadata", "list_tasks", "list_changes",
-                              "list_comment_changes", "list_media_changes"},
+                              "list_comment_changes", "list_media_changes", "list_task_changes"},
                              set(reader))
         self.assertLessEqual({"phrase", "tags", "properties", "exclude", "since", "before", "folder"},
                              set(reader["search_notes"]["inputSchema"]["properties"]))
@@ -123,15 +123,17 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertEqual("events" in result["capabilities"], events)
                 elif request_id == 5:
                     self.assertEqual([event["name"] for event in result["events"]],
-                                     ["note.changed", "daily_note.changed", "property.changed", "comment.changed",
+                                     ["note.changed", "daily_note.changed", "property.changed", "task.changed", "comment.changed",
                                       "sync.status_changed", "image.processing_changed",
                                       "video.processing_changed", "search.results_changed",
                                       "analysis.provider_blocked", "subscription.history_gap", "probe.task_changed"])
+                    task = next(e for e in result["events"] if e["name"] == "task.changed")
+                    self.assertTrue({"heading_path", "depth", "marker", "kinds"} <= task["inputSchema"]["properties"].keys())
                     prop = next(e for e in result["events"] if e["name"] == "property.changed")
                     self.assertEqual(prop["inputSchema"]["required"], ["vault", "property"])
                     self.assertTrue({"from", "to", "kinds"} <= prop["inputSchema"]["properties"].keys())
                     for event in result["events"]:
-                        if event["name"] in ("note.changed", "daily_note.changed", "property.changed", "comment.changed",
+                        if event["name"] in ("note.changed", "daily_note.changed", "property.changed", "task.changed", "comment.changed",
                                              "image.processing_changed", "video.processing_changed",
                                              "search.results_changed"):
                             field = event["inputSchema"]["properties"]["days_ahead"]

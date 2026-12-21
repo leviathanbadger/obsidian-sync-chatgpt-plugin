@@ -6,6 +6,7 @@ import unicodedata
 import note_changes as notes
 from event_batch import MAX_BATCH
 
+TASK = "task.changed"
 PROPERTY = "property.changed"
 COMMENT = "comment.changed"
 SYNC = "sync.status_changed"
@@ -14,7 +15,7 @@ VIDEO = "video.processing_changed"
 SEARCH = "search.results_changed"
 PROVIDER = "analysis.provider_blocked"
 GAP = "subscription.history_gap"
-SOURCES = [notes.NAME, notes.DAILY, PROPERTY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
+SOURCES = [notes.NAME, notes.DAILY, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
 ORIGINS = ["note_text", "comment_text", "note_media_analysis", "comment_media_analysis",
            "note_video_metadata", "comment_video_metadata"]
 # Keep each set aligned with the outcomes emitted by the reader's queues.
@@ -29,6 +30,8 @@ PROVIDER_REASONS = {
 PROVIDERS = list(PROVIDER_REASONS)
 BLOCK_REASONS = sorted(set().union(*PROVIDER_REASONS.values()))
 GAP_REASONS = ["cursor_expired", "delivery_failed", "search_overflow", "callback_revoked"]
+TASK_KINDS = ["added", "updated", "completed", "reopened", "moved", "removed"]
+TASK_STATUSES = ["open", "completed", "custom"]
 PROPERTY_KINDS = ["added", "updated", "removed"]
 PROPERTY_TYPES = ["null", "boolean", "number", "string", "array", "object"]
 COMMENT_KINDS = ["created", "updated", "pending_rename", "renamed", "orphaned", "reattached", "deleted"]
@@ -49,7 +52,7 @@ LOCATION = {key: notes.EVENT["inputSchema"]["properties"][key] for key in ("path
 # Register note paths in preference order to opt an event into daily filtering.
 PATH_FIELDS = {
     notes.NAME: ("path", "previous_path"), notes.DAILY: ("path",),
-    PROPERTY: ("path", "previous_path"),
+    PROPERTY: ("path", "previous_path"), TASK: ("path", "previous_path"),
     COMMENT: ("new_path", "old_path"), IMAGE: ("path",), VIDEO: ("path",), SEARCH: ("path",),
 }
 # Today plus 30 days fits in one list_daily_notes page.
@@ -145,6 +148,11 @@ def delivery_options(event):
                 payloadSchema=dict(row, properties=row["properties"] | output))
 
 
+LINE = {"type": "integer", "minimum": 1}
+DEPTH = {"type": "integer", "minimum": 0, "description": "Checkbox nesting depth. Zero selects roots."}
+MARKER = {"type": "string", "minLength": 1, "maxLength": 1, "description": "Exact checkbox character, including a space for open."}
+
+
 EVENTS = tuple(map(delivery_options, (
     notes.EVENT, notes.DAILY_EVENT,
     contract(
@@ -160,6 +168,20 @@ EVENTS = tuple(map(delivery_options, (
         {"previous_path": TEXT, "revision": TEXT, "previous_revision": TEXT,
          "previous_type": choices(PROPERTY_TYPES), "current_type": choices(PROPERTY_TYPES)},
         required_inputs=("property",),
+    ),
+    contract(
+        TASK, "Checkbox changes in indexed Markdown, including nested tasks. Matches either heading or note path on moves. "
+        "Status, marker and depth select the resulting task or the former task for removal. No task text. "
+        "Use list_tasks for current details. Cross-note moves count as removal and addition.",
+        {**LOCATION, "kinds": selection(TASK_KINDS), "status": choices(TASK_STATUSES), "marker": MARKER,
+         "depth": DEPTH, "heading_path": {"type": "array", "items": LITERAL, "minItems": 1, "maxItems": 6,
+             "description": "One exact title anywhere or a case-sensitive root-to-section path from get_outline."},
+         "include_subheadings": {**FLAG, "description": "Default true. Requires heading_path."}},
+        {"kind": choices(TASK_KINDS), "path": TEXT, "line": LINE, "end_line": LINE, "depth": DEPTH,
+         "marker": MARKER, "status": choices(TASK_STATUSES)},
+        {"previous_path": TEXT, "revision": TEXT, "previous_revision": TEXT, "heading_line": LINE,
+         "parent_line": LINE, "previous_line": LINE, "previous_heading_line": LINE, "previous_depth": DEPTH,
+         "previous_parent_line": LINE, "previous_marker": MARKER, "previous_status": choices(TASK_STATUSES)},
     ),
     contract(
         COMMENT, "Comment creation, updates, moves, orphans and deletions. Matches either path. "
@@ -268,9 +290,37 @@ def check_search(search):
             raise InvalidFilter("search.exclude_tags rules out a required tag. Check include_subtags.")
 
 
+def validate_task(args):
+    if "heading_path" in args:
+        path = args["heading_path"]
+        if (not isinstance(path, list) or not 1 <= len(path) <= 6
+                or any(not isinstance(s, str) or not s.strip() or len(s) > 512 for s in path)):
+            raise InvalidFilter("Use heading_path with one to six nonblank titles of at most 512 characters.")
+    if "include_subheadings" in args and ("heading_path" not in args or type(args["include_subheadings"]) is not bool):
+        raise InvalidFilter("include_subheadings requires a boolean and a heading_path.")
+    if "depth" in args and (type(args["depth"]) is not int or args["depth"] < 0):
+        raise InvalidFilter("Use a nonnegative integer depth, starting at zero for root tasks.")
+    if "status" in args and args["status"] not in TASK_STATUSES:
+        raise InvalidFilter("Use status open, completed or custom.")
+    if "marker" in args:
+        marker = args["marker"]
+        if not isinstance(marker, str) or len(marker) != 1 or unicodedata.category(marker) in ("Cc", "Cs"):
+            raise InvalidFilter("Use a single checkbox marker.")
+        status = "open" if marker == " " else "completed" if marker in "xX" else "custom"
+        if args.get("status", status) != status:
+            raise InvalidFilter("The task marker must agree with status.")
+        return status
+    return args.get("status")
+
+
 def check_combinations(name, args):
     if name == SEARCH:
         check_search(args["search"])
+    elif name == TASK:
+        status = validate_task(args)
+        outcomes = {"completed": "completed", "reopened": "open"}
+        if status and all(outcomes.get(k, status) != status for k in args["kinds"]):
+            raise InvalidFilter("Selected task kinds cannot produce that status or marker.")
     elif name == PROPERTY:
         possible = set(args["kinds"])
         if "from" in args:
@@ -344,13 +394,15 @@ def filters(args, name, *, remove=False):
     if "media_index" in args and (type(args["media_index"]) is not int or args["media_index"] < 0):
         raise ValueError("Invalid media index")
     for key, field in fields.items():
-        if field["type"] == "array":
+        if field["type"] == "array" and key != "heading_path":
             allowed = field["items"]["enum"]
             values = args.get(key, allowed)
             if (not isinstance(values, list) or not 1 <= len(values) <= len(allowed)
                     or any(v not in allowed for v in values) or len(set(values)) != len(values)):
                 raise ValueError("Invalid selection")
             result[key] = sorted(values)
+    if remove and name == TASK:
+        validate_task(result)
     if not remove:
         check_combinations(name, result)
     return result

@@ -38,7 +38,7 @@ the `kinds` filter. This event accepts no fixed date, folder or path.
 
 ### Limit other events to daily notes
 
-The same top-level `days_ahead` argument works on `note.changed`, `property.changed`,
+The same top-level `days_ahead` argument works on `note.changed`, `task.changed`, `property.changed`,
 `comment.changed`, `image.processing_changed`, `video.processing_changed`
 and `search.results_changed`. On these events, omit it for unrestricted
 dates or set it to 0 for today only. For example, to follow new and edited
@@ -109,8 +109,8 @@ The corresponding subscription arguments are
   [change journal](../README.md#tasks-and-reviews) and matches either side of
   a move. It includes both paths, even if one lies outside the filter. An
   exact path watch stays on that path after a move.
-- A checkbox edit can produce a note modification. There are no individual
-  task events. A modification can also be unrelated to tasks.
+- A checkbox edit can also trigger `note.changed`. Subscribe to
+  [task changes](#watch-task-changes) to skip unrelated modifications.
 
 Example event data
 
@@ -132,6 +132,67 @@ Paths and revision hashes may reveal private information. The relay omits
 note text, titles, task lists, comments and media. Treat filenames as
 untrusted. Check the current revision when reading a note after delivery.
 If a note has since moved or disappeared, the old path may be unavailable.
+
+## Watch task changes
+
+Use `task.changed` for individual Markdown checkboxes, including subtasks.
+For example, to follow additions and completions under Home in today's and
+the next two daily notes, ask a Dot to subscribe with these arguments.
+
+```json
+{
+  "vault": "Example",
+  "days_ahead": 2,
+  "heading_path": ["Tasks", "Home"],
+  "kinds": ["added", "completed"],
+  "aggregate": true
+}
+```
+
+Only `vault` is required. Subscribing starts at the current scan. A newly
+indexed note reports its checkboxes as additions, even if already checked.
+A note leaving the index reports removals.
+
+| Filter | Behavior |
+|---|---|
+| `path` or `folder` | One note or a folder and descendants. Can intersect the rolling `days_ahead` window. |
+| `heading_path` | One case-sensitive title anywhere, or two to six titles from the root. Matches either side of a change. Set `include_subheadings` to false to select only the section itself. |
+| `depth` | Zero for root tasks, one for their children, etc. Omit for all depths. |
+| `status` and `marker` | As in `list_tasks`, use open, completed or custom and optionally one exact character. These and depth apply after the change, or before a removal. |
+| `kinds` | Any combination of `added`, `removed`, `completed`, `reopened`, `updated` and `moved`. Omit for all. |
+
+Checking an open or custom task with `x` or `X` reports `completed`.
+Clearing a completed checkbox reports `reopened`. Other marker changes
+and checkbox-line edits (including dates and tags) report `updated`.
+Editing continuation paragraphs, shifting line numbers or reordering
+siblings alone stays silent. The reader compares successive complete scans.
+Changes made and undone between scans can go unseen.
+
+Matching is best effort. The reader pairs matching text in the same
+section and parent chain first, preferring unchanged markers. A unique
+remaining text match can identify a change of parent, depth or heading
+as `moved`. A checkbox replaced in the same line and list position under
+the same headings and parents counts as an edit. A status or text change
+takes precedence over a simultaneous move. Repeated labels can be
+ambiguous. Moving a whole note without editing it stays silent when the
+note journal recognizes the rename. Transfers between separate notes and
+unmatched edits produce a removal and an addition.
+
+Each notification gives the note path, revision, checkbox line and end
+line, marker, status, depth and available parent and heading lines.
+Previous locations, markers, statuses and revisions help identify changes.
+For removals the location refers to `previous_revision`. Task text and
+heading titles are omitted. Use `list_tasks` with the current path and
+revision for details. Refresh the task list if that revision has changed.
+
+For polling, call `list_task_changes` with a vault and optionally the same
+heading selection. Save `next_cursor` even for empty pages. Drain while
+`has_more` is true. Keep the same headings and use `limit` from 1 to 50
+(default 20). History shares the note journal's lifetime, with a separate
+budget of 16,384 task changes per vault. A changed note exceeding 1,024
+tasks or a burst exceeding the capture budget can also invalidate a task
+cursor. After a gap, take a fresh baseline and reconcile with `list_tasks`.
+Subscribe to `subscription.history_gap` for explicit alerts.
 
 ## Watch a frontmatter property
 

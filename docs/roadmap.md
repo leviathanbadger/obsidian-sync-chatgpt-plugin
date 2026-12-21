@@ -44,12 +44,12 @@ vault. Steps 3–7 work with either desktop mounts or Headless exports.
 History depends on the selected Sync client.
 Write work can stop at local previews indefinitely.
 
-## Further event sources
+## Event sources
 
-Defer task-specific triggers until the task model is revised. For now a Dot can
-use `list_tasks` after a matching note change. Future sources could include
-comment history, media analysis completion and Sync health. Keep subscriptions
-independent and prevent feedback loops when agents create comments in response.
+[Task changes](note-events.md#watch-task-changes) use the indexed task
+hierarchy and the note journal's rename window. Note, task, property,
+comment, media, search and Sync subscriptions have independent filters
+and checkpoints. Avoid feedback loops when agents respond to comments.
 
 ## Smaller additions that reuse the same work
 

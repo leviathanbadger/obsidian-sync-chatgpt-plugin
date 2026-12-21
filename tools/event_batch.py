@@ -17,6 +17,8 @@ def action(row):
         return f"{row['media_kind']} {row['stage']} {row['status']}"
     if "source_event" in row:
         return f"{row['source_event']} history gap ({row['reason']})"
+    if "marker" in row:
+        return "task " + row["kind"]
     if "property" in row:
         return "property " + row["kind"]
     if "origin" in row:

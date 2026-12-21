@@ -115,6 +115,7 @@ def read(tool, **arguments):
         if result.get("isError"):
             expired = {"list_changes": "Invalid or expired change cursor",
                        "list_comment_changes": "Comment cursor expired",
+                       "list_task_changes": "Invalid or expired task cursor",
                        "list_media_changes": "Invalid or expired media cursor"}
             if tool in expired and expired[tool] in json.dumps(result):
                 raise ExpiredCursor

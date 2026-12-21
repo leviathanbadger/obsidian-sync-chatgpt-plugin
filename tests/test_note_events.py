@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from event_contracts import PROPERTY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
+from event_contracts import PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_paths
 import event_probe
@@ -64,6 +64,7 @@ class Lifecycle(Fixture):
         super().setUp()
         self.now = self.enterContext(patch.object(time, "time", return_value=10000))
         self.changes = []
+        self.tasks = []
         self.comments = []
         self.media = []
         self.sync = dict(vault="Example", state="synced", ready=True)
@@ -96,7 +97,7 @@ class Lifecycle(Fixture):
         if tool == "list_comments":
             self.assertEqual(options, {"limit": 1})
             return dict(change_cursor=str(len(self.comments)), comments=[{"body": "never send this"}])
-        rows = {"list_changes": self.changes, "list_comment_changes": self.comments,
+        rows = {"list_changes": self.changes, "list_task_changes": self.tasks, "list_comment_changes": self.comments,
                 "list_media_changes": self.media}[tool]
         start = len(rows) if cursor is None else int(cursor)
         end = min(start + notes.PAGE, len(rows))
@@ -147,6 +148,9 @@ class Lifecycle(Fixture):
 
     def test_reject_invalid_event_filters_before_read_or_challenge(self):
         for name, args in [
+            (TASK, dict(kinds=["renamed"])), (TASK, dict(heading_path=[])), (TASK, dict(heading_path=[" "])),
+            (TASK, dict(heading_path=["A"] * 7)), (TASK, dict(depth=False)), (TASK, dict(depth=-1)),
+            (TASK, dict(marker="\t")), (TASK, dict(marker="xx")), (TASK, dict(status="invalid")),
             (PROPERTY, {}), (PROPERTY, dict(property=" ")), (PROPERTY, dict(property="x" * 257)),
             (PROPERTY, dict(property="state", kinds=["modified"])), (PROPERTY, dict(property="state", to="a" * 32768)),
             (PROPERTY, dict(property="state", to=float("nan"))),
@@ -172,6 +176,10 @@ class Lifecycle(Fixture):
 
     def test_impossible_combinations_are_actionable_before_reader_or_challenge(self):
         conflicts = [
+            (TASK, dict(status="open", marker="x"), "marker"),
+            (TASK, dict(include_subheadings=False), "heading_path"),
+            (TASK, dict(status="completed", kinds=["reopened"]), "status"),
+            (TASK, dict(marker="-", kinds=["completed", "reopened"]), "marker"),
             (notes.NAME, dict(path="A.md", folder="B"), "folder"),
             (COMMENT, dict(max_batch_size=2), "aggregate"),
             (PROPERTY, {"property": "state", "from": None, "kinds": ["added"]}, "from"),
@@ -460,6 +468,28 @@ class Lifecycle(Fixture):
         self.assertEqual(data["delta"]["tasks"], 2)
         self.assertEqual(data["change_count"], 2)
         self.assertIn("tasks +2", data["summary"])
+
+    def test_daily_nested_tasks_keep_ordered_headings_and_omit_text(self):
+        selector = dict(heading_path=["Tasks", "Home"], include_subheadings=False)
+        self.rpc(name=TASK, days_ahead=1, marker="x", depth=1, kinds=["completed"],
+                 aggregate=True, debounce_seconds=0, **selector)
+        stamp = event_store.iso(datetime(2026, 3, 1, 12).timestamp())
+        task = dict(path="Journal/2026-03-02.md", kind="completed", line=5, end_line=5, marker="x",
+                    status="completed", depth=1, parent_line=4, previous_marker=" ", previous_status="open",
+                    observed_at=stamp, text="private", heading_path=["private"])
+        self.tasks.extend([dict(task, path="Other.md"), dict(task, depth=0), dict(task, marker="X"),
+                           dict(task, kind="added"), task, dict(task, line=6, end_line=6)])
+        self.tick()
+        self.send.assert_called_once()
+        message = self.send.call_args.args[1]
+        self.assertEqual(message["name"], TASK)
+        self.assertNotIn("private", json.dumps(message))
+        data = message["data"]
+        self.assertIn("task completed", data["summary"])
+        self.assertEqual([(c["line"], c["days_ahead"]) for c in data["changes"]], [(5, 1), (6, 1)])
+        self.assertEqual(self.subscriptions()[0]["cursor"], "6")
+        calls = [c for c in self.reader.call_args_list if c.args[0] == "list_task_changes"]
+        self.assertEqual([{k: c.kwargs[k] for k in selector} for c in calls], [selector, selector])
 
     def test_property_filters_typed_sides_and_never_delivers_values(self):
         selection = {"property": "state", "from": None, "to": {"next": ["private", False]}}
@@ -941,6 +971,8 @@ class Reader(Fixture):
             notes.page("Example", "expired")
         with self.assertRaises(notes.ExpiredCursor):
             notes.page("Example", "expired", "list_media_changes")
+        with self.assertRaises(notes.ExpiredCursor):
+            notes.page("Example", "expired", "list_task_changes")
         for name in (SYNC, IMAGE, VIDEO, PROVIDER, GAP):
             self.rpc(name=name)
         worker.tick()
@@ -1032,6 +1064,21 @@ class Reader(Fixture):
         self.assertEqual(second["changes"][0]["revision"], data["revision"])
         self.assertFalse(notes.read("list_changes", vault="Example", cursor=baseline,
                                     property_filter={**selection, "from": "false"})["changes"])
+        self.rpc("unsubscribe", name=PROPERTY, path=note.name, **selection)
+        self.send.reset_mock()
+        self.rpc(name=TASK, path=note.name, heading_path=["Tasks", "Home"], depth=1)
+        body = "# Tasks\n## Home\n- [ ] Parent\n\t- [ ] Child\n## Other\n- [ ] Parent\n\t- [ ] Unrelated\n"
+        note.write_text(body)
+        wait(lambda: received(1))
+        note.write_text(body.replace("[ ] Child", "[x] Child"))
+        wait(lambda: received(2))
+        messages = [call.args[1] for call in self.send.call_args_list]
+        self.assertEqual([m["name"] for m in messages], [TASK, TASK])
+        self.assertEqual([m["data"]["kind"] for m in messages], ["added", "completed"])
+        row = messages[-1]["data"]
+        self.assertEqual((row["line"], row["parent_line"], row["heading_line"]), (4, 3, 2))
+        self.assertEqual((row["previous_marker"], row["marker"]), (" ", "x"))
+        self.assertNotIn("Child", json.dumps(messages))
 
 
 if __name__ == "__main__":

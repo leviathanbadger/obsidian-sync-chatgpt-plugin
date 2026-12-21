@@ -56,6 +56,7 @@ of `python` so the hidden prompt can read from the console.
 | `list_tasks` | `{"vault":"Example","status":"open","heading_path":["Tasks","Home"]}` | Checkboxes by section or parent, with hierarchy, dates, source ranges and revisions. |
 | `list_changes` | `{"vault":"Example"}` | Establish a checkpoint, then pass `cursor` to read later Markdown changes. |
 | `get_search_snapshot` | `{"vault":"Example","search":{"tags":["project"]}}` | Check complete saved search membership. Narrow the criteria if `overflow` is true. |
+| `list_task_changes` | `{"vault":"Example","heading_path":["Tasks","Home"]}` | Start a checkpoint for individual checkbox changes. [Watch task changes](docs/note-events.md#watch-task-changes) for matching rules and notifications. |
 | `list_media_changes` | `{"vault":"Example"}` | Establish a separate checkpoint for image analysis, video metadata and video analysis outcomes on notes and comments. |
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
@@ -1656,7 +1657,9 @@ and recovery with `analysis.provider_blocked`, and missed notifications with
 The private Windows tunnel offers `daily_note.changed` to follow today's
 daily note in the computer's local time zone. Set [`days_ahead`](docs/note-events.md#follow-daily-notes)
 to include up to 30 upcoming days. Midnight itself is silent. The same
-optional filter works on note, property, comment, media and search events.
+optional filter works on note, task, property, comment, media and search events.
+Use [`task.changed`](docs/note-events.md#watch-task-changes) for individual
+checkbox transitions by section, nesting depth, status or marker.
 Use [`property.changed`](docs/note-events.md#watch-a-frontmatter-property)
 to follow a frontmatter key or a specific transition.
 For broader monitoring use `note.changed`. Subscribe
@@ -1835,7 +1838,7 @@ Gateway. Follow these steps for new tools and changes to existing schemas.
    [start it again](#restart-an-existing-setup) once the reader is ready.
 3. [Refresh the existing connection](https://developers.openai.com/plugins/deploy/connect-chatgpt)
    in ChatGPT and check the advertised metadata. In a new chat check for
-   `list_comment_changes` and `list_media_changes`, plus `idempotency_key` on
+   `list_task_changes`, `list_comment_changes` and `list_media_changes`, plus `idempotency_key` on
    `create_comment`, `snapshot` on `list_comments`, `expected_version` on
    `get_comment` and `analysis_snapshot` on `get_note_info`. Tool counts alone
    cannot identify which version a chat sees.

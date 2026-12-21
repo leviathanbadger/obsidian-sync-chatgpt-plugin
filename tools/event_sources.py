@@ -3,7 +3,7 @@ import time
 
 from event_paths import filter_paths, validate_daily_scope
 from event_contracts import (
-    DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS,
+    DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS, TASK,
 )
 from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
 from event_store import iso
@@ -22,6 +22,9 @@ def journal_page(name, args, cursor=None):
     if name == PROPERTY:
         selection = {k: args[k] for k in ("property", "from", "to") if k in args}
         return notes.page(args["vault"], cursor, property_filter=selection)
+    if name == TASK:
+        selection = {k: args[k] for k in ("heading_path", "include_subheadings") if k in args}
+        return notes.page(args["vault"], cursor, "list_task_changes", **selection)
     tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
     return notes.page(args["vault"], cursor, tool)
 
@@ -52,6 +55,8 @@ def baseline(name, args, *, lifetime=0):
 def matches(name, args, item):
     if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
         return False
+    if name == TASK:
+        return (item["kind"] in args["kinds"] and all(item.get(k) == args[k] for k in ("depth", "marker", "status") if k in args))
     if name in (COMMENT, PROPERTY):
         return item["kind"] in args["kinds"]
     owner = "comment" if item.get("comment_id") else "note"
