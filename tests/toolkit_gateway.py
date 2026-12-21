@@ -75,9 +75,12 @@ class ToolkitTest(unittest.TestCase):
 import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import event_probe, toolkit_gateway
+import event_probe, toolkit_gateway, note_events
+note_events.DATABASE = Path(sys.argv[2]) / 'notes.sqlite'
 event_probe.DATABASE = Path(sys.argv[2]) / "test.sqlite"
 if sys.argv[3] == "True":
+    with note_events.store() as data:
+        data.update(owner="test", subscriptions={})
     with event_probe.state() as state:
         state["until"] = int(time.time()) + 300
 raise SystemExit(toolkit_gateway.main())
@@ -110,7 +113,7 @@ raise SystemExit(toolkit_gateway.main())
                 if request_id == 1:
                     self.assertEqual("events" in result["capabilities"], events)
                 elif request_id == 5:
-                    self.assertEqual([event["name"] for event in result["events"]], ["probe.task_changed"])
+                    self.assertEqual([event["name"] for event in result["events"]], ["note.changed", "probe.task_changed"])
                 elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}

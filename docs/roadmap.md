@@ -1,6 +1,6 @@
 # Obsidian MCP roadmap
 
-**Steps 1 through 7 are implemented.** The reader reports [local freshness and note
+**Steps 1 through 8 are implemented.** The reader reports [local freshness and note
 revisions](../README.md#checking-local-freshness), [Sync observations](headless-proof.md)
 and [precise reads](../README.md#precise-reads). [Optional image descriptions](../README.md#optional-image-analysis) are available per vault.
 [Note discovery](../README.md#note-discovery) covers names, recent changes and daily ranges.
@@ -10,6 +10,7 @@ cover note metadata, vault-wide counts and combined filters.
 outgoing links, backlinks and one-hop excerpts.
 [Tasks and reviews](../README.md#tasks-and-reviews) combine checkbox queries,
 observed Markdown changes and a [weekly review](weekly-review.md).
+[Note change events](note-events.md) let a Dot react to the same journal through the Windows tunnel.
 Keep changes to real vault contents behind a separate, optional integration.
 
 See [reader performance and crate boundaries](reader-performance.md) for repeatable
@@ -34,13 +35,21 @@ The last column is the check to pass before moving on.
 | 5 | **Done — properties, tags and filtered search.** `get_note_info` includes aliases, tags and typed frontmatter. `list_tags` and `list_properties` count distinct notes. `search_notes` accepts optional folder, tag, property, time range, literal phrase and exclusion filters. | Combine filters before ranking and limiting. Distinguish nested tags from prefix collisions. Preserve natural-language results when filters are omitted. |
 | 6 | **Done — links and context.** `resolve_link`, `get_links`, `get_backlinks` and `get_note_context` cover a bounded one-hop neighborhood with excerpts. Include unresolved links, embeds and attachment references. | Follow Wiki and Markdown links, aliases, headings and blocks. Rename a target and verify both directions refresh, including formerly unresolved links. Never cross vaults. |
 | 7 | **Done — tasks and reviews.** `list_tasks` filters by status, marker, note, folder, tags and explicit dates. `list_changes` tracks observations since a checkpoint. [Weekly review](weekly-review.md) combines both tools with daily reads. | Preserve custom checkbox markers, parent headings and source lines. Ignore examples in code. After a restart, expire in-memory change cursors explicitly. |
-| 8 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
-| 9 | **Optional writes.** Follow the [limited write plan](limited-writes.md), starting with a preview and one approved append to an existing inbox. | Demonstrate a stale edit, replay, denied approval and Templater-enabled vault without unintended changes before enabling any remote write. |
+| 8 | **Implemented — [note change events](note-events.md).** The private Windows relay supports `note.changed` with vault, folder, path and change-kind filters. | Test create, edit, rename and removal on an isolated reader, then verify discovery through the Gateway. Confirm a real subscription from the intended Dot separately. |
+| 9 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
+| 10 | **Optional writes.** Follow the [limited write plan](limited-writes.md), starting with a preview and one approved append to an existing inbox. | Demonstrate a stale edit, replay, denied approval and Templater-enabled vault without unintended changes before enabling any remote write. |
 
 The [Headless sidecar](obsidian-sync.md#unattended-pilot) is available per
 vault. Steps 3–7 work with either desktop mounts or Headless exports.
 History depends on the selected Sync client.
 Write work can stop at local previews indefinitely.
+
+## Further event sources
+
+Defer task-specific triggers until the task model is revised. For now a Dot can
+use `list_tasks` after a matching note change. Future sources could include
+comment history, media analysis completion and Sync health. Keep subscriptions
+independent and prevent feedback loops when agents create comments in response.
 
 ## Smaller additions that reuse the same work
 

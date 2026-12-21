@@ -1,0 +1,147 @@
+"""Operator controls and MCP subscription lifecycle for the private Windows tunnel."""
+import argparse
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import secrets
+import sqlite3
+import sys
+import time
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from event_store import iso, state
+from event_webhook import callback, CallbackError, post, signing_key
+import note_changes as notes
+
+DATABASE = Path(__file__).resolve().parents[1] / "target" / "tunnel-probe" / "note-events.sqlite"
+LIMIT = 16
+LIFETIME = 7 * 86400
+
+
+@contextmanager
+def store():
+    with state(DATABASE) as data:
+        now = time.time()
+        subs = data.get("subscriptions", {})
+        for sid, sub in list(subs.items()):
+            if sub["expires"] <= now:
+                del subs[sid]
+            elif sub.get("rotation_until", 0) <= now:
+                sub.pop("previous_secret", None)
+                sub.pop("rotation_until", None)
+        yield data
+
+
+def enabled():
+    if not DATABASE.is_file():
+        return False
+    with store() as data:
+        return bool(data)
+
+
+def attached():
+    with store() as data:
+        if data:
+            data["attached"] = iso(time.time())
+            data["discovered"] = False
+
+
+def catalog():
+    with store() as data:
+        if data:
+            data["discovered"] = True
+            return [notes.EVENT]
+    return []
+
+
+def subscribe(params, remove=False):
+    args = notes.filters(params.get("arguments"))
+    delivery = params.get("delivery")
+    if (params.get("name") != notes.NAME or not isinstance(delivery, dict)
+            or delivery.get("mode") != "webhook"):
+        raise ValueError
+    url = delivery.get("url")
+    callback(url)
+    with store() as data:
+        if not data:
+            raise ValueError
+        # One private tunnel principal. A fresh enable gets a new identity.
+        identity = json.dumps([data["owner"], url, notes.NAME, args], sort_keys=True)
+        sid = "sub_" + hashlib.sha256(identity.encode()).hexdigest()
+        subs = data["subscriptions"]
+        if remove:
+            subs.pop(sid, None)
+            return {}
+        previous = subs.get(sid)
+        if not previous and len(subs) >= LIMIT:
+            raise ValueError
+        secret = delivery.get("secret")
+        signing_key(secret)
+        ttl = params.get("ttlMs")
+        if ttl is not None and (type(ttl) is not int or ttl < 1000):
+            raise ValueError
+        # Validate access and baseline on the reader. Never trust a caller-provided
+        # source cursor. A refresh must not skip edits or discard pending sends.
+        baseline = notes.page(args["vault"])["next_cursor"]
+        sub = previous or dict(id=sid, url=url, args=args, cursor=baseline,
+                               queue=[], gaps=0, delivered=0, failed=0, more=False)
+        old = sub.get("secret")
+        if old != secret or sub.get("verified", 0) + 300 <= time.time():
+            post(dict(id=sid, url=url, secret=secret),
+                 {"type": "verification", "challenge": secrets.token_urlsafe(32)})
+            sub["verified"] = time.time()
+        now = int(time.time())
+        expires = now + (min(ttl // 1000, LIFETIME) if ttl else LIFETIME)
+        if old and old != secret:
+            sub.update(previous_secret=old, rotation_until=now + 300)
+        sub.update(secret=secret, expires=expires)
+        subs[sid] = sub
+        return {"id": sid, "refreshBefore": iso(expires), "cursor": None, "truncated": False}
+
+
+def rpc(method, params):
+    try:
+        return {"result": subscribe(params, method == "events/unsubscribe")}
+    except CallbackError as error:
+        return {"error": {"code": -32015, "message": "Callback verification failed",
+                          "data": {"reason": str(error)}}}
+    except notes.ReaderUnavailable:
+        return {"error": {"code": -32603, "message": "Check the vault and reader freshness."}}
+    except ValueError:
+        return {"error": {"code": -32602, "message": "Invalid note subscription or limit reached."}}
+
+
+def report(data):
+    if not data:
+        print("Note events disabled.")
+        return
+    subs = list(data["subscriptions"].values())
+    print("Note events enabled | discovered:", data.get("discovered", False),
+          "| subscriptions:", len(subs), "| revoked:", data.get("revoked", 0))
+    print("Pending:", sum(len(s["queue"]) for s in subs),
+          "| delivered:", sum(s["delivered"] for s in subs),
+          "| history gaps:", sum(s["gaps"] for s in subs),
+          "| dropped:", sum(s["failed"] for s in subs))
+    print("Relay started:", data.get("attached", "never"))
+    print("Worker:", data.get("status", "idle") if subs else "idle", "| last check:", data.get("checked", "none"))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("action", choices=["enable", "status", "disable"])
+    action = parser.parse_args().action
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with store() as data:
+            if action == "enable" and not data:
+                data.update(owner=secrets.token_hex(16), subscriptions={})
+            elif action == "disable":
+                data.clear()
+            report(data)
+    except (sqlite3.Error, OSError, ValueError):
+        sys.exit("Cannot access note event state. Use the tunnel worker's Windows account.")
+
+
+if __name__ == "__main__":
+    main()

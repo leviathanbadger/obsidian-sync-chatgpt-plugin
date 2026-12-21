@@ -1581,6 +1581,14 @@ child. This leaves the local reader alone. The profile, health URL
 and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
 
+## Note change events for Dots
+
+The private Windows tunnel can advertise `note.changed` to ChatGPT. Subscribe
+to one vault and optionally filter by exact note path, folder or change kinds.
+The signed webhook contains observation metadata. Use `read_file` or
+`list_tasks` for the latest content. See the [setup and examples](docs/note-events.md)
+for activation, delivery limits, status and recovery.
+
 ## Synthetic event probe for Dots
 
 The [event probe](docs/event-probe.md) adds one temporary event and a

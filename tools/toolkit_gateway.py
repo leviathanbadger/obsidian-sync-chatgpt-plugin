@@ -49,7 +49,7 @@ def main():
             "docker", "mcp", "gateway", "run", "--profile", "chatgpt-tunnel",
             "--watch=false", "--log-calls=false", "--tools", allowed,
         ]
-        # A synthetic event can be added outside Docker for an opt-in tunnel test.
+        # Handle event subscriptions before frames reach Docker or its logs.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import event_relay
         if event_relay.active():

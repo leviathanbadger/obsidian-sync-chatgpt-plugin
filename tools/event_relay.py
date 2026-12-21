@@ -1,16 +1,19 @@
-"""Add the time-limited synthetic event at the outer stdio boundary only."""
+"""Advertise subscribed events at the private tunnel boundary, outside Docker."""
 import json
 import sqlite3
 import subprocess
 import sys
-from threading import Lock, Thread
+from threading import Event, Lock, Thread
 
 import event_probe as probe
+import event_delivery
+import note_events
+import note_changes
 
 
 def active():
     try:
-        return probe.enabled()
+        return note_events.enabled() or probe.enabled()
     except (OSError, ValueError, sqlite3.Error):
         return False
 
@@ -22,9 +25,19 @@ def local(request):
         method == "tools/call" and isinstance(params, dict) and params.get("name") == probe.TOOL
     ):
         try:
+            if method == "events/list":
+                events = note_events.catalog() if note_events.enabled() else []
+                if probe.enabled():
+                    events += probe.rpc(method, params)["result"]["events"]
+                if not events:
+                    return {"error": {"code": -32601, "message": "Events disabled"}}
+                return {"result": {"events": events}}
+            if method in ("events/subscribe", "events/unsubscribe") and isinstance(params, dict):
+                if params.get("name") == note_changes.NAME:
+                    return note_events.rpc(method, params)
             return probe.rpc(method, params)
         except Exception:
-            return {"error": {"code": -32603, "message": "Probe unavailable"}}
+            return {"error": {"code": -32603, "message": "Event service unavailable"}}
     return None
 
 
@@ -34,10 +47,11 @@ def augment(method, response):
         return
     if method == "initialize":
         result.setdefault("capabilities", {})["events"] = {}
-        with probe.state() as data:
-            if data:
-                data["initialized"] = True
-    elif method == "tools/list" and not result.get("nextCursor"):
+        if probe.enabled():
+            with probe.state() as data:
+                if data:
+                    data["initialized"] = True
+    elif method == "tools/list" and not result.get("nextCursor") and probe.enabled():
         result["tools"].append(probe.READ)
 
 
@@ -77,6 +91,10 @@ def relay(command, env):
             process.stdin.close()
 
     with subprocess.Popen(command, env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as process:
+        stop = Event()
+        if note_events.enabled():
+            note_events.attached()
+            Thread(target=event_delivery.run, args=(stop,), daemon=True).start()
         Thread(target=input_loop, daemon=True).start()
         for raw in process.stdout:
             if pending:
@@ -87,4 +105,5 @@ def relay(command, env):
                         augment(method, response)
                         raw = encode(response)
             send(raw)
+        stop.set()
         return process.wait()

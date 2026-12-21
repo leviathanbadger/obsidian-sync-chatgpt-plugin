@@ -17,6 +17,7 @@ import event_probe as probe
 import event_relay as relay
 import event_webhook as hook
 import event_store
+import note_events
 
 URL = "https://chatgpt.com/callback/test?key=fixture"
 KEY = b"synthetic" * 4
@@ -31,6 +32,7 @@ def subscription(**extra):
 class Events(unittest.TestCase):
     def setUp(self):
         folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(note_events, "DATABASE", Path(folder) / "notes.db"))
         self.enterContext(patch.object(probe, "DATABASE", Path(folder) / "test.db"))
         if os.name != "nt":
             self.enterContext(patch.object(event_store, "protect", lambda data, **kw: data))
@@ -131,13 +133,15 @@ class Events(unittest.TestCase):
 class Shutdown(unittest.TestCase):
     def test_gateway_exiting_before_client_does_not_crash_python(self):
         script = """
-import os, sys
+import os, sys, tempfile
 if os.name == "nt":
     import ctypes
     ctypes.WinDLL("kernel32").SetErrorMode(0x8003)  # Don't display crash dialogs in tests.
 sys.path.insert(0, sys.argv[1])
-from event_relay import relay
-sys.exit(relay([sys.executable, "-I", "-c", "import time; time.sleep(0.2)"], os.environ))
+from event_relay import relay, note_events
+with tempfile.TemporaryDirectory() as folder:
+    note_events.DATABASE = note_events.Path(folder) / "notes.db"
+    sys.exit(relay([sys.executable, "-I", "-c", "import time; time.sleep(0.2)"], os.environ))
 """
         with subprocess.Popen(
             [sys.executable, "-I", "-B", "-c", script, str(Path(probe.__file__).parent)],
