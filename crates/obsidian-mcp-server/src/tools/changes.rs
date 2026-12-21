@@ -16,6 +16,9 @@ pub(crate) struct ListChanges {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Observation {
+    /// Net changes in structural counts for edits. Zero can still mean content changed.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delta: Option<obsidian_search::NoteDelta>,
     /// Current path, or the former path for a removal.
     path: String,
     /// Original path for an inferred rename.
@@ -58,6 +61,7 @@ impl ListChanges {
         let mut changes = Vec::with_capacity(page.changes.len());
         for item in page.changes {
             changes.push(Observation {
+                delta: item.delta,
                 path: item.path,
                 previous_path: item.previous_path,
                 rename_basis: item.rename_basis,

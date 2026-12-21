@@ -657,6 +657,7 @@ mod tests {
         index.insert(file("A", "Anchor.md"), "replacement".into());
         let new = book.edit(create("second")).unwrap();
         let event = Change {
+            delta: None,
             path: "Anchor.md".into(),
             kind: "removed",
             previous_path: None,

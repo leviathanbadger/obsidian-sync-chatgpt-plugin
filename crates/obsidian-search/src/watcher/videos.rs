@@ -570,6 +570,40 @@ mod tests {
     }
 
     #[test]
+    fn provider_blocks_are_scoped_and_ignore_unavailable_content() {
+        let (_tmp, vaults, mut watcher, search) = super::super::tests::fixture();
+        watcher.refresh(&vaults);
+        let id = VideoId::Youtube("00000000001".into());
+        {
+            let mut state = search.state.write().unwrap();
+            enqueue(&mut state, "A", &id, Instant::now());
+            state.finish_video("A", &id, Err("authorization_or_quota"));
+        }
+        assert_eq!(
+            search.provider_blocks("A").unwrap().youtube["authorization_or_quota"],
+            1
+        );
+        assert!(search.provider_blocks("B").unwrap().youtube.is_empty());
+        {
+            let mut state = search.state.write().unwrap();
+            state.finish_video("A", &id, Ok(Some(sample())));
+            let jobs = state.videos.0.get_mut("A").unwrap();
+            jobs.analysis.enabled = true;
+            jobs.entries.get_mut(&id).unwrap().analysis.report.reason =
+                Some("daily_duration_limit");
+        }
+        let blocks = search.provider_blocks("A").unwrap();
+        assert!(blocks.youtube.is_empty());
+        assert_eq!(blocks.gemini["daily_duration_limit"], 1);
+        search
+            .state
+            .write()
+            .unwrap()
+            .finish_video("A", &id, Ok(None));
+        assert!(search.provider_blocks("A").unwrap().gemini.is_empty());
+    }
+
+    #[test]
     fn fixed_windows_isolate_vaults_and_dispatch_singletons() {
         let (_tmp, vaults, mut watcher, search) = super::super::tests::fixture();
         watcher.refresh(&vaults);

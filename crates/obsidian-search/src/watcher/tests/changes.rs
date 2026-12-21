@@ -52,6 +52,8 @@ fn journal_replays_in_path_order_across_scans_and_expires_on_restart() {
         rest.changes[1].previous_revision,
         Some(content_revision("after"))
     );
+    assert_eq!(rest.changes[0].delta.unwrap().bytes, -1);
+    assert!(rest.changes[1].delta.is_none());
     let renamed = &rest.changes[1];
     assert_eq!(renamed.previous_path.as_deref(), Some("Plan.md"));
     assert_eq!(renamed.rename_basis, Some("exact"));

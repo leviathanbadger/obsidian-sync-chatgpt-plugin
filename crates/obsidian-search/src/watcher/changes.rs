@@ -14,8 +14,39 @@ const CAPACITY: usize = 2048;
 const WINDOW: Duration = Duration::from_secs(4);
 const EXPIRED: &str = "Invalid or expired change cursor (restart, wrong vault or history expired). Reconcile current notes and start a new baseline without a cursor.";
 
+/// Net change in indexed Markdown structure, without content or field values.
+#[derive(Clone, Copy, Default, serde::Serialize, schemars::JsonSchema)]
+#[schemars(inline)]
+pub struct NoteDelta {
+    pub bytes: i64,
+    pub lines: i64,
+    pub headings: i64,
+    pub tasks: i64,
+    pub links: i64,
+    pub tags: i64,
+    pub images: i64,
+    pub videos: i64,
+}
+
+impl std::ops::Sub for NoteDelta {
+    type Output = Self;
+    fn sub(self, old: Self) -> Self {
+        Self {
+            bytes: self.bytes - old.bytes,
+            lines: self.lines - old.lines,
+            headings: self.headings - old.headings,
+            tasks: self.tasks - old.tasks,
+            links: self.links - old.links,
+            tags: self.tags - old.tags,
+            images: self.images - old.images,
+            videos: self.videos - old.videos,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Change {
+    pub delta: Option<NoteDelta>,
     pub path: String,
     pub previous_path: Option<String>,
     pub rename_basis: Option<&'static str>,
@@ -27,6 +58,7 @@ pub struct Change {
 }
 
 struct Snapshot {
+    counts: Option<NoteDelta>,
     revision: String,
     fingerprint: Option<Arc<Fingerprint>>,
     nonempty: bool,
@@ -34,6 +66,16 @@ struct Snapshot {
 
 fn snapshot(index: &Index, id: &FileId) -> Option<Snapshot> {
     index.docs.get(id).map(|doc| Snapshot {
+        counts: doc.metadata.structure.as_ref().map(|note| NoteDelta {
+            bytes: doc.text.len() as i64,
+            lines: note.line_count() as i64,
+            headings: note.headings.len() as i64,
+            tasks: note.tasks.len() as i64,
+            links: note.links.len() as i64,
+            tags: note.tags.len() as i64,
+            images: note.images.len() as i64,
+            videos: note.videos.len() as i64,
+        }),
         revision: doc.metadata.revision.clone(),
         fingerprint: doc.metadata.fingerprint.clone(),
         nonempty: !doc.text.trim().is_empty(),
@@ -175,6 +217,11 @@ impl Journal {
                         similarity: None,
                         kind,
                         observed_at,
+                        delta: before
+                            .as_ref()
+                            .and_then(|s| s.counts)
+                            .zip(after.as_ref().and_then(|s| s.counts))
+                            .map(|(old, new)| new - old),
                         previous_revision: before.map(|s| s.revision),
                         revision: after.map(|s| s.revision),
                     },
@@ -293,6 +340,7 @@ mod tests {
             journal.pending.insert(
                 id.clone(),
                 Some(Snapshot {
+                    counts: None,
                     revision: "old".into(),
                     fingerprint: None,
                     nonempty: false,
