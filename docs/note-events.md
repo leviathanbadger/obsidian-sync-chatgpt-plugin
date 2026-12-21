@@ -452,6 +452,39 @@ is needed. The relay requires verified, signed HTTPS callbacks on ChatGPT or
 OpenAI domains, checks public destination addresses on connect and rejects
 redirects. Signing key rotation uses both keys for five minutes.
 
+## Check daily date coverage during a scheduled run
+
+The optional Windows relay trace records up to 512 Obsidian calls in one
+window of at most two hours. It covers all clients of this tunnel. It
+cannot identify a particular Dot. Local event polling bypasses the relay.
+Run these commands under the worker's account with events enabled. Replace
+the example times with the desired local date and time.
+
+```bash
+python -I -B tools/tool_trace.py arm 2030-04-05T07:45 2030-04-05T09:00
+python -I -B tools/tunnel_service.py restart
+python -I -B tools/tool_trace.py report
+```
+
+Check for an attachment timestamp after the worker reloads. Run
+`report` again after the window. Recording ends automatically. The
+encrypted report stays in ignored local storage until you run
+`python -I -B tools/tool_trace.py clear`. Clearing only affects the trace.
+
+- The report shows local timestamps, tool names, explicit calendar dates,
+  daily path matches, selected filter flags, result counts and outcomes.
+  It omits vault names, paths, text, queries and credentials. Keyed path
+  fingerprints cover seven days before through 23 days after the start
+  date using the daily layouts at arming time.
+- A successful `read_daily_note` or `read_file` indicates a read.
+  For bulk requests check `returned_daily_dates` and `unavailable_dates`.
+  A listing or search match alone does not establish a full read.
+  On `list_tasks`, date bounds refer to task fields. Returned dates
+  identify the daily notes containing the matching tasks.
+- Recording is best effort. A disconnected worker, a busy store or the
+  call limit can cause omissions. Large replies over 2 MiB and requests
+  still outstanding at the deadline may show as `unconfirmed`.
+
 ## Timing, retries and gaps
 
 - A subscription starts at the current snapshot or checkpoint. Existing provider

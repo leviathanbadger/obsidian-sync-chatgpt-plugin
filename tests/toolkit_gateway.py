@@ -70,6 +70,7 @@ class ToolkitTest(unittest.TestCase):
             (2, "tools/list", {}),
             (6, "tools/call", {"name": "get_comment", "arguments": {}}),
             (3, "tools/call", {"name": "echo_probe", "arguments": {"nonce": nonce}}),
+            (7, "tools/call", {"name": "list_vaults", "arguments": {}}),
             (4, "tools/call", {"name": "kubectl_get", "arguments": {
                 "resourceType": "deployments", "namespace": "kube-system",
             }}),
@@ -84,6 +85,9 @@ import event_probe, toolkit_gateway, note_events
 note_events.DATABASE = Path(sys.argv[2]) / 'notes.sqlite'
 event_probe.DATABASE = Path(sys.argv[2]) / "test.sqlite"
 if sys.argv[3] == "True":
+    import tool_trace
+    with tool_trace.state(tool_trace.database()) as trace:
+        trace.update(start=time.time()-1, end=time.time()+120, key="00"*32, days={}, calls=[], overflow=False)
     with note_events.store() as data:
         data.update(owner="test", subscriptions={})
     with event_probe.state() as state:
@@ -155,7 +159,11 @@ raise SystemExit(toolkit_gateway.main())
             sys.path.insert(0, str(ROOT / "tools"))
             import gateway_schema
             import note_events
+            import tool_trace
             from unittest.mock import patch
+            with patch.object(note_events, "DATABASE", Path(folder) / "notes.sqlite"), tool_trace.state(tool_trace.database()) as trace:
+                self.assertEqual([(r["tool"], r["outcome"]) for r in trace["calls"]],
+                                 [("get_comment", "error"), ("list_vaults", "ok")])
             with patch.object(note_events, "DATABASE", Path(folder) / "notes.sqlite"), note_events.store() as data:
                 receipt = data["tools_list"]
             self.assertEqual(receipt["count"], len(expected))

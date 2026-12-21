@@ -27,9 +27,9 @@ def protect(data, *, decrypt=False):
 
 
 @contextmanager
-def state(database):
+def state(database, *, timeout=12):
     # The CLI and one or more short-lived stdio sessions can share an encrypted record.
-    with closing(sqlite3.connect(database, timeout=12)) as db, db:
+    with closing(sqlite3.connect(database, timeout=timeout)) as db, db:
         db.execute("BEGIN IMMEDIATE")
         db.execute("CREATE TABLE IF NOT EXISTS probe (id INTEGER PRIMARY KEY, value BLOB)")
         row = db.execute("SELECT value FROM probe WHERE id=1").fetchone()

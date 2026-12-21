@@ -9,6 +9,7 @@ import event_probe as probe
 import event_delivery
 import gateway_schema
 import note_events
+import tool_trace
 from event_contracts import CATALOG
 
 
@@ -65,6 +66,7 @@ def relay(command, env):
     # calls and errors. Never log frames or send subscription secrets to Docker.
     pending = {}
     output = Lock()
+    trace = tool_trace.load()
 
     def send(line):
         with output:
@@ -88,6 +90,8 @@ def relay(command, env):
                     params = message.get("params")
                     continued = isinstance(params, dict) and bool(params.get("cursor"))
                     pending[message["id"]] = (message["method"], continued)
+                if trace and message.get("method") == "tools/call":
+                    trace.request(message)
                 process.stdin.write(raw)
                 process.stdin.flush()
         finally:
@@ -112,6 +116,8 @@ def relay(command, env):
                         if method == "tools/list":
                             discovery = response.get("result")
             send(raw)
+            if trace and trace.pending:
+                trace.response(raw)
             if discovery is not None:
                 gateway_schema.record(discovery, continued)
         stop.set()

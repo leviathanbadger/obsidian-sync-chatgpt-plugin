@@ -19,6 +19,7 @@ import event_probe
 import event_relay as relay
 import event_store
 import gateway_schema
+import tool_trace
 import note_changes as notes
 import note_events as events
 from event_webhook import CallbackError
@@ -57,6 +58,66 @@ class Fixture(unittest.TestCase):
     def subscriptions(self):
         with events.store() as data:
             return list(data["subscriptions"].values())
+
+
+class ToolTrace(Fixture):
+    def setUp(self):
+        super().setUp()
+        self.now = self.enterContext(patch.object(time, "time", return_value=10000))
+        self.enterContext(patch.object(notes, "read", return_value={"vaults": ["private"]}))
+        self.enterContext(patch.object(tool_trace, "daily_paths", return_value={
+            "private/day.md": ("2026-01-02", 1),
+            "private/next.md": ("2026-01-03", 2),
+        }))
+        self.assertIsNone(tool_trace.load())
+        tool_trace.arm(10001, 10060)
+        self.trace = tool_trace.load()
+
+    def call(self, name, number, **args):
+        self.trace.request(dict(id=number, params=dict(name=name, arguments=dict(vault="private", **args))))
+
+    def test_window_privacy_and_out_of_order_replies(self):
+        self.call("list_tasks", 0)
+        self.now.return_value = 10001
+        self.call("private", 1)
+        self.call("list_tasks", 2, start_date="2026-01-01", end_date="2026-01-04",
+                  date_field="scheduled", heading_path=["private"], marker="x")
+        self.call("read_files", 3, paths=["private/day.md", "private/next.md"])
+        self.call("search_notes", 4, query="private", date="private")
+        self.trace.response(relay.encode(dict(id=4, error=dict(message="private"))))
+        files = [dict(path="private/day.md", content="private"), dict(path="private/next.md", error="private")]
+        self.trace.response(relay.encode(dict(id=3, result=dict(content=[dict(text=json.dumps(dict(files=files)))]))))
+        rows = [dict(path="private/next.md", text="private"), dict(path="unrelated.md", text="private")]
+        self.trace.response(relay.encode(dict(id=2, result=dict(structuredContent=dict(tasks=rows)))))
+        self.now.return_value = 10060
+        self.call("read_daily_note", 5, date="2026-01-01")
+        self.assertIsNone(tool_trace.load())
+        with event_store.state(tool_trace.database()) as data:
+            self.assertNotIn("private", json.dumps(data))
+            tasks, files, search = data["calls"]
+        self.assertEqual(tasks["task_date_field"], "scheduled")
+        self.assertEqual(tasks["returned_daily_dates"], ["2026-01-03"])
+        self.assertEqual(files["requested_daily_paths"], ["2026-01-02", "2026-01-03"])
+        self.assertEqual(files["returned_daily_dates"], ["2026-01-02"])
+        self.assertEqual(files["unavailable_dates"], ["2026-01-03"])
+        self.assertEqual(search["outcome"], "error")
+
+    def test_daily_dates_and_clear_with_outstanding_request(self):
+        self.now.return_value = 10002
+        self.call("read_daily_notes", 1, start_date="2026-01-02", end_date="2026-01-03")
+        days = [dict(status="found", date="2026-01-02", content="private"),
+                dict(status="missing", date="2026-01-03")]
+        self.trace.response(relay.encode(dict(id=1, result=dict(structuredContent=dict(days=days)))))
+        self.call("read_daily_note", 2, date="2026-01-04")
+        with event_store.state(tool_trace.database()) as data:
+            self.assertEqual(data["calls"][0]["returned_daily_dates"], ["2026-01-02"])
+            self.assertEqual(data["calls"][0]["unavailable_dates"], ["2026-01-03"])
+            self.assertEqual(data["calls"][1]["date"], "2026-01-04")
+            data.clear()
+        self.trace.response(relay.encode(dict(id=2, result={})))
+        self.call("list_tasks", 3)
+        with event_store.state(tool_trace.database()) as data:
+            self.assertFalse(data)
 
 
 class Lifecycle(Fixture):
