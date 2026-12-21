@@ -19,7 +19,7 @@ use rmcp::{
 
 use crate::tools::{
     analysis::Enriched,
-    changes::{Changes, ListChanges, ListMediaChanges},
+    changes::{Changes, ListChanges, ListMediaChanges, ListTaskChanges},
     comments::{
         CommentPage, CommentResult, CreateComment, DeleteComment, GetComment, ListCommentChanges,
         ListComments, Orphans, ReattachComment, UpdateComment,
@@ -292,6 +292,29 @@ impl Server {
                     &request.vault,
                     request.cursor.as_deref(),
                     request.limit.unwrap_or(20),
+                )
+                .map_err(String::from)
+        })
+        .await
+    }
+
+    #[tool(
+        description = "Track indexed checkbox transitions (added, updated, completed, reopened, moved, removed) without task text. Omit cursor to start now. Follow next_cursor even on empty pages until has_more is false. Use list_tasks for current text and to reconcile expired history. Moves within a note are inferred. Cross-note transfers appear as removed and added.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn list_task_changes(
+        &self,
+        Parameters(request): Parameters<ListTaskChanges>,
+    ) -> Result<Json<obsidian_search::TaskChanges>, String> {
+        let index = self.search.clone();
+        self.in_vault(request.vault.clone(), move |_| {
+            index
+                .task_changes(
+                    &request.vault,
+                    request.cursor.as_deref(),
+                    request.limit.unwrap_or(20),
+                    request.heading_path.as_deref(),
+                    request.include_subheadings,
                 )
                 .map_err(String::from)
         })

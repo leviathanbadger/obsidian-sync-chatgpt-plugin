@@ -13,7 +13,7 @@ pub enum Status {
     Custom,
 }
 
-fn status(marker: char) -> Status {
+pub(crate) fn status(marker: char) -> Status {
     match marker {
         ' ' => Status::Open,
         'x' | 'X' => Status::Completed,

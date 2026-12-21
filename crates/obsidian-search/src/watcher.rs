@@ -8,7 +8,7 @@ use std::{
 
 mod changes;
 mod comments;
-pub use changes::{Change, ChangePage, NoteDelta, PropertyChange};
+pub use changes::{Change, ChangePage, NoteDelta, PropertyChange, TaskChanges};
 mod images;
 mod media;
 mod processing;

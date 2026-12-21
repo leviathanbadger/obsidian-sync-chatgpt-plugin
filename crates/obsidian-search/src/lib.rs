@@ -38,5 +38,5 @@ pub struct ImageReport<T> {
 }
 pub use watcher::{
     Change, ChangePage, MediaChange, MediaChanges, MediaUpdates, NoteDelta, PropertyChange,
-    ProviderBlocks, VideoLookup, VideoProgress, WatchedIndex,
+    ProviderBlocks, TaskChanges, VideoLookup, VideoProgress, WatchedIndex,
 };

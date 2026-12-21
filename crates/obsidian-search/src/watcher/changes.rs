@@ -10,8 +10,10 @@ use std::{
 
 mod properties;
 mod renames;
+mod tasks;
 use properties::Properties;
 pub use properties::PropertyChange;
+pub use tasks::TaskChanges;
 
 const CAPACITY: usize = 2048;
 const WINDOW: Duration = Duration::from_secs(4);
@@ -63,6 +65,7 @@ pub struct Change {
 }
 
 struct Snapshot {
+    tasks: Option<Vec<tasks::Stamp>>,
     properties: Properties,
     counts: Option<NoteDelta>,
     revision: String,
@@ -70,8 +73,12 @@ struct Snapshot {
     nonempty: bool,
 }
 
-fn snapshot(index: &Index, id: &FileId) -> Option<Snapshot> {
+fn snapshot(index: &Index, id: &FileId, budget: usize) -> Option<Snapshot> {
     index.docs.get(id).map(|doc| Snapshot {
+        tasks: doc.metadata.structure.as_ref().map_or_else(
+            || Some(Vec::new()),
+            |note| tasks::capture(note, &doc.text, budget),
+        ),
         properties: doc
             .metadata
             .structure
@@ -105,12 +112,14 @@ struct Waiting {
 // A pair occupies the later position. Keep the raw second event for clients
 // whose baseline fell between the two observations.
 struct Event {
+    tasks: tasks::Edits,
     position: u64,
     change: Change,
     partner: Option<Partner>,
 }
 
 struct Partner {
+    tasks: tasks::Edits,
     properties: Properties,
     position: u64,
     path: String,
@@ -156,6 +165,8 @@ pub(super) struct Journal {
     // Keep the last confirmed revision for paths affected by a failed walk.
     // Subsequent partial scans must not overwrite those original values.
     pending: BTreeMap<FileId, Option<Snapshot>>,
+    pending_tasks: usize,
+    retained_tasks: usize,
     overflow: bool,
     waiting: VecDeque<Waiting>,
     history: VecDeque<Event>,
@@ -182,9 +193,11 @@ impl Journal {
         if self.overflow {
             return;
         }
-        self.pending
-            .entry(id.clone())
-            .or_insert_with(|| snapshot(index, id));
+        self.pending.entry(id.clone()).or_insert_with(|| {
+            let old = snapshot(index, id, tasks::CAPACITY - self.pending_tasks);
+            self.pending_tasks += tasks::stamps(&old).map_or(0, <[_]>::len);
+            old
+        });
         if self.pending.len() > CAPACITY {
             self.pending.clear();
             self.overflow = true;
@@ -210,20 +223,30 @@ impl Journal {
         if self.waiting.len() + self.pending.len() > CAPACITY {
             self.publish(self.waiting.len());
         }
+        self.pending_tasks = 0;
+        let mut waiting_tasks = self
+            .waiting
+            .iter()
+            .map(|w| w.event.task_count())
+            .sum::<usize>();
         for (id, before) in std::mem::take(&mut self.pending) {
-            let after = snapshot(index, &id);
+            let after = snapshot(index, &id, tasks::CAPACITY);
             let (kind, candidate) = match (&before, &after) {
                 (None, Some(new)) => ("created", Some(new)),
                 (Some(old), None) => ("removed", Some(old)),
                 (Some(old), Some(new)) if old.revision != new.revision => ("modified", None),
                 _ => continue,
             };
+            let edits = tasks::compare(tasks::stamps(&before), tasks::stamps(&after))
+                .filter(|edits| waiting_tasks + edits.len() <= tasks::CAPACITY);
+            waiting_tasks += edits.as_ref().map_or(0, Vec::len);
             self.sequence += 1;
             self.waiting.push_back(Waiting {
                 at: now,
                 candidate: candidate.is_some_and(|s| s.nonempty),
                 fingerprint: candidate.and_then(|s| s.fingerprint.clone()),
                 event: Event {
+                    tasks: edits,
                     position: self.sequence,
                     partner: None,
                     change: Change {
@@ -271,9 +294,25 @@ impl Journal {
     fn publish(&mut self, count: usize) {
         for item in self.waiting.drain(..count) {
             if self.history.len() == CAPACITY {
-                self.evicted_through = self.history.pop_front().unwrap().position;
+                let oldest = self.history.pop_front().unwrap();
+                self.evicted_through = oldest.position;
+                self.retained_tasks -= oldest.task_count();
             }
+            self.retained_tasks += item.event.task_count();
             self.history.push_back(item.event);
+        }
+        if self.retained_tasks > tasks::CAPACITY {
+            // An oversized task burst only expires task history, never note cursors.
+            for event in &mut self.history {
+                let count = event.task_count();
+                if count > 0 {
+                    event.discard_tasks();
+                    self.retained_tasks -= count;
+                    if self.retained_tasks <= tasks::CAPACITY {
+                        break;
+                    }
+                }
+            }
         }
     }
 
@@ -364,6 +403,7 @@ mod tests {
             journal.pending.insert(
                 id.clone(),
                 Some(Snapshot {
+                    tasks: Some(Vec::new()),
                     properties: Properties::default(),
                     counts: None,
                     revision: "old".into(),

@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_changes", "list_media_changes", "get_search_snapshot",
+            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments", "list_comment_changes"},
@@ -509,6 +509,10 @@ class LocalMcp(unittest.TestCase):
         def read(tool, **args):
             return call(tool, vault="Example", **args)["structuredContent"]
 
+        tasks = read("list_task_changes")
+        self.assertTrue(tasks["baseline"])
+        self.assertEqual(read("list_task_changes", cursor=tasks["next_cursor"])["changes"], [])
+        self.assertTrue(call("list_task_changes", vault="Example", include_subheadings=False)["isError"])
         media = read("list_media_changes")
         self.assertTrue(media["baseline"])
         self.assertEqual(media["changes"], [])

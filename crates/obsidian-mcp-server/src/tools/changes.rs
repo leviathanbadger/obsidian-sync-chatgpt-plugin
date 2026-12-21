@@ -25,6 +25,21 @@ fn present_value<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<Value>
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct ListTaskChanges {
+    pub vault: String,
+    /// Omit for a baseline. Keep the heading selection unchanged across pages.
+    pub cursor: Option<String>,
+    /// One exact heading anywhere or a root-to-section path. Matches either side of moves.
+    pub heading_path: Option<Vec<String>>,
+    /// Include descendant sections (default true). Requires heading_path.
+    pub include_subheadings: Option<bool>,
+    /// Task transitions per call, default 20.
+    #[schemars(range(min = 1, max = 50))]
+    pub limit: Option<usize>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ListMediaChanges {
     pub vault: String,
     /// Omit to establish a baseline. Save next_cursor for later.

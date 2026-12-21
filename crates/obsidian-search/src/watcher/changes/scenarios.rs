@@ -43,6 +43,176 @@ impl Fixture {
     }
 }
 
+impl Fixture {
+    fn tasks(
+        &self,
+        cursor: Option<&str>,
+        limit: usize,
+        selection: &tasks::Selection,
+    ) -> TaskChanges {
+        self.journal
+            .task_page("A", cursor, limit, selection)
+            .unwrap()
+    }
+}
+
+#[test]
+fn tasks_track_marker_edits_and_moves_without_text_or_line_shift_noise() {
+    let mut f = Fixture::default();
+    let all = tasks::Selection::default();
+    f.scan(
+        0,
+        &[(
+            "Plan.md",
+            Some("# List\n- [ ] Parent\n\t- [ ] Child\n- [ ] Other"),
+        )],
+    );
+    let start = f.tasks(None, 20, &all);
+    assert!(start.baseline && start.changes.is_empty());
+    f.scan(
+        1,
+        &[(
+            "Plan.md",
+            Some("Intro\n# List\n- [ ] Parent\n\t- [ ] Child\n- [ ] Other"),
+        )],
+    );
+    f.scan(
+        2,
+        &[(
+            "Plan.md",
+            Some("Intro\n# List\n- [ ] Parent\n\t- [X] Child ✅ 2026-01-02\n- [ ] Other"),
+        )],
+    );
+    f.scan(
+        3,
+        &[(
+            "Plan.md",
+            Some("Intro\n# List\n- [ ] Parent\n\t- [ ] Child\n- [ ] Other"),
+        )],
+    );
+    f.scan(
+        4,
+        &[(
+            "Plan.md",
+            Some("Intro\n# List\n- [ ] Parent\n- [ ] Other\n\t- [ ] Child"),
+        )],
+    );
+    f.scan(
+        5,
+        &[(
+            "Plan.md",
+            Some("Intro\n# List\n- [ ] Parent\n- [ ] Other\n\t- [-] Revised"),
+        )],
+    );
+    let page = f.tasks(Some(&start.next_cursor), 20, &all);
+    assert_eq!(
+        page.changes.iter().map(|r| r.kind).collect::<Vec<_>>(),
+        ["completed", "reopened", "moved", "updated"]
+    );
+    let moved = &page.changes[2];
+    assert_eq!(
+        (moved.previous_parent_line, moved.parent_line, moved.depth),
+        (Some(3), Some(4), 1)
+    );
+    assert_eq!(page.changes[3].status, crate::tasks::Status::Custom);
+    let json = serde_json::to_string(&page).unwrap();
+    assert!(!json.contains("Child") && !json.contains("List") && !json.contains("Revised"));
+}
+
+#[test]
+fn filtered_task_pages_resume_inside_one_edit_and_match_both_sides() {
+    let mut f = Fixture::default();
+    let select = |titles: &[&str], descendants| {
+        let path: Vec<_> = titles.iter().map(|s| s.to_string()).collect();
+        tasks::Selection::new(Some(&path), Some(descendants)).unwrap()
+    };
+    let section = select(&["List", "Home"], true);
+    let direct = select(&["Home"], false);
+    f.scan(
+        0,
+        &[(
+            "Plan.md",
+            Some("# List\n## Home\n- [ ] Wash\n### More\n- [ ] A\n- [ ] B"),
+        )],
+    );
+    let start = f.tasks(None, 1, &section).next_cursor;
+    let exact = f.tasks(None, 1, &direct).next_cursor;
+    f.scan(
+        1,
+        &[(
+            "Plan.md",
+            Some("# List\n## Home\n### More\n- [ ] C\n## Work\n- [ ] Wash"),
+        )],
+    );
+    assert!(f.journal.task_page("A", Some(&start), 1, &direct).is_err());
+    let mut cursor = start;
+    let mut kinds = Vec::new();
+    loop {
+        let page = f.tasks(Some(&cursor), 1, &section);
+        kinds.push(page.changes[0].kind);
+        cursor = page.next_cursor;
+        if !page.has_more {
+            break;
+        }
+    }
+    assert_eq!(kinds, ["added", "moved", "removed", "removed"]);
+    let page = f.tasks(Some(&exact), 20, &direct);
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.changes[0].kind, "moved");
+}
+
+#[test]
+fn duplicate_tasks_and_note_renames_preserve_the_right_baseline() {
+    let mut f = Fixture::default();
+    let all = tasks::Selection::default();
+    let old = "- [ ] Same\n- [ ] Same\n- [x] Same";
+    let new = "- [x] Same\n- [ ] Same\n- [x] Same";
+    f.scan(0, &[("A.md", Some(old))]);
+    let start = f.tasks(None, 10, &all).next_cursor;
+    f.scan(1, &[("A.md", Some(new))]);
+    f.scan(2, &[("A.md", None)]);
+    let middle = f.tasks(None, 10, &all).next_cursor;
+    f.scan(3, &[("B.md", Some(new))]);
+    f.scan(7, &[]);
+    let page = f.tasks(Some(&start), 10, &all);
+    assert_eq!(page.changes.len(), 1);
+    assert_eq!(page.changes[0].kind, "completed");
+    assert_eq!(
+        (page.changes[0].previous_line, page.changes[0].line),
+        (Some(1), 1)
+    );
+    let tail = f.tasks(Some(&middle), 10, &all);
+    assert_eq!(tail.changes.len(), 3);
+    assert!(
+        tail.changes
+            .iter()
+            .all(|r| r.kind == "added" && r.path == "B.md")
+    );
+    f.scan(8, &[("B.md", None)]);
+    f.scan(13, &[]);
+    let removed = f.tasks(Some(&tail.next_cursor), 10, &all);
+    assert_eq!(removed.changes.len(), 3);
+    assert!(
+        removed
+            .changes
+            .iter()
+            .all(|r| r.kind == "removed" && r.revision.is_none() && r.previous_revision.is_some())
+    );
+}
+
+#[test]
+fn oversized_task_changes_expire_task_history_only() {
+    let mut f = Fixture::default();
+    let all = tasks::Selection::default();
+    f.scan(0, &[("Plan.md", Some("Intro"))]);
+    let notes = f.baseline();
+    let start = f.tasks(None, 10, &all).next_cursor;
+    f.scan(1, &[("Plan.md", Some(&"- [ ] line\n".repeat(1025)))]);
+    assert!(f.journal.task_page("A", Some(&start), 10, &all).is_err());
+    assert_eq!(f.page(&notes, 10).changes.len(), 1);
+    assert!(f.tasks(None, 10, &all).baseline);
+}
+
 #[test]
 fn either_order_preserves_mid_move_baselines_and_pagination() {
     for create_first in [true, false] {
