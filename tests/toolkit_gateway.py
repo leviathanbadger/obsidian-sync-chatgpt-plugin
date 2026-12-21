@@ -114,7 +114,9 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertEqual("events" in result["capabilities"], events)
                 elif request_id == 5:
                     self.assertEqual([event["name"] for event in result["events"]],
-                                     ["note.changed", "daily_note.today_changed", "probe.task_changed"])
+                                     ["note.changed", "daily_note.today_changed", "comment.changed",
+                                      "sync.status_changed", "image.processing_changed",
+                                      "video.processing_changed", "probe.task_changed"])
                 elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}

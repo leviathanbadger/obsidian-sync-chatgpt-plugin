@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
+from event_contracts import COMMENT, SYNC, IMAGE, VIDEO, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_probe
 import event_relay as relay
@@ -61,6 +62,9 @@ class Lifecycle(Fixture):
         super().setUp()
         self.now = self.enterContext(patch.object(time, "time", return_value=10000))
         self.changes = []
+        self.comments = []
+        self.media = []
+        self.sync = dict(vault="Example", state="synced", ready=True)
         self.reader = self.enterContext(patch.object(notes, "read", side_effect=self.read))
 
     def read(self, tool, vault=None, cursor=None, **options):
@@ -70,18 +74,27 @@ class Lifecycle(Fixture):
             day = options["start_date"]
             self.assertEqual(day, options["end_date"])
             return dict(vault=vault, days=[dict(date=day, path="Journal/" + day + ".md", status="missing")])
-        self.assertEqual((tool, vault), ("list_changes", "Example"))
-        start = len(self.changes) if cursor is None else int(cursor)
-        end = min(start + notes.PAGE, len(self.changes))
-        return dict(vault=vault, baseline=cursor is None, changes=self.changes[start:end],
-                    has_more=end < len(self.changes), next_cursor=str(end))
+        self.assertEqual(vault, "Example")
+        if tool == "get_sync_status":
+            return self.sync
+        if tool == "list_comments":
+            self.assertEqual(options, {"limit": 1})
+            return dict(change_cursor=str(len(self.comments)), comments=[{"body": "never send this"}])
+        rows = {"list_changes": self.changes, "list_comment_changes": self.comments,
+                "list_media_changes": self.media}[tool]
+        start = len(rows) if cursor is None else int(cursor)
+        end = min(start + notes.PAGE, len(rows))
+        page = dict(changes=rows[start:end], has_more=end < len(rows), next_cursor=str(end))
+        if tool != "list_comment_changes":
+            page.update(vault=vault, baseline=cursor is None)
+        return page
 
     def tick(self, seconds=5):
         self.now.return_value += seconds
         worker.tick()
 
     def test_catalog_and_disabled_state(self):
-        self.assertEqual(self.rpc("list")["events"], [notes.EVENT, notes.TODAY_EVENT])
+        self.assertEqual(self.rpc("list")["events"], list(EVENTS))
         result = {"result": {"tools": []}}
         relay.augment("tools/list", result)
         self.assertEqual(result["result"]["tools"], [])
@@ -92,6 +105,104 @@ class Lifecycle(Fixture):
         self.assertFalse(relay.active())
         self.assertIn("error", events.rpc("events/subscribe", request()))
         self.verify.assert_not_called()
+
+    def test_reject_invalid_event_filters_before_read_or_challenge(self):
+        for name, args in [
+            (COMMENT, dict(kinds=["modified"])), (COMMENT, dict(comment_id="")),
+            (SYNC, dict(states=["ready"])), (SYNC, dict(ready=1)), (SYNC, dict(path="A.md")),
+            (IMAGE, dict(stages=["metadata"])), (IMAGE, dict(statuses=["ready", "ready"])),
+            (VIDEO, dict(media_index=False)), (VIDEO, dict(media_index=-1)),
+            (VIDEO, dict(owner="note", comment_id="c")), (VIDEO, dict(folder="../outside")),
+        ]:
+            with self.subTest(name=name, args=args):
+                self.assertEqual(events.rpc("events/subscribe", request(name, **args))["error"]["code"], -32602)
+        self.reader.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_comments_include_lifecycle_and_both_paths_without_bodies(self):
+        row = dict(comment_id="c", version="v", old_path="Inbox/Plan.md", new_path="Other/Plan.md",
+                   observed_at=event_store.iso(1), cursor="internal", source="private", body="private")
+        self.comments.append(dict(row, kind="created"))
+        self.rpc(name=COMMENT, folder="Inbox", comment_id="c")
+        self.rpc(name=COMMENT, path="Other/Plan.md", kinds=["renamed"], comment_id="c")
+        self.comments.append(dict(row, kind="renamed", comment_id="d"))
+        self.comments.extend(dict(row, kind=kind) for kind in COMMENT_KINDS)
+        for _ in COMMENT_KINDS:
+            self.tick()
+        messages = [call.args[1] for call in self.send.call_args_list]
+        self.assertCountEqual([m["data"]["kind"] for m in messages], COMMENT_KINDS + ["renamed"])
+        for m in messages:
+            self.assertEqual(m["name"], COMMENT)
+            self.assertEqual(m["data"]["comment_id"], "c")
+            self.assertFalse(set(m["data"]) & {"body", "source", "cursor"})
+        self.assertNotIn("private", json.dumps(messages))
+
+    def test_sync_heartbeat_is_silent_and_filters_track_intermediate_states(self):
+        self.rpc(name=SYNC)
+        self.rpc(name=SYNC, states=["offline"], ready=False)
+        self.sync.update(observed_at=event_store.iso(2), index=dict(generation=100), image_analysis=dict(pending=2))
+        self.tick()
+        self.send.assert_not_called()
+        self.sync.update(state="offline")
+        self.tick()
+        self.send.assert_called_once()
+        self.sync.update(ready=False)
+        self.tick()
+        self.tick()
+        self.assertEqual(self.send.call_count, 3)
+        event = self.send.call_args.args[1]
+        self.assertEqual(event["name"], SYNC)
+        self.assertEqual(event["data"], dict(vault="Example", state="offline", previous_state="offline",
+                                             ready=False, previous_ready=True, observed_at=event_store.iso(10015)))
+        self.sync.update(state="synced", ready=True)
+        self.tick()
+        self.assertEqual(self.send.call_count, 4)
+
+    def test_media_stages_owners_and_filtered_checkpoints(self):
+        image = dict(media_kind="image", media_index=0, revision="r", path="A.md",
+                     stage="analysis", status="ready", observed_at=event_store.iso(1), target="private")
+        video = dict(image, media_kind="video", comment_id="c", comment_version="v", analysis_offset=3,
+                     description="private")
+        self.media.append(image)
+        self.rpc(name=IMAGE, owner="note", media_index=0)
+        self.rpc(name=VIDEO, owner="comment", comment_id="c", stages=["analysis"],
+                 statuses=["ready", "failed_permanently"])
+        self.rpc(name=VIDEO, stages=["metadata"])
+        self.media.extend([dict(image, media_index=1), dict(image, comment_id="c"),
+                           dict(video, stage="metadata"), dict(video, status="deferred"),
+                           dict(video, comment_id="d"), dict(video, status="failed_permanently",
+                                                           reason="provider_denied"), image, video])
+        self.tick()
+        self.tick()
+        self.tick()
+        messages = [c.args[1] for c in self.send.call_args_list]
+        self.assertEqual(len(messages), 4)
+        self.assertNotIn("private", json.dumps(messages))
+        self.assertEqual([m["data"]["status"] for m in messages if m["name"] == IMAGE], ["ready"])
+        results = [m["data"] for m in messages if m["name"] == VIDEO]
+        self.assertCountEqual([(r["stage"], r["status"]) for r in results],
+                              [("analysis", "failed_permanently"), ("analysis", "ready"), ("metadata", "ready")])
+        self.assertIn("provider_denied", [r.get("reason") for r in results])
+        self.assertTrue(all(r["analysis_offset"] == 3 and r["comment_version"] == "v" for r in results))
+        self.assertTrue(all(s["cursor"] == str(len(self.media)) for s in self.subscriptions()))
+
+    def test_comment_and_media_gaps_rebaseline_independently(self):
+        self.rpc(name=COMMENT)
+        self.rpc(name=VIDEO)
+        def expired(tool, **args):
+            if "cursor" in args:
+                raise notes.ExpiredCursor
+            return self.read(tool, **args)
+        self.reader.side_effect = expired
+        self.tick()
+        self.send.assert_not_called()
+        self.reader.side_effect = self.read
+        self.comments.append(dict(kind="deleted", comment_id="c", version="v", observed_at=event_store.iso(1)))
+        self.media.append(dict(media_kind="video", media_index=0, revision="r", path="A.md",
+                               stage="metadata", status="ready", observed_at=event_store.iso(1)))
+        self.tick()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertTrue(all(c.args[1]["data"]["history_gap"] for c in self.send.call_args_list))
 
     def test_daily_subscription_is_distinct_and_has_no_fixed_path(self):
         normal = self.rpc()
@@ -333,6 +444,12 @@ class Reader(Fixture):
         wait(lambda: notes.page("Example"))
         with self.assertRaises(notes.ExpiredCursor):
             notes.page("Example", "expired")
+        with self.assertRaises(notes.ExpiredCursor):
+            notes.page("Example", "expired", "list_media_changes")
+        for name in (SYNC, IMAGE, VIDEO):
+            self.rpc(name=name)
+        worker.tick()
+        self.send.assert_not_called()
         self.rpc()
 
         def received(number):

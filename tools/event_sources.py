@@ -1,0 +1,105 @@
+"""Poll each vault subscription from its own checkpoint without starting analysis."""
+from datetime import date
+import time
+
+from event_contracts import CATALOG, COMMENT, SYNC, IMAGE, STATES
+from event_store import iso
+import note_changes as notes
+
+
+def sync_snapshot(vault):
+    result = notes.read("get_sync_status", vault=vault)
+    if (result.get("vault") != vault or result.get("state") not in STATES
+            or type(result.get("ready")) is not bool):
+        raise notes.ReaderUnavailable
+    return {"state": result["state"], "ready": result["ready"]}
+
+
+def baseline(name, vault):
+    if name == SYNC:
+        return sync_snapshot(vault)
+    if name == COMMENT:
+        # Only the snapshot's checkpoint is retained. Never enqueue comment content.
+        cursor = notes.read("list_comments", vault=vault, limit=1).get("change_cursor")
+        if not isinstance(cursor, str) or not cursor:
+            raise notes.ReaderUnavailable
+        return cursor
+    if name == notes.TODAY:
+        notes.daily_path(vault, date.today().isoformat())
+    tool = "list_changes" if name in (notes.NAME, notes.TODAY) else "list_media_changes"
+    return notes.page(vault, tool=tool)["next_cursor"]
+
+
+def matches(name, args, item):
+    if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
+        return False
+    if name == COMMENT:
+        return (item["kind"] in args["kinds"]
+                and notes.matches_path(args, item.get("old_path"), item.get("new_path")))
+    owner = "comment" if item.get("comment_id") else "note"
+    return (item["media_kind"] == ("image" if name == IMAGE else "video")
+            and item["stage"] in args["stages"] and item["status"] in args["statuses"]
+            and args.get("owner", owner) == owner
+            and args.get("media_index", item["media_index"]) == item["media_index"]
+            and notes.matches_path(args, item["path"]))
+
+
+def observations(name, args, changes):
+    if name in (notes.NAME, notes.TODAY):
+        yield from notes.observations(name, args, changes)
+        return
+    schema = CATALOG[name]["payloadSchema"]
+    for item in changes:
+        if not matches(name, args, item):
+            continue
+        # The payload schema is the allowlist. No journal cursors, URLs or free text.
+        data = {"vault": args["vault"]}
+        for key, field in schema["properties"].items():
+            if key in ("vault", "history_gap") or item.get(key) is None:
+                continue
+            value = item[key]
+            if (field["type"] == "string" and not isinstance(value, str)
+                    or field["type"] == "integer" and (type(value) is not int or value < 0)
+                    or "enum" in field and value not in field["enum"]):
+                raise notes.ReaderUnavailable
+            data[key] = value
+        if not data.keys() >= set(schema["required"]):
+            raise notes.ReaderUnavailable
+        yield data
+
+
+def collect(sub):
+    """Advance past filtered items too. The worker commits cursor and queue together."""
+    if len(sub["queue"]) >= notes.PAGE:
+        return
+    name = sub.get("name", notes.NAME)  # Older subscriptions were all note.changed.
+    args = sub["args"]
+    vault, cursor = args["vault"], sub["cursor"]
+    if name == SYNC:
+        snapshot = sync_snapshot(vault)
+        if (cursor != snapshot and snapshot["state"] in args["states"]
+                and ("ready" not in args or args["ready"] == snapshot["ready"])):
+            now = time.time()
+            data = dict(snapshot, vault=vault, observed_at=iso(now),
+                        previous_state=cursor["state"], previous_ready=cursor["ready"])
+            notes.enqueue(sub, name, [data], now)
+        sub["cursor"] = snapshot
+        return
+
+    try:
+        if name == COMMENT:
+            batch = notes.read("list_comment_changes", vault=vault, cursor=cursor, limit=notes.PAGE)
+        else:
+            tool = "list_changes" if name in (notes.NAME, notes.TODAY) else "list_media_changes"
+            batch = notes.page(vault, cursor, tool)
+    except notes.ExpiredCursor:
+        sub["cursor"] = baseline(name, vault)
+        sub["gaps"] += 1
+        sub["gap"] = True
+        sub["more"] = False
+        return
+    if not batch.get("next_cursor") or len(batch["changes"]) > notes.PAGE:
+        raise notes.ReaderUnavailable
+    notes.enqueue(sub, name, observations(name, args, batch["changes"]), time.time())
+    sub["cursor"] = batch["next_cursor"]
+    sub["more"] = batch["has_more"]

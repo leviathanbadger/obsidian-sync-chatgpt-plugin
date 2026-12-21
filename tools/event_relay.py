@@ -8,7 +8,7 @@ from threading import Event, Lock, Thread
 import event_probe as probe
 import event_delivery
 import note_events
-import note_changes
+from event_contracts import CATALOG
 
 
 def active():
@@ -33,7 +33,7 @@ def local(request):
                     return {"error": {"code": -32601, "message": "Events disabled"}}
                 return {"result": {"events": events}}
             if method in ("events/subscribe", "events/unsubscribe") and isinstance(params, dict):
-                if params.get("name") in (note_changes.NAME, note_changes.TODAY):
+                if isinstance(params.get("name"), str) and params["name"] in CATALOG:
                     return note_events.rpc(method, params)
             return probe.rpc(method, params)
         except Exception:

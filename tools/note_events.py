@@ -1,7 +1,6 @@
 """Operator controls and MCP subscription lifecycle for the private Windows tunnel."""
 import argparse
 from contextlib import contextmanager
-from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +12,9 @@ import time
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from event_store import iso, state
 from event_webhook import callback, CallbackError, post, signing_key
-import note_changes as notes
+from event_contracts import CATALOG, filters
+from event_sources import baseline
+from note_changes import ReaderUnavailable
 
 DATABASE = Path(__file__).resolve().parents[1] / "target" / "tunnel-probe" / "note-events.sqlite"
 LIMIT = 16
@@ -52,13 +53,13 @@ def catalog():
     with store() as data:
         if data:
             data["discovered"] = True
-            return list(notes.CATALOG.values())
+            return list(CATALOG.values())
     return []
 
 
 def subscribe(params, remove=False):
     name = params.get("name")
-    args = notes.filters(params.get("arguments"), name)
+    args = filters(params.get("arguments"), name)
     delivery = params.get("delivery")
     if not isinstance(delivery, dict) or delivery.get("mode") != "webhook":
         raise ValueError
@@ -84,10 +85,8 @@ def subscribe(params, remove=False):
             raise ValueError
         # Validate access and baseline on the reader. Never trust a caller-provided
         # source cursor. A refresh must not skip edits or discard pending sends.
-        baseline = notes.page(args["vault"])["next_cursor"]
-        if name == notes.TODAY:
-            notes.daily_path(args["vault"], date.today().isoformat())
-        sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=baseline,
+        checkpoint = baseline(name, args["vault"])
+        sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=checkpoint,
                                queue=[], gaps=0, delivered=0, failed=0, more=False)
         old = sub.get("secret")
         if old != secret or sub.get("verified", 0) + 300 <= time.time():
@@ -109,10 +108,10 @@ def rpc(method, params):
     except CallbackError as error:
         return {"error": {"code": -32015, "message": "Callback verification failed",
                           "data": {"reason": str(error)}}}
-    except notes.ReaderUnavailable:
+    except ReaderUnavailable:
         return {"error": {"code": -32603, "message": "Check the vault and reader freshness."}}
     except ValueError:
-        return {"error": {"code": -32602, "message": "Invalid note subscription or limit reached."}}
+        return {"error": {"code": -32602, "message": "Invalid vault event subscription or limit reached."}}
 
 
 def report(data):

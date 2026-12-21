@@ -3,7 +3,6 @@ from datetime import datetime
 import http.client
 import json
 import secrets
-import time
 
 NAME = "note.changed"
 TODAY = "daily_note.today_changed"
@@ -81,7 +80,6 @@ TODAY_EVENT = {
         },
     },
 }
-CATALOG = {event["name"]: event for event in (EVENT, TODAY_EVENT)}
 
 
 def validate_path(path, *, folder=False):
@@ -92,34 +90,12 @@ def validate_path(path, *, folder=False):
         raise ValueError("Invalid vault-relative path")
 
 
-def filters(args, name=NAME):
-    if not isinstance(name, str) or name not in CATALOG:
-        raise ValueError("Unknown event")
-    fields = CATALOG[name]["inputSchema"]["properties"]
-    allowed = fields["kinds"]["items"]["enum"]
-    if (not isinstance(args, dict) or set(args) - fields.keys()
-            or not isinstance(args.get("vault"), str) or not args["vault"].strip()
-            or len(args["vault"].encode()) > 512 or ("folder" in args and "path" in args)):
-        raise ValueError("Invalid filter")
-    for key in ("folder", "path"):
-        if key in args:
-            validate_path(args[key], folder=key == "folder")
-    kinds = args.get("kinds", allowed)
-    if (not isinstance(kinds, list) or not 1 <= len(kinds) <= len(allowed)
-            or any(kind not in allowed for kind in kinds) or len(set(kinds)) != len(kinds)):
-        raise ValueError("Invalid change kinds")
-    return dict(args, kinds=sorted(kinds))
-
-
-def matches(args, change):
-    def inside(path):
-        if "path" in args:
-            return path == args["path"]
-        return "folder" not in args or path.startswith(args["folder"] + "/")
-
-    return change["kind"] in args["kinds"] and (
-        inside(change["path"]) or change["kind"] == "renamed" and inside(change["previous_path"])
-    )
+def matches_path(args, *paths):
+    if "path" in args:
+        return args["path"] in paths
+    if "folder" in args:
+        return any(path and path.startswith(args["folder"] + "/") for path in paths)
+    return True
 
 
 class ReaderUnavailable(Exception):
@@ -145,7 +121,10 @@ def read(tool, **arguments):
             raise ReaderUnavailable
         result = json.loads(response.read(2**20))["result"]
         if result.get("isError"):
-            if tool == "list_changes" and "Invalid or expired change cursor" in json.dumps(result):
+            expired = {"list_changes": "Invalid or expired change cursor",
+                       "list_comment_changes": "Comment cursor expired",
+                       "list_media_changes": "Invalid or expired media cursor"}
+            if tool in expired and expired[tool] in json.dumps(result):
                 raise ExpiredCursor
             raise ReaderUnavailable
         return result["structuredContent"]
@@ -155,8 +134,8 @@ def read(tool, **arguments):
         conn.close()
 
 
-def page(vault, cursor=None):
-    data = read("list_changes", vault=vault, limit=PAGE, **({"cursor": cursor} if cursor else {}))
+def page(vault, cursor=None, tool="list_changes"):
+    data = read(tool, vault=vault, limit=PAGE, **({"cursor": cursor} if cursor else {}))
     if (data["vault"] != vault or data["baseline"] != (cursor is None)
             or not data["next_cursor"] or len(data["changes"]) > PAGE):
         raise ReaderUnavailable
@@ -210,20 +189,23 @@ def payload(vault, item):
     return data
 
 
-def enqueue(sub, batch, now):
-    """Advance the journal cursor and enqueue matching observations in one transaction."""
-    queue = sub["queue"]
-    name = sub.get("name", NAME)  # Subscriptions predating daily events are note.changed.
-    changes = batch["changes"]
+def observations(name, args, changes):
     if name == TODAY:
-        changes = daily_changes(sub["args"]["vault"], changes)
+        changes = daily_changes(args["vault"], changes)
     for item in changes:
-        if not matches(sub["args"], item):
-            continue
-        data = payload(sub["args"]["vault"], item)
-        if name == TODAY:
-            data["date"] = item["date"]
-        edit = data["kind"] == "modified"
+        old = item.get("previous_path") if item["kind"] == "renamed" else None
+        if item["kind"] in args["kinds"] and matches_path(args, item["path"], old):
+            data = payload(args["vault"], item)
+            if name == TODAY:
+                data["date"] = item["date"]
+            yield data
+
+
+def enqueue(sub, name, observations, now):
+    """Only consecutive Markdown edits have a quiet period."""
+    queue = sub["queue"]
+    for data in observations:
+        edit = name in (NAME, TODAY) and data["kind"] == "modified"
         tail = queue[-1] if queue else None
         if edit and tail and not sub.get("gap") and not tail["attempts"] and tail["due"] > now:
             last = tail["event"]["data"]
@@ -238,21 +220,3 @@ def enqueue(sub, batch, now):
         event = {"eventId": "evt_" + secrets.token_hex(16), "name": name,
                  "timestamp": data["observed_at"], "data": data, "cursor": None}
         queue.append(dict(event=event, attempts=0, first=now, due=now + QUIET if edit else now))
-    sub["cursor"] = batch["next_cursor"]
-    sub["more"] = batch["has_more"]
-
-
-def collect(sub):
-    """Backpressure leaves the unread tail at the source until the queue drains."""
-    vault = sub["args"]["vault"]
-    if len(sub["queue"]) >= PAGE:
-        return
-    try:
-        batch = page(vault, sub["cursor"])
-    except ExpiredCursor:
-        sub["cursor"] = page(vault)["next_cursor"]
-        sub["gaps"] += 1
-        sub["gap"] = True
-        sub["more"] = False
-        return
-    enqueue(sub, batch, time.time())

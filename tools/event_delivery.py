@@ -7,6 +7,7 @@ from event_store import iso
 from event_webhook import post, CallbackError
 import note_changes as notes
 from note_events import store
+from event_sources import collect
 
 POLL_SECONDS = 5
 MAX_ATTEMPTS = 6
@@ -51,7 +52,7 @@ def process(sid, vaults):
         sub = deepcopy(current)
         cursor = sub["cursor"]
     if sub.get("poll_after", 0) <= time.time():
-        notes.collect(sub)
+        collect(sub)
         sub["poll_after"] = time.time() + (1 if sub["more"] else POLL_SECONDS)
     with store() as data:
         current = data.get("subscriptions", {}).get(sid)
