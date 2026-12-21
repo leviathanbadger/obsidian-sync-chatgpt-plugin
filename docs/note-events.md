@@ -158,6 +158,111 @@ and accepts 1–50. Each vault retains up to 2,048 outcomes in memory.
 Comment changes use the independent Redis-backed `list_comment_changes`
 journal with the `change_cursor` from a vault-wide `list_comments`.
 
+## Watch a saved search
+
+Subscribe to `search.results_changed` to learn when paths enter or leave a
+search. For example, ask a Dot to review new active projects after a burst
+of edits settles.
+
+```json
+{
+  "vault": "Example",
+  "search": {"tags": ["project"], "properties": {"status": "active"}},
+  "kinds": ["entered"],
+  "aggregate": true,
+  "debounce_seconds": 15
+}
+```
+
+Use `search_notes` matching criteria inside `search`. You can combine
+`query`, `phrase`, `source`, tags, properties, folders, modification times
+and exclusions. Leave display options, limits and the vault out of the
+inner object. Normal fuzzy matching, inflections, comment text and indexed
+media all participate. For example, use `{"query":"fluid simulation","source":"note_media_analysis"}`
+to watch matching note media. The relay accepts up to 16 KiB of criteria.
+
+The first complete set is a silent baseline. Each subsequent poll compares
+paths across the entire set. A change of rank or an edit that still matches
+is silent. A move can cause both `left` and `entered`. A departure reports
+the last matching revision and origin. A new match includes the revision
+and source of its best passage. No query, matched words or snippets are
+sent. A match can appear and disappear between polls.
+
+Use `get_search_snapshot` with the same `vault` and `search` to inspect
+membership. Pass the previous complete `snapshot` as `if_snapshot` to
+skip work on an unchanged generation. If `unchanged` is true, keep the
+previous set. Snapshots are limited to 1,024 paths and a 256 KiB response,
+whichever binds first. An oversized baseline requires narrower filters.
+If an existing watch exceeds the limit, the relay reports a gap once and
+establishes a fresh baseline when results fit again. It never treats a
+truncated response as a list of departures.
+
+## Monitor analysis providers
+
+`analysis.provider_blocked` watches the same per-vault job counts exposed by
+`get_index_status.provider_blocks`. To include existing blocks, use
+
+```json
+{"vault":"Example","providers":["openai","youtube","gemini"],"include_existing":true}
+```
+
+Omit `providers`, `kinds` or `reasons` to include every option for that
+filter. The relay sends one `blocked` transition per provider and reason
+when jobs report credential, access, rate, quota, cooldown or daily budget
+problems. Network and generic provider failures must persist for 60 seconds
+after observation. Counts alone do not repeat an alert. `cleared` means
+no remaining job reports that reason. Filter on `kinds: ["blocked"]` for
+failures only.
+
+`affected_jobs` counts image references for OpenAI and distinct videos for
+YouTube metadata and Gemini. A permission denial may affect only one
+recording. Clearing a block can mean a retry, removal or reader restart.
+These signals describe recorded work. They cannot establish service-wide
+availability or the balance on an account. The relay makes no provider
+requests and never retries analysis.
+
+## Catch missing history
+
+Subscribe separately to `subscription.history_gap` for a vault. No later
+matching change is needed for this alert.
+
+```json
+{"vault":"Example","source_events":["note.changed","comment.changed","search.results_changed"]}
+```
+
+Omit `source_events` for all other vault event types. Optionally filter on
+a specific `subscription_id`. The event identifies the source subscription,
+event name and reason. `cursor_expired` calls for a fresh inventory,
+`search_overflow` calls for narrowing the search and `delivery_failed`
+means a webhook was dropped. After `callback_revoked`, check the destination
+and resubscribe if appropriate. A monitor has its own verified delivery
+address and cannot notify through a revoked address. Alerts never recursively
+monitor the gap feed itself. The normal `history_gap` flag remains available.
+
+## Control timing and read summaries
+
+All nine event types support these optional arguments per subscription.
+
+| Argument | Behavior |
+|---|---|
+| `debounce_seconds` | Quiet window of 0–300 whole seconds. Zero delivers on the next poll. By default edits and batches wait 10 seconds and other changes are immediate. |
+| `aggregate` | Defaults to false. Set true for a single webhook containing an ordered `changes` array. With zero debounce, combine observations from the same poll. |
+| `max_batch_size` | 2–20, default 20, requires aggregation. Full batches are released early. The relay also splits before adding an item would exceed 32 KiB of combined event data. |
+
+Each event has a human-readable `summary`, a `change_count` and a
+`last_observed_at` timestamp. For aggregated events, process every row in
+`changes` once. Top-level fields repeat the first change for compatibility.
+Retries preserve the event ID and batch. A sustained burst can extend the
+quiet window up to the greater of 60 seconds or twice the requested window.
+Ordering, retries and delivery time can add further delay.
+
+Without aggregation, consecutive edits to the same note can coalesce while
+retaining the original and final revisions. Separate changes remain separate
+deliveries. Note and daily-note edits include a `delta` with net changes
+in bytes, lines, headings, tasks, links, distinct tags, images and videos.
+Zero counts can hide replacements or checkbox changes. Use the revision to
+read current content when needed. No note text is included.
+
 ## Operation and trust boundary
 
 This is an opt-in feature of the [Windows Toolkit tunnel](../README.md#secure-mcp-tunnel-with-docker-mcp-toolkit).
@@ -200,13 +305,13 @@ redirects. Signing key rotation uses both keys for five minutes.
 
 ## Timing, retries and gaps
 
-- A subscription starts at the current snapshot or checkpoint. It sends no initial
-  inventory. Up to 16 subscriptions can be active. Each lasts at most seven
+- A subscription starts at the current snapshot or checkpoint. Existing provider
+  blocks are available on request. Other feeds send no initial inventory. Up to 16 subscriptions can be active. Each lasts at most seven
   days before renewal. ChatGPT can renew it with the same arguments and
   callback without resetting the local checkpoint.
 - The relay checks each local source about every five seconds per active
   subscription. The Dot receives webhooks. The reader's rename window adds
-  about four seconds for some changes. Consecutive modifications to the same
+  about four seconds for some changes. By default, consecutive modifications to the same
   note wait for ten quiet seconds, up to one minute, retaining the first
   previous revision and last revision. ChatGPT may also batch deliveries.
 - The local cursor and bounded queue advance together. A tunnel restart

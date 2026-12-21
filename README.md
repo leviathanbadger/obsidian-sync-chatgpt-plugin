@@ -55,6 +55,7 @@ of `python` so the hidden prompt can read from the console.
 | `get_note_context` | `{"vault":"Example","path":"Notes/Plan.md","limit":5}` | An excerpt and direct neighbors with incoming, outgoing or mutual links. |
 | `list_tasks` | `{"vault":"Example","status":"open","folder":"Projects","tags":["work"]}` | Checkboxes with original markers, dates, headings, lines and source revisions. |
 | `list_changes` | `{"vault":"Example"}` | Establish a checkpoint, then pass `cursor` to read later Markdown changes. |
+| `get_search_snapshot` | `{"vault":"Example","search":{"tags":["project"]}}` | Check complete saved search membership. Narrow the criteria if `overflow` is true. |
 | `list_media_changes` | `{"vault":"Example"}` | Establish a separate checkpoint for image analysis, video metadata and video analysis outcomes on notes and comments. |
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
@@ -1597,6 +1598,12 @@ and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
 
 ## Note change events for Dots
+
+Watch saved search membership with `search.results_changed`, provider limits
+and recovery with `analysis.provider_blocked`, and missed notifications with
+`subscription.history_gap`. All vault events accept `debounce_seconds` and
+`aggregate` to control timing and batch related changes. See the
+[subscription examples](docs/note-events.md#watch-a-saved-search).
 
 The private Windows tunnel offers `daily_note.today_changed` to follow
 today's daily note in the computer's local time zone. Midnight itself is
