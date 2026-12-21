@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import winreg
 
@@ -44,10 +45,16 @@ def main():
             DOCKER_HOST="npipe:////./pipe/dockerDesktopLinuxEngine",
             DOCKER_MCP_ALLOW_INSECURE_REMOTE_URLS="1",  # loopback Obsidian HTTP
         )
-        return subprocess.call([
+        command = [
             "docker", "mcp", "gateway", "run", "--profile", "chatgpt-tunnel",
             "--watch=false", "--log-calls=false", "--tools", allowed,
-        ], env=env)
+        ]
+        # A synthetic event can be added outside Docker for an opt-in tunnel test.
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        import event_relay
+        if event_relay.active():
+            return event_relay.relay(command, env)
+        return subprocess.call(command, env=env)
 
 
 if __name__ == "__main__":

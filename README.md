@@ -1581,6 +1581,12 @@ child. This leaves the local reader alone. The profile, health URL
 and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
 
+## Synthetic event probe for Dots
+
+The [event probe](docs/event-probe.md) adds one temporary event and a
+read-only receipt tool to the existing Windows tunnel. It is off by default.
+It never watches real tasks or sends vault contents.
+
 ## Secure MCP Tunnel with Docker MCP Toolkit
 
 The Windows launcher uses the `chatgpt-toolkit` tunnel profile and Docker

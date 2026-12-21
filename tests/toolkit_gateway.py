@@ -6,6 +6,7 @@ from pathlib import Path
 import secrets
 import subprocess
 import sys
+import tempfile
 import unittest
 
 
@@ -35,6 +36,12 @@ class ToolkitTest(unittest.TestCase):
         return {tool["name"]: tool for tool in tools}
 
     def test_gateway_in_tunnel_environment(self):
+        self.check_gateway(False)
+
+    def test_gateway_with_synthetic_events(self):
+        self.check_gateway(True)
+
+    def check_gateway(self, events):
         # Match the tunnel launcher's minimal environment, including the
         # absence of ProgramFiles and ProgramData that broke live discovery.
         env = {k: os.environ[k] for k in (
@@ -62,8 +69,24 @@ class ToolkitTest(unittest.TestCase):
                 "resourceType": "deployments", "namespace": "kube-system",
             }}),
         ]
+        # Never use or change the operator's event state during local discovery.
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        fixture = """
+import sys, time
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+import event_probe, toolkit_gateway
+event_probe.DATABASE = Path(sys.argv[2]) / "test.sqlite"
+if sys.argv[3] == "True":
+    with event_probe.state() as state:
+        state["until"] = int(time.time()) + 300
+raise SystemExit(toolkit_gateway.main())
+"""
+        if events:
+            expected.append("read_event_probe")
+            messages.append((5, "events/list", {}))
         with subprocess.Popen(
-            [sys.executable, ROOT / "tools" / "toolkit_gateway.py"],
+            [sys.executable, "-I", "-B", "-c", fixture, ROOT / "tools", folder, str(events)],
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
             text=True, encoding="utf-8", env=env,
         ) as process:
@@ -84,7 +107,11 @@ class ToolkitTest(unittest.TestCase):
                 self.assertNotIn("error", reply.keys())
                 result = reply["result"]
                 self.assertFalse(result.get("isError", False))
-                if request_id == 2:
+                if request_id == 1:
+                    self.assertEqual("events" in result["capabilities"], events)
+                elif request_id == 5:
+                    self.assertEqual([event["name"] for event in result["events"]], ["probe.task_changed"])
+                elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}
                     for name, tool in reader.items():
