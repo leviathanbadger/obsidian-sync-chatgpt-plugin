@@ -14,6 +14,7 @@ from event_store import iso, state
 from event_webhook import callback, CallbackError, post, signing_key
 from event_contracts import CATALOG, filters
 from event_sources import baseline
+from event_snapshots import SearchOverflow
 from note_changes import ReaderUnavailable
 
 DATABASE = Path(__file__).resolve().parents[1] / "target" / "tunnel-probe" / "note-events.sqlite"
@@ -86,7 +87,7 @@ def subscribe(params, remove=False):
             raise ValueError
         # Validate access and baseline on the reader. Never trust a caller-provided
         # source cursor. A refresh must not skip edits or discard pending sends.
-        checkpoint = baseline(name, args["vault"])
+        checkpoint = baseline(name, args)
         sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=checkpoint,
                                queue=[], gaps=0, delivered=0, failed=0, more=False)
         old = sub.get("secret")
@@ -109,6 +110,8 @@ def rpc(method, params):
     except CallbackError as error:
         return {"error": {"code": -32015, "message": "Callback verification failed",
                           "data": {"reason": str(error)}}}
+    except SearchOverflow:
+        return {"error": {"code": -32602, "message": "Too many matches. Narrow the search by folder, tag or property."}}
     except ReaderUnavailable:
         return {"error": {"code": -32603, "message": "Check the vault and reader freshness."}}
     except ValueError:

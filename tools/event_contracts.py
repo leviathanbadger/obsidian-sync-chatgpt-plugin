@@ -1,10 +1,24 @@
 """Discovery and canonical subscription arguments for the private vault relay."""
+import json
 import note_changes as notes
+from event_batch import MAX_BATCH
 
 COMMENT = "comment.changed"
 SYNC = "sync.status_changed"
 IMAGE = "image.processing_changed"
 VIDEO = "video.processing_changed"
+SEARCH = "search.results_changed"
+PROVIDER = "analysis.provider_blocked"
+GAP = "subscription.history_gap"
+SOURCES = [notes.NAME, notes.TODAY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
+ORIGINS = ["note_text", "comment_text", "note_media_analysis", "comment_media_analysis",
+           "note_video_metadata", "comment_video_metadata"]
+PROVIDERS = ["openai", "youtube", "gemini"]
+BLOCK_REASONS = ["missing_key", "provider_access_denied", "provider_quota_exhausted",
+                 "provider_rate_limited", "key_unavailable", "authorization_or_quota", "permission_denied",
+                 "provider_paused", "daily_limit", "daily_duration_limit", "provider_network_error",
+                 "transient_network_error", "network_retries_exhausted", "transport_error", "provider_error"]
+GAP_REASONS = ["cursor_expired", "delivery_failed", "search_overflow", "callback_revoked"]
 COMMENT_KINDS = ["created", "updated", "pending_rename", "renamed", "orphaned", "reattached", "deleted"]
 STATES = ["synced", "syncing", "paused", "offline", "error", "unknown", "stale", "unconfigured"]
 IMAGE_STATUSES = ["ready", "failed", "failed_permanently"]
@@ -57,7 +71,40 @@ def media_contract(name, kind, statuses, stages, description):
     )
 
 
-EVENTS = (
+LITERAL = {"type": "string", "minLength": 1, "maxLength": 512}
+STRINGS = {"type": "array", "items": LITERAL, "maxItems": 16}
+SEARCH_FIELDS = {
+    "query": LITERAL, "phrase": LITERAL, "folder": LOCATION["folder"], "source": choices(ORIGINS),
+    "tags": STRINGS, "exclude_tags": STRINGS, "include_subtags": FLAG,
+    "properties": {"type": "object", "maxProperties": 16, "description": "Exact typed YAML values."},
+    "has_properties": STRINGS, "exclude": STRINGS, "exclude_folders": STRINGS,
+    "since": {"type": "string", "format": "date-time"}, "before": {"type": "string", "format": "date-time"},
+}
+
+
+def delivery_options(event):
+    inputs = event["inputSchema"]
+    fields = {
+        "debounce_seconds": {"type": "integer", "minimum": 0, "maximum": 300,
+                             "description": "Quiet window. Zero sends immediately. Default 10 for edits and batches, otherwise 0."},
+        "aggregate": {"type": "boolean", "description": "Combine observations into one ordered changes array. Default false."},
+        "max_batch_size": {"type": "integer", "minimum": 2, "maximum": MAX_BATCH,
+                           "description": "Send early at this many observations. Requires aggregate=true."},
+    }
+    required = inputs["required"] + (["search"] if event["name"] == SEARCH else [])
+    row = event["payloadSchema"]
+    output = {
+        "summary": TEXT, "change_count": {"type": "integer", "minimum": 1},
+        "last_observed_at": {"type": "string", "format": "date-time"},
+        "changes": {"type": "array", "items": row, "minItems": 1, "maxItems": MAX_BATCH,
+                    "description": "When aggregated, read every item here. Top-level fields describe the first."},
+    }
+    return dict(event,
+                inputSchema=dict(inputs, required=required, properties=inputs["properties"] | fields),
+                payloadSchema=dict(row, properties=row["properties"] | output))
+
+
+EVENTS = tuple(map(delivery_options, (
     notes.EVENT, notes.TODAY_EVENT,
     contract(
         COMMENT, "Comment creation, updates, moves, orphans and deletions. Matches either path. "
@@ -77,8 +124,51 @@ EVENTS = (
     media_contract(VIDEO, "video", VIDEO_STATUSES, ["metadata", "analysis"],
                    "Video metadata and AI analysis outcomes. For notes use get_video_metadata. "
                    "Select stages [analysis] and statuses [ready] for completed descriptions only."),
-)
+    contract(
+        SEARCH, "Paths entering or leaving a saved search in one vault. Supply search_notes criteria in search. "
+        "Ignores rank changes. No query text or snippets in notifications. Use get_search_snapshot to reconcile.",
+        {"search": {"type": "object", "additionalProperties": False, "minProperties": 1,
+                    "properties": SEARCH_FIELDS}, "kinds": selection(["entered", "left"])},
+        {"kind": choices(["entered", "left"]), "path": TEXT, "revision": TEXT, "origin": choices(ORIGINS)},
+    ),
+    contract(
+        PROVIDER, "Outstanding OpenAI image, YouTube metadata or Gemini video jobs blocked by limits, access or "
+        "persistent provider errors. Cleared means no jobs report the reason. Use get_index_status.",
+        {"providers": selection(PROVIDERS), "kinds": selection(["blocked", "cleared"]),
+         "reasons": selection(BLOCK_REASONS),
+         "include_existing": {"type": "boolean", "description": "Report existing blocks on first poll. Default false."}},
+        {"provider": choices(PROVIDERS), "kind": choices(["blocked", "cleared"]), "reason": choices(BLOCK_REASONS),
+         "affected_jobs": {"type": "integer", "minimum": 0}},
+    ),
+    contract(
+        GAP, "Alert when a subscription in this vault misses history or drops delivery. Reconcile the affected "
+        "source even when no later changes arrive. Does not monitor itself.",
+        {"source_events": selection(SOURCES), "subscription_id": ID},
+        {"source_event": choices(SOURCES), "subscription_id": ID, "reason": choices(GAP_REASONS)},
+    ),
+)))
 CATALOG = {event["name"]: event for event in EVENTS}
+
+
+def validate_search(search):
+    if (not isinstance(search, dict) or not search or set(search) - SEARCH_FIELDS.keys()
+            or len(json.dumps(search, ensure_ascii=False, allow_nan=False).encode()) > 16384):
+        raise ValueError("Invalid saved search")
+    for key, value in search.items():
+        kind = SEARCH_FIELDS[key]["type"]
+        if kind == "string" and (not isinstance(value, str) or not value.strip() or len(value) > 512):
+            raise ValueError("Invalid search text")
+        if kind == "boolean" and type(value) is not bool:
+            raise ValueError("Invalid search flag")
+        if kind == "object" and (not isinstance(value, dict) or len(value) > 16):
+            raise ValueError("Invalid properties")
+        if kind == "array" and (not isinstance(value, list) or len(value) > 16
+                                or any(not isinstance(s, str) or not s.strip() or len(s) > 512 for s in value)):
+            raise ValueError("Invalid search list")
+    if "source" in search and search["source"] not in ORIGINS:
+        raise ValueError("Invalid search origin")
+    for folder in search.get("exclude_folders", []) + ([search["folder"]] if "folder" in search else []):
+        notes.validate_path(folder, folder=True)
 
 
 def filters(args, name):
@@ -89,6 +179,20 @@ def filters(args, name):
             or not isinstance(args.get("vault"), str) or not args["vault"].strip()
             or len(args["vault"].encode()) > 512 or ("folder" in args and "path" in args)):
         raise ValueError("Invalid filter")
+    if name == SEARCH:
+        validate_search(args.get("search"))
+    for key in ("aggregate", "include_existing"):
+        if key in args and type(args[key]) is not bool:
+            raise ValueError("Invalid flag")
+    for key in ("debounce_seconds", "max_batch_size"):
+        if key in args and (type(args[key]) is not int
+                            or not fields[key]["minimum"] <= args[key] <= fields[key]["maximum"]):
+            raise ValueError("Invalid delivery window")
+    if "max_batch_size" in args and not args.get("aggregate"):
+        raise ValueError("Batch size requires aggregation")
+    if "subscription_id" in args and (not isinstance(args["subscription_id"], str)
+                                      or not 1 <= len(args["subscription_id"]) <= ID["maxLength"]):
+        raise ValueError("Invalid subscription ID")
     result = dict(args)
     for key in ("folder", "path"):
         if key in args:

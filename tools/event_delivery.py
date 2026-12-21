@@ -4,6 +4,7 @@ import sqlite3
 import time
 
 from event_store import iso
+from event_contracts import GAP
 from event_webhook import post, CallbackError
 import note_changes as notes
 from note_events import store
@@ -18,7 +19,28 @@ def revoke(data, sid):
     data["revoked"] = data.get("revoked", 0) + 1
 
 
-def finish(sub, reason):
+def history_gap(data, source, reason):
+    """Fan out in the same transaction as the lost checkpoint or delivery."""
+    name = source.get("name", notes.NAME)
+    if name == GAP:
+        return  # A failed gap callback must never generate more gap callbacks.
+    vault = source["args"]["vault"]
+    now = time.time()
+    for target in data["subscriptions"].values():
+        args = target["args"]
+        if (target.get("name") != GAP or args["vault"] != vault or name not in args["source_events"]
+                or args.get("subscription_id", source["id"]) != source["id"]):
+            continue
+        if len(target["queue"]) >= notes.PAGE:
+            target["failed"] += 1
+            target["gap"] = True
+            continue
+        row = dict(vault=vault, subscription_id=source["id"], source_event=name,
+                   reason=reason, observed_at=iso(now))
+        notes.enqueue(target, GAP, [row], now)
+
+
+def finish(data, sub, reason):
     queue = sub["queue"]
     item = queue[0]
     if not reason:
@@ -32,6 +54,7 @@ def finish(sub, reason):
         return
     queue.pop(0)
     sub["failed"] += 1
+    history_gap(data, sub, "delivery_failed")
     if queue:
         queue[0]["event"]["data"]["history_gap"] = True
     else:
@@ -51,8 +74,12 @@ def process(sid, vaults):
         original_queue = current["queue"]
         sub = deepcopy(current)
         cursor = sub["cursor"]
+    loss = None
     if sub.get("poll_after", 0) <= time.time():
-        collect(sub)
+        loss = collect(sub)
+        if loss:
+            sub["gaps"] += 1
+            sub["gap"] = True
         sub["poll_after"] = time.time() + (1 if sub["more"] else POLL_SECONDS)
     with store() as data:
         current = data.get("subscriptions", {}).get(sid)
@@ -64,13 +91,15 @@ def process(sid, vaults):
             current["gap"] = True
         else:
             current.pop("gap", None)
+        if loss:
+            history_gap(data, current, loss)
         if not current["queue"] or current["queue"][0]["due"] > time.time():
             return
         # Commit a short lease and the immutable event ID before the POST.
         # A crash leaves the same delivery available for another attempt.
         item = current["queue"][0]
         if item["attempts"] >= MAX_ATTEMPTS:
-            finish(current, "timeout")
+            finish(data, current, "timeout")
             return
         item["attempts"] += 1
         item["due"] = time.time() + 60
@@ -85,17 +114,25 @@ def process(sid, vaults):
         if not sub or not sub["queue"] or sub["queue"][0] != item:
             return
         if reason in ("http_401", "http_403", "http_404", "http_410"):
+            history_gap(data, sub, "callback_revoked")
             revoke(data, sid)
         else:
-            finish(sub, reason)
+            finish(data, sub, reason)
     return reason
 
 
 def tick():
     with store() as data:
         now = time.time()
-        due = [sid for sid, sub in data.get("subscriptions", {}).items()
-               if sub.get("poll_after", 0) <= now or sub["queue"] and sub["queue"][0]["due"] <= now]
+        subs = data.get("subscriptions", {})
+        due = [sid for sid, sub in subs.items()
+               if sub.get("poll_after", 0) <= now
+               or sub["queue"] and sub["queue"][0]["due"] <= now]
+        # Run gap observers last so a loss is deliverable on this same tick,
+        # including when their subscription predated the monitored one.
+        if due:
+            due = [sid for sid in due if subs[sid].get("name") != GAP]
+            due.extend(sid for sid, sub in subs.items() if sub.get("name") == GAP)
     if not due:
         return 1 if data.get("subscriptions") else POLL_SECONDS
     status = "healthy"

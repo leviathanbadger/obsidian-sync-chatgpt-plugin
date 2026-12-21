@@ -2,7 +2,7 @@
 from datetime import datetime
 import http.client
 import json
-import secrets
+import event_batch
 
 NAME = "note.changed"
 TODAY = "daily_note.today_changed"
@@ -11,7 +11,6 @@ DAILY_KINDS = ["created", "modified", "removed"]
 READER_PORT = 8765
 PAGE = 50
 QUIET = 10
-MAX_WAIT = 60
 EVENT = {
     "name": NAME,
     "description": (
@@ -39,6 +38,9 @@ EVENT = {
             "kind": {"type": "string", "enum": KINDS},
             "path": {"type": "string", "description": "Current path, or last path for removal."},
             "observed_at": {"type": "string", "format": "date-time"},
+            "delta": {"type": "object", "additionalProperties": False,
+                      "description": "Net changes for edits. Zero does not rule out changed text.",
+                      "properties": {key: {"type": "integer"} for key in event_batch.COUNTS}},
             "revision": {"type": "string"},
             "previous_revision": {"type": "string"},
             "previous_path": {"type": "string"},
@@ -73,7 +75,7 @@ TODAY_EVENT = {
         "required": ["vault", "date", "kind", "path", "observed_at"],
         "properties": {
             **{key: EVENT["payloadSchema"]["properties"][key] for key in (
-                "vault", "path", "observed_at", "revision", "previous_revision", "history_gap"
+                "vault", "path", "observed_at", "revision", "previous_revision", "history_gap", "delta"
             )},
             "date": {"type": "string", "format": "date", "description": "Local day at observation."},
             "kind": {"type": "string", "enum": DAILY_KINDS},
@@ -180,6 +182,9 @@ def payload(vault, item):
             "observed_at": item["observed_at"]}
     if item["kind"] not in KINDS:
         raise ReaderUnavailable
+    if item["kind"] == "modified" and item.get("delta") is not None:
+        data["delta"] = {key: value for key, value in item["delta"].items()
+                         if key in event_batch.COUNTS and type(value) is int}
     if item["kind"] == "renamed":
         data.update(previous_path=item["previous_path"], rename_basis=item["rename_basis"],
                     similarity=item["similarity"])
@@ -202,21 +207,4 @@ def observations(name, args, changes):
 
 
 def enqueue(sub, name, observations, now):
-    """Only consecutive Markdown edits have a quiet period."""
-    queue = sub["queue"]
-    for data in observations:
-        edit = name in (NAME, TODAY) and data["kind"] == "modified"
-        tail = queue[-1] if queue else None
-        if edit and tail and not sub.get("gap") and not tail["attempts"] and tail["due"] > now:
-            last = tail["event"]["data"]
-            if (last["kind"] == "modified" and last["path"] == data["path"]
-                    and last["revision"] == data["previous_revision"]):
-                last.update(revision=data["revision"], observed_at=data["observed_at"])
-                tail["event"]["timestamp"] = data["observed_at"]
-                tail["due"] = min(now + QUIET, tail["first"] + MAX_WAIT)
-                continue
-        if sub.pop("gap", False):
-            data["history_gap"] = True
-        event = {"eventId": "evt_" + secrets.token_hex(16), "name": name,
-                 "timestamp": data["observed_at"], "data": data, "cursor": None}
-        queue.append(dict(event=event, attempts=0, first=now, due=now + QUIET if edit else now))
+    event_batch.enqueue(sub, name, observations, now, edit_quiet=QUIET)

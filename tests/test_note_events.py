@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from event_contracts import COMMENT, SYNC, IMAGE, VIDEO, EVENTS, COMMENT_KINDS
+from event_contracts import COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_probe
 import event_relay as relay
@@ -66,6 +66,10 @@ class Lifecycle(Fixture):
         self.comments = []
         self.media = []
         self.sync = dict(vault="Example", state="synced", ready=True)
+        self.generation = 1
+        self.matches = {}
+        self.overflow = self.stale = False
+        self.blocks = {"openai": {}, "youtube": {}, "gemini": {}}
         self.reader = self.enterContext(patch.object(notes, "read", side_effect=self.read))
 
     def read(self, tool, vault=None, cursor=None, **options):
@@ -76,6 +80,14 @@ class Lifecycle(Fixture):
             self.assertEqual(day, options["end_date"])
             return dict(vault=vault, days=[dict(date=day, path="Journal/" + day + ".md", status="missing")])
         self.assertEqual(vault, "Example")
+        if tool == "get_search_snapshot":
+            token = str(self.generation)
+            same = options.get("if_snapshot") == token
+            hits = [dict(path=p, revision=token, origin=o, snippet="private") for p, o in self.matches.items()]
+            return dict(snapshot=token, unchanged=same, overflow=self.overflow and not same,
+                        matches=[] if same or self.overflow else hits)
+        if tool == "get_index_status":
+            return dict(vault=vault, stale=self.stale, provider_blocks=self.blocks)
         if tool == "get_sync_status":
             return self.sync
         if tool == "list_comments":
@@ -132,6 +144,11 @@ class Lifecycle(Fixture):
 
     def test_reject_invalid_event_filters_before_read_or_challenge(self):
         for name, args in [
+            (SEARCH, {}), (SEARCH, dict(search={})), (SEARCH, dict(search=dict(vault="Other"))),
+            (SEARCH, dict(search={"folder": "../outside"})), (SEARCH, dict(search={"tags": [""]})),
+            (PROVIDER, dict(providers=["unknown"])), (GAP, dict(source_events=[GAP])),
+            (SYNC, dict(aggregate=1)), (IMAGE, dict(debounce_seconds=301)),
+            (VIDEO, dict(max_batch_size=10)), (SEARCH, dict(search={"query": "x"}, aggregate=True, max_batch_size=21)),
             (COMMENT, dict(kinds=["modified"])), (COMMENT, dict(comment_id="")),
             (SYNC, dict(states=["ready"])), (SYNC, dict(ready=1)), (SYNC, dict(path="A.md")),
             (IMAGE, dict(stages=["metadata"])), (IMAGE, dict(statuses=["ready", "ready"])),
@@ -142,6 +159,187 @@ class Lifecycle(Fixture):
                 self.assertEqual(events.rpc("events/subscribe", request(name, **args))["error"]["code"], -32602)
         self.reader.assert_not_called()
         self.verify.assert_not_called()
+
+    def test_overflow_rejected_before_callback(self):
+        self.overflow = True
+        response = events.rpc("events/subscribe", request(SEARCH, search={"query": "common"}))
+        self.assertIn("Narrow", response["error"]["message"])
+        self.verify.assert_not_called()
+        self.assertEqual(self.subscriptions(), [])
+
+    def test_aggregate_byte_limit_and_order(self):
+        self.rpc(aggregate=True, debounce_seconds=0)
+        self.changes.extend(change(path="A" * 2000 + str(i) + ".md") for i in range(20))
+        for _ in range(3):
+            self.tick()
+        deliveries = [c.args[1]["data"] for c in self.send.call_args_list]
+        self.assertGreater(len(deliveries), 1)
+        self.assertTrue(all(len(json.dumps(d, separators=(",", ":"))) <= 32768 for d in deliveries))
+        self.assertEqual([r["path"] for d in deliveries for r in d["changes"]],
+                         [r["path"] for r in self.changes])
+
+    def test_saved_search_only_emits_membership_changes(self):
+        self.matches = {"A.md": "note_text"}
+        args = dict(name=SEARCH, search=dict(query="private words", tags=["project"], properties={"active": True}))
+        self.rpc(**args)
+        self.tick()
+        self.send.assert_not_called()
+        self.matches = {"B.md": "comment_media_analysis", "A.md": "note_media_analysis"}
+        self.generation += 1
+        self.rpc(**args)
+        self.tick()
+        event = self.send.call_args.args[1]
+        self.assertEqual(event["name"], SEARCH)
+        self.assertEqual(event["data"]["path"], "B.md")
+        self.assertEqual(event["data"]["kind"], "entered")
+        self.assertEqual(event["data"]["origin"], "comment_media_analysis")
+        self.assertNotIn("private", json.dumps(event))
+        self.matches.pop("A.md")
+        self.generation += 1
+        self.tick()
+        self.tick()
+        self.assertEqual(self.send.call_count, 2)
+        row = self.send.call_args.args[1]["data"]
+        self.assertEqual((row["kind"], row["path"], row["origin"]), ("left", "A.md", "note_media_analysis"))
+
+    def test_saved_search_backpressure_and_overflow_never_emit_false_departures(self):
+        self.rpc(name=GAP)
+        self.rpc(name=SEARCH, search=dict(phrase="test"), aggregate=True, debounce_seconds=0)
+        self.matches = {f"{i:03}.md": "note_text" for i in range(63)}
+        self.generation += 1
+        self.tick()
+        self.overflow = True
+        self.generation += 1
+        for _ in range(4):
+            self.tick(1)
+        for _ in range(2):
+            self.tick()
+        sent = [c.args[1] for c in self.send.call_args_list]
+        rows = [row for e in sent if e["name"] == SEARCH for row in e["data"]["changes"]]
+        self.assertEqual([r["path"] for r in rows], sorted(self.matches))
+        self.assertTrue(all(r["kind"] == "entered" for r in rows))
+        gaps = [e for e in sent if e["name"] == GAP]
+        self.assertEqual([e["data"]["reason"] for e in gaps], ["search_overflow"])
+        self.overflow = False
+        self.matches.clear()
+        self.generation += 1
+        self.tick()
+        self.assertEqual(self.send.call_count, len(sent))
+        self.matches["New.md"] = "note_text"
+        self.generation += 1
+        self.tick()
+        self.assertTrue(self.send.call_args.args[1]["data"]["history_gap"])
+
+    def test_blocked_provider_deduplicates_counts_and_clears_per_reason(self):
+        self.blocks["gemini"]["daily_limit"] = 1
+        self.rpc(name=PROVIDER, providers=["gemini"], include_existing=True)
+        self.blocks["openai"]["missing_key"] = 1
+        self.tick()
+        self.blocks["gemini"]["daily_limit"] = 20
+        self.tick()
+        self.send.assert_called_once()
+        self.blocks["gemini"].clear()
+        self.tick()
+        self.blocks["gemini"]["daily_limit"] = 3
+        self.tick()
+        rows = [c.args[1]["data"] for c in self.send.call_args_list]
+        self.assertEqual([(r["kind"], r["affected_jobs"]) for r in rows],
+                         [("blocked", 1), ("cleared", 0), ("blocked", 3)])
+        self.assertTrue(all(r["provider"] == "gemini" for r in rows))
+
+    def test_provider_baseline_stale_check_and_network_grace(self):
+        self.blocks["openai"]["provider_access_denied"] = 2
+        self.rpc(name=PROVIDER, kinds=["blocked"])
+        self.blocks["youtube"]["transport_error"] = 3
+        self.tick()
+        self.blocks["youtube"].clear()
+        self.tick()
+        self.blocks["youtube"]["transport_error"] = 1
+        self.tick()
+        self.tick(55)
+        self.send.assert_not_called()
+        self.tick()
+        self.send.assert_called_once()
+        self.stale = True
+        self.blocks["youtube"].clear()
+        self.tick()
+        self.assertIn("youtube/transport_error", self.subscriptions()[0]["cursor"])
+
+    def test_gap_immediate_even_without_future_changes_and_selective(self):
+        self.rpc(name=GAP, source_events=[COMMENT])
+        source = self.rpc(name=COMMENT)
+        self.rpc(name=GAP, subscription_id="unrelated")
+        self.rpc(name=GAP, source_events=[VIDEO])
+        def expired(tool, **args):
+            if tool == "list_comment_changes":
+                raise notes.ExpiredCursor
+            return self.read(tool, **args)
+        self.reader.side_effect = expired
+        self.tick()
+        self.send.assert_called_once()
+        event = self.send.call_args.args[1]
+        self.assertEqual(event["name"], GAP)
+        self.assertEqual(event["data"]["reason"], "cursor_expired")
+        self.assertEqual(event["data"]["subscription_id"], source["id"])
+        self.reader.side_effect = self.read
+        self.tick()
+        self.send.assert_called_once()
+
+    def test_delivery_gap_is_not_recursive(self):
+        self.rpc()
+        self.rpc(name=GAP)
+        self.send.side_effect = CallbackError("http_413")
+        self.changes.append(change())
+        self.tick()
+        self.tick()
+        self.assertEqual([c.args[1]["name"] for c in self.send.call_args_list], [notes.NAME, GAP])
+        self.assertEqual(self.send.call_args.args[1]["data"]["reason"], "delivery_failed")
+
+    def test_aggregate_quiet_window_order_size_and_immutable_retry(self):
+        self.rpc(aggregate=True, debounce_seconds=8, max_batch_size=3)
+        self.changes.append(change())
+        self.tick()
+        self.changes.append(change(path="B.md"))
+        self.tick()
+        self.tick(4)
+        self.send.assert_not_called()
+        self.send.side_effect = [CallbackError("http_503"), None, None]
+        self.changes.append(change(path="C.md"))
+        self.tick(1)
+        self.send.assert_called_once()
+        self.changes.append(change(path="D.md"))
+        self.tick()
+        first, retry = [c.args[1] for c in self.send.call_args_list]
+        self.assertEqual(first, retry)
+        self.assertEqual(first["data"]["change_count"], 3)
+        self.assertEqual([r["path"] for r in first["data"]["changes"]], ["Daily/Plan.md", "B.md", "C.md"])
+        self.assertNotIn("never send", json.dumps(first))
+        self.tick(8)
+        self.assertEqual(self.send.call_args.args[1]["data"]["path"], "D.md")
+
+    def test_debounce_delta_and_immediate_override(self):
+        self.rpc(debounce_seconds=3)
+        self.rpc(debounce_seconds=0)
+        self.changes.append(change("modified", previous_revision="a", revision="b", delta={"tasks": 2, "body": 1}))
+        self.tick()
+        self.send.assert_called_once()
+        self.assertIn("tasks +2", self.send.call_args.args[1]["data"]["summary"])
+        self.assertNotIn("body", self.send.call_args.args[1]["data"]["delta"])
+        self.tick(3)
+        self.assertEqual(self.send.call_count, 2)
+
+    def test_coalesced_edit_sums_net_counts(self):
+        self.rpc()
+        self.changes.append(change("modified", previous_revision="a", revision="b", delta={"tasks": 3}))
+        self.tick()
+        self.changes.append(change("modified", previous_revision="b", revision="c", delta={"tasks": -1}))
+        self.tick()
+        self.tick(10)
+        self.send.assert_called_once()
+        data = self.send.call_args.args[1]["data"]
+        self.assertEqual(data["delta"]["tasks"], 2)
+        self.assertEqual(data["change_count"], 2)
+        self.assertIn("tasks +2", data["summary"])
 
     def test_comments_include_lifecycle_and_both_paths_without_bodies(self):
         row = dict(comment_id="c", version="v", old_path="Inbox/Plan.md", new_path="Other/Plan.md",
@@ -176,7 +374,9 @@ class Lifecycle(Fixture):
         self.assertEqual(self.send.call_count, 3)
         event = self.send.call_args.args[1]
         self.assertEqual(event["name"], SYNC)
+        self.assertIn("ready True to False", event["data"]["summary"])
         self.assertEqual(event["data"], dict(vault="Example", state="offline", previous_state="offline",
+                                             summary=event["data"]["summary"], change_count=1, last_observed_at=event_store.iso(10015),
                                              ready=False, previous_ready=True, observed_at=event_store.iso(10015)))
         self.sync.update(state="synced", ready=True)
         self.tick()
@@ -470,7 +670,7 @@ class Reader(Fixture):
             notes.page("Example", "expired")
         with self.assertRaises(notes.ExpiredCursor):
             notes.page("Example", "expired", "list_media_changes")
-        for name in (SYNC, IMAGE, VIDEO):
+        for name in (SYNC, IMAGE, VIDEO, PROVIDER, GAP):
             self.rpc(name=name)
         worker.tick()
         self.send.assert_not_called()
@@ -492,6 +692,7 @@ class Reader(Fixture):
         messages = [call.args[1] for call in self.send.call_args_list]
         self.assertEqual([m["data"]["kind"] for m in messages], ["created", "modified", "renamed", "removed"])
         self.assertNotIn("Synthetic example", json.dumps(messages))
+        self.assertEqual(messages[1]["data"]["delta"]["bytes"], 7)
 
         self.rpc("unsubscribe")
         self.rpc(name=notes.TODAY)
@@ -513,6 +714,14 @@ class Reader(Fixture):
             self.assertEqual(event["name"], notes.TODAY)
             self.assertEqual(event["data"]["date"], day.isoformat())
             self.assertEqual(event["data"]["path"], relative)
+
+        self.rpc("unsubscribe", name=notes.TODAY)
+        self.rpc(name=SEARCH, search={"tags": ["fixture"], "properties": {"active": True}})
+        note.write_text("---\nactive: true\n---\n#fixture\n")
+        wait(lambda: received(8))
+        note.write_text("---\nactive: false\n---\n#fixture\n")
+        wait(lambda: received(9))
+        self.assertEqual([c.args[1]["data"]["kind"] for c in self.send.call_args_list[7:]], ["entered", "left"])
 
 
 if __name__ == "__main__":

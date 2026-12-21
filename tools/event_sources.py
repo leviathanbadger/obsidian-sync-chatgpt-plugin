@@ -2,7 +2,8 @@
 from datetime import date
 import time
 
-from event_contracts import CATALOG, COMMENT, SYNC, IMAGE, STATES
+from event_contracts import CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP
+from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
 from event_store import iso
 import note_changes as notes
 
@@ -15,7 +16,16 @@ def sync_snapshot(vault):
     return {"state": result["state"], "ready": result["ready"]}
 
 
-def baseline(name, vault):
+def baseline(name, args):
+    vault = args["vault"]
+    if name == SEARCH:
+        return search_baseline(args)
+    if name == PROVIDER:
+        return provider_baseline(args)
+    if name == GAP:
+        if vault not in notes.read("list_vaults")["vaults"]:
+            raise notes.ReaderUnavailable
+        return None
     if name == SYNC:
         return sync_snapshot(vault)
     if name == COMMENT:
@@ -48,7 +58,7 @@ def observations(name, args, changes):
     if name in (notes.NAME, notes.TODAY):
         yield from notes.observations(name, args, changes)
         return
-    schema = CATALOG[name]["payloadSchema"]
+    schema = CATALOG[name]["payloadSchema"]["properties"]["changes"]["items"]
     for item in changes:
         if not matches(name, args, item):
             continue
@@ -75,6 +85,12 @@ def collect(sub):
     name = sub.get("name", notes.NAME)  # Older subscriptions were all note.changed.
     args = sub["args"]
     vault, cursor = args["vault"], sub["cursor"]
+    if name == GAP:
+        return
+    if name == SEARCH:
+        return search_changes(sub)
+    if name == PROVIDER:
+        return provider_changes(sub)
     if name == SYNC:
         snapshot = sync_snapshot(vault)
         if (cursor != snapshot and snapshot["state"] in args["states"]
@@ -93,11 +109,9 @@ def collect(sub):
             tool = "list_changes" if name in (notes.NAME, notes.TODAY) else "list_media_changes"
             batch = notes.page(vault, cursor, tool)
     except notes.ExpiredCursor:
-        sub["cursor"] = baseline(name, vault)
-        sub["gaps"] += 1
-        sub["gap"] = True
+        sub["cursor"] = baseline(name, args)
         sub["more"] = False
-        return
+        return "cursor_expired"
     if not batch.get("next_cursor") or len(batch["changes"]) > notes.PAGE:
         raise notes.ReaderUnavailable
     notes.enqueue(sub, name, observations(name, args, batch["changes"]), time.time())
