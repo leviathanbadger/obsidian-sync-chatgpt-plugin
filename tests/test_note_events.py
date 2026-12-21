@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from event_contracts import COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
+from event_contracts import PROPERTY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_paths
 import event_probe
@@ -147,6 +147,9 @@ class Lifecycle(Fixture):
 
     def test_reject_invalid_event_filters_before_read_or_challenge(self):
         for name, args in [
+            (PROPERTY, {}), (PROPERTY, dict(property=" ")), (PROPERTY, dict(property="x" * 257)),
+            (PROPERTY, dict(property="state", kinds=["modified"])), (PROPERTY, dict(property="state", to="a" * 32768)),
+            (PROPERTY, dict(property="state", to=float("nan"))),
             (notes.DAILY, dict(days_ahead=-1)), (notes.NAME, dict(days_ahead=True)),
             (COMMENT, dict(days_ahead=31)), (IMAGE, dict(days_ahead="1")), (VIDEO, dict(days_ahead=1.5)),
             (SYNC, dict(days_ahead=0)), (PROVIDER, dict(days_ahead=1)), (GAP, dict(days_ahead=2)),
@@ -347,6 +350,60 @@ class Lifecycle(Fixture):
         self.assertEqual(data["delta"]["tasks"], 2)
         self.assertEqual(data["change_count"], 2)
         self.assertIn("tasks +2", data["summary"])
+
+    def test_property_filters_typed_sides_and_never_delivers_values(self):
+        selection = {"property": "state", "from": None, "to": {"next": ["private", False]}}
+        self.rpc(name=PROPERTY, days_ahead=1, kinds=["updated"], aggregate=True, debounce_seconds=0, **selection)
+        self.assertEqual(self.reader.call_args.kwargs["property_filter"], selection)
+        stamp = event_store.iso(datetime(2026, 3, 1, 12).timestamp())
+        detail = dict(property="state", kind="updated", previous_type="null", current_type="object",
+                      current_value="private")
+        self.changes.extend([
+            change("modified", "Other.md", observed_at=stamp, property_change=detail),
+            change("modified", "Journal/2026-03-03.md", observed_at=stamp, property_change=detail),
+            change("modified", "Journal/2026-03-02.md", observed_at=stamp,
+                   property_change=dict(property="state", kind="added", current_type="object")),
+            change("renamed", "Other.md", previous_path="Journal/2026-03-02.md", previous_revision="old",
+                   observed_at=stamp, property_change=detail, previous_value="private"),
+            change("modified", "Journal/2026-03-01.md", observed_at=stamp, property_change=detail),
+        ])
+        self.tick()
+        self.send.assert_called_once()
+        message = self.send.call_args.args[1]
+        self.assertEqual(message["name"], PROPERTY)
+        self.assertNotIn("private", json.dumps(message))
+        data = message["data"]
+        self.assertEqual(data["change_count"], 2)
+        self.assertIn("property updated", data["summary"])
+        self.assertEqual((data["property"], data["previous_type"], data["current_type"]), ("state", "null", "object"))
+        self.assertEqual([(c["note_kind"], c["days_ahead"]) for c in data["changes"]],
+                         [("renamed", 1), ("modified", 0)])
+        self.assertEqual(self.subscriptions()[0]["cursor"], "5")
+        calls = [c for c in self.reader.call_args_list if c.args[0] == "list_changes"]
+        self.assertEqual([c.kwargs["property_filter"] for c in calls], [selection, selection])
+
+    def test_property_history_expiry_and_unfiltered_reader_response(self):
+        self.rpc(name=PROPERTY, property="state", path="Daily/Plan.md")
+        self.rpc(name=GAP, source_events=[PROPERTY])
+        self.changes.append(change())
+        self.tick()
+        self.assertEqual(self.subscriptions()[0]["cursor"], "0")
+        self.send.assert_not_called()
+        original = self.read
+        def expired(tool, **options):
+            if tool == "list_changes" and options.get("cursor") is not None:
+                raise notes.ExpiredCursor
+            return original(tool, **options)
+        self.reader.side_effect = expired
+        self.tick()
+        gap = self.send.call_args.args[1]["data"]
+        self.assertEqual((gap["source_event"], gap["reason"]), (PROPERTY, "cursor_expired"))
+        self.reader.side_effect = original
+        self.changes.append(change(property_change=dict(property="state", kind="added", current_type="boolean")))
+        self.tick()
+        row = self.send.call_args.args[1]["data"]
+        self.assertEqual(row["kind"], "added")
+        self.assertTrue(row["history_gap"])
 
     def test_comments_include_lifecycle_and_both_paths_without_bodies(self):
         row = dict(comment_id="c", version="v", old_path="Inbox/Plan.md", new_path="Other/Plan.md",
@@ -835,6 +892,30 @@ class Reader(Fixture):
         note.write_text("---\nactive: false\n---\n#fixture\n")
         wait(lambda: received(10))
         self.assertEqual([c.args[1]["data"]["kind"] for c in self.send.call_args_list[8:]], ["entered", "left"])
+        self.rpc("unsubscribe", name=SEARCH, search={"tags": ["fixture"], "properties": {"active": True}})
+        self.send.reset_mock()
+        selection = {"property": "active", "from": False, "to": "ready"}
+        self.rpc(name=PROPERTY, path=note.name, **selection)
+        baseline = notes.read("list_changes", vault="Example")["next_cursor"]
+        note.write_text("---\nactive: false\n---\nunrelated edit\n")
+        wait(lambda: notes.read("list_changes", vault="Example", cursor=baseline)["changes"])
+        worker.tick()
+        self.send.assert_not_called()
+        note.write_text("---\nactive: ready\n---\nunrelated edit\n")
+        wait(lambda: received(1))
+        message = self.send.call_args.args[1]
+        self.assertEqual(message["name"], PROPERTY)
+        self.assertNotIn("ready", json.dumps(message))
+        data = message["data"]
+        self.assertEqual((data["kind"], data["previous_type"], data["current_type"]),
+                         ("updated", "boolean", "string"))
+        first = notes.read("list_changes", vault="Example", cursor=baseline, limit=1, property_filter=selection)
+        self.assertEqual(first["changes"], [])
+        self.assertTrue(first["has_more"])
+        second = notes.read("list_changes", vault="Example", cursor=first["next_cursor"], property_filter=selection)
+        self.assertEqual(second["changes"][0]["revision"], data["revision"])
+        self.assertFalse(notes.read("list_changes", vault="Example", cursor=baseline,
+                                    property_filter={**selection, "from": "false"})["changes"])
 
 
 if __name__ == "__main__":

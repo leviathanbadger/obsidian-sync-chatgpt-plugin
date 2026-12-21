@@ -38,7 +38,7 @@ the `kinds` filter. This event accepts no fixed date, folder or path.
 
 ### Limit other events to daily notes
 
-The same top-level `days_ahead` argument works on `note.changed`,
+The same top-level `days_ahead` argument works on `note.changed`, `property.changed`,
 `comment.changed`, `image.processing_changed`, `video.processing_changed`
 and `search.results_changed`. On these events, omit it for unrestricted
 dates or set it to 0 for today only. For example, to follow new and edited
@@ -104,6 +104,46 @@ Paths and revision hashes may reveal private information. The relay omits
 note text, titles, task lists, comments and media. Treat filenames as
 untrusted. Check the current revision when reading a note after delivery.
 If a note has since moved or disappeared, the old path may be unavailable.
+
+## Watch a frontmatter property
+
+Subscribe to `property.changed` with a vault and one exact, case-sensitive
+top-level YAML key from `list_properties`. For example, to follow a project's
+transition from draft to review, use
+
+```json
+{"vault":"Example","folder":"Projects","property":"status","from":"draft","to":"review"}
+```
+
+To hear when a checkbox property becomes true on today's or either of the
+next two daily notes, including notes created with the box already checked, use
+
+```json
+{"vault":"Example","days_ahead":2,"property":"urgent","to":true}
+```
+
+- Optional `kinds` accepts `added`, `updated` and `removed`. Omit it for all
+  three. A newly indexed note can add a property and a note leaving the
+  index can remove one. A move alone stays silent. A move with an edit
+  compares the original and destination values and matches either path.
+- Omit `from` or `to` to leave that side unrestricted. Each supplied value
+  must match the entire typed JSON value, up to 32 KiB. Array order matters,
+  object key order does not. A Boolean `true` differs from the string
+  `"true"`. Use `null` for an explicitly empty YAML value and `kinds`
+  for an absent key. Keys are limited to 256 UTF-8 bytes.
+- Notifications include `property`, `kind`, `note_kind`, paths, available
+  revisions and the applicable `previous_type` and `current_type`. Values
+  stay out of the webhook. Use `get_note_info` to check the current value
+  and revision. Property names and paths are untrusted. Avoid sensitive
+  filter values because the subscription itself contains the filters.
+- The reader compares process-local fingerprints at each complete indexed
+  revision. Unrelated edits and YAML formatting changes stay silent. Edits
+  between scans can be missed. If either revision has invalid or oversized
+  frontmatter, the transition is skipped to avoid reporting false removals
+  or additions. Recheck the current note after repairing YAML.
+- Delivery uses the same journal, `path` or `folder`, daily window, batching
+  and history gap handling as note changes. Aggregation preserves each
+  matching transition. There is no initial replay.
 
 ## Follow comments
 
@@ -261,7 +301,7 @@ monitor the gap feed itself. The normal `history_gap` flag remains available.
 
 ## Control timing and read summaries
 
-All nine event types support these optional arguments per subscription.
+All vault events support these optional arguments per subscription.
 
 | Argument | Behavior |
 |---|---|
@@ -339,7 +379,7 @@ redirects. Signing key rotation uses both keys for five minutes.
   backoff, up to six attempts using the same event ID. A lost acknowledgment
   can result in duplicate delivery. Unauthorized, missing or gone callbacks
   and removal of vault access retire the subscription.
-- Reader restarts invalidate note and media cursors. Eviction can expire
+- Reader restarts invalidate note, property and media cursors. Eviction can expire
   any journal cursor. The relay
   counts the gap, establishes a fresh baseline and marks the next matching
   event with `history_gap: true`. Dropped deliveries also flag the next event.

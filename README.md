@@ -464,6 +464,16 @@ ineligible. A `renamed` event gives the original `previous_path`, destination
 `path`, both revisions, `rename_basis` and `similarity`. Compare the revisions
 to tell whether the contents changed during the move.
 
+To follow one top-level YAML key, pass the same `property_filter` on each
+`list_changes` call. For example, use
+`"property_filter":{"property":"status","from":"draft","to":"review"}`.
+The optional `from` and `to` match typed values. The outer `kind` describes
+the note. The nested `property_change` reports the key, change kind and
+available types. The limit counts journal entries before filtering, so
+continue on `has_more` even when a page is empty. See the
+[property event guide](docs/note-events.md#watch-a-frontmatter-property)
+for null handling, parse failures and subscription examples.
+
 The watcher looks for a creation and removal in either order in the same
 vault within four seconds. Search updates immediately. The journal can hold
 those events and subsequent edits until the first complete scan after the
@@ -1608,7 +1618,9 @@ and recovery with `analysis.provider_blocked`, and missed notifications with
 The private Windows tunnel offers `daily_note.changed` to follow today's
 daily note in the computer's local time zone. Set [`days_ahead`](docs/note-events.md#follow-daily-notes)
 to include up to 30 upcoming days. Midnight itself is silent. The same
-optional filter works on note, comment, media and search events.
+optional filter works on note, property, comment, media and search events.
+Use [`property.changed`](docs/note-events.md#watch-a-frontmatter-property)
+to follow a frontmatter key or a specific transition.
 For broader monitoring use `note.changed`. Subscribe
 to one vault and optionally filter by exact note path, folder or change kinds.
 For comment edits and moves use `comment.changed`. For changes in Sync state

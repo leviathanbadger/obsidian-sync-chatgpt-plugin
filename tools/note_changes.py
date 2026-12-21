@@ -126,8 +126,8 @@ def read(tool, **arguments):
         conn.close()
 
 
-def page(vault, cursor=None, tool="list_changes"):
-    data = read(tool, vault=vault, limit=PAGE, **({"cursor": cursor} if cursor else {}))
+def page(vault, cursor=None, tool="list_changes", **options):
+    data = read(tool, vault=vault, limit=PAGE, **options, **({"cursor": cursor} if cursor else {}))
     if (data["vault"] != vault or data["baseline"] != (cursor is None)
             or not data["next_cursor"] or len(data["changes"]) > PAGE):
         raise ReaderUnavailable

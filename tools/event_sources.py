@@ -3,7 +3,9 @@ from datetime import date
 import time
 
 from event_paths import daily_paths, filter_paths
-from event_contracts import DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP
+from event_contracts import (
+    DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS,
+)
 from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
 from event_store import iso
 import note_changes as notes
@@ -15,6 +17,14 @@ def sync_snapshot(vault):
             or type(result.get("ready")) is not bool):
         raise notes.ReaderUnavailable
     return {"state": result["state"], "ready": result["ready"]}
+
+
+def journal_page(name, args, cursor=None):
+    if name == PROPERTY:
+        selection = {k: args[k] for k in ("property", "from", "to") if k in args}
+        return notes.page(args["vault"], cursor, property_filter=selection)
+    tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
+    return notes.page(args["vault"], cursor, tool)
 
 
 def baseline(name, args):
@@ -37,14 +47,13 @@ def baseline(name, args):
         if not isinstance(cursor, str) or not cursor:
             raise notes.ReaderUnavailable
         return cursor
-    tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
-    return notes.page(vault, tool=tool)["next_cursor"]
+    return journal_page(name, args)["next_cursor"]
 
 
 def matches(name, args, item):
     if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
         return False
-    if name == COMMENT:
+    if name in (COMMENT, PROPERTY):
         return item["kind"] in args["kinds"]
     owner = "comment" if item.get("comment_id") else "note"
     return (item["media_kind"] == ("image" if name == IMAGE else "video")
@@ -59,6 +68,13 @@ def observations(name, args, changes):
         return
     schema = CATALOG[name]["payloadSchema"]["properties"]["changes"]["items"]
     for item in changes:
+        if name == PROPERTY:
+            change = item.get("property_change")
+            if (not isinstance(change, dict) or change.get("property") != args["property"]
+                    or change.get("kind") not in PROPERTY_KINDS):
+                raise notes.ReaderUnavailable
+            item = dict(item, note_kind=item["kind"], kind=change["kind"], property=args["property"],
+                        previous_type=change.get("previous_type"), current_type=change.get("current_type"))
         if not matches(name, args, item):
             continue
         # The payload schema is the allowlist. No journal cursors, URLs or free text.
@@ -105,8 +121,7 @@ def collect(sub):
         if name == COMMENT:
             batch = notes.read("list_comment_changes", vault=vault, cursor=cursor, limit=notes.PAGE)
         else:
-            tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
-            batch = notes.page(vault, cursor, tool)
+            batch = journal_page(name, args, cursor)
     except notes.ExpiredCursor:
         sub["cursor"] = baseline(name, args)
         sub["more"] = False
