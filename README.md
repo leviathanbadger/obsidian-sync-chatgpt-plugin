@@ -1605,9 +1605,11 @@ and recovery with `analysis.provider_blocked`, and missed notifications with
 `aggregate` to control timing and batch related changes. See the
 [subscription examples](docs/note-events.md#watch-a-saved-search).
 
-The private Windows tunnel offers `daily_note.today_changed` to follow
-today's daily note in the computer's local time zone. Midnight itself is
-silent. For broader monitoring use `note.changed`. Subscribe
+The private Windows tunnel offers `daily_note.changed` to follow today's
+daily note in the computer's local time zone. Set [`days_ahead`](docs/note-events.md#follow-daily-notes)
+to include up to 30 upcoming days. Midnight itself is silent. The same
+optional filter works on note, comment, media and search events.
+For broader monitoring use `note.changed`. Subscribe
 to one vault and optionally filter by exact note path, folder or change kinds.
 For comment edits and moves use `comment.changed`. For changes in Sync state
 or reader readiness use `sync.status_changed`. To follow media work on notes

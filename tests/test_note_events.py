@@ -1,6 +1,6 @@
 """Exercise note event discovery, subscription, journaling and signed delivery boundaries."""
 import base64
-from datetime import datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 import json
 import os
 from pathlib import Path
@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
 from event_contracts import COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
+import event_paths
 import event_probe
 import event_relay as relay
 import event_store
@@ -76,9 +77,11 @@ class Lifecycle(Fixture):
         if tool == "list_vaults":
             return {"vaults": ["Example"]}
         if tool == "list_daily_notes":
-            day = options["start_date"]
-            self.assertEqual(day, options["end_date"])
-            return dict(vault=vault, days=[dict(date=day, path="Journal/" + day + ".md", status="missing")])
+            start = date.fromisoformat(options["start_date"])
+            end = date.fromisoformat(options["end_date"])
+            days = [(start + timedelta(days=i)).isoformat() for i in range((end - start).days + 1)]
+            return dict(vault=vault, days=[dict(date=d, path="Journal/" + d + ".md", status="missing")
+                                           for d in days])
         self.assertEqual(vault, "Example")
         if tool == "get_search_snapshot":
             token = str(self.generation)
@@ -144,6 +147,10 @@ class Lifecycle(Fixture):
 
     def test_reject_invalid_event_filters_before_read_or_challenge(self):
         for name, args in [
+            (notes.DAILY, dict(days_ahead=-1)), (notes.NAME, dict(days_ahead=True)),
+            (COMMENT, dict(days_ahead=31)), (IMAGE, dict(days_ahead="1")), (VIDEO, dict(days_ahead=1.5)),
+            (SYNC, dict(days_ahead=0)), (PROVIDER, dict(days_ahead=1)), (GAP, dict(days_ahead=2)),
+            (SEARCH, dict(search={"days_ahead": 2})),
             (SEARCH, {}), (SEARCH, dict(search={})), (SEARCH, dict(search=dict(vault="Other"))),
             (SEARCH, dict(search={"folder": "../outside"})), (SEARCH, dict(search={"tags": [""]})),
             (PROVIDER, dict(providers=["unknown"])), (GAP, dict(source_events=[GAP])),
@@ -430,18 +437,112 @@ class Lifecycle(Fixture):
 
     def test_daily_subscription_is_distinct_and_has_no_fixed_path(self):
         normal = self.rpc()
-        daily = self.rpc(name=notes.TODAY)
+        daily = self.rpc(name=notes.DAILY)
         self.assertNotEqual(normal["id"], daily["id"])
-        self.assertEqual(self.rpc(name=notes.TODAY), daily)
+        self.assertEqual(self.rpc(name=notes.DAILY, days_ahead=0), daily)
         for args in [dict(folder="Daily"), dict(path="Static.md"), dict(kinds=["renamed"])]:
-            self.assertIn("error", events.rpc("events/subscribe", request(name=notes.TODAY, **args)))
-        self.rpc("unsubscribe", name=notes.TODAY)
+            self.assertIn("error", events.rpc("events/subscribe", request(name=notes.DAILY, **args)))
+        self.rpc("unsubscribe", name=notes.DAILY)
         self.assertEqual([s["id"] for s in self.subscriptions()], [normal["id"]])
+
+    def test_daily_lookahead_calendar_boundaries_aggregation_and_rename(self):
+        self.rpc(name=notes.DAILY, days_ahead=2, aggregate=True, debounce_seconds=0)
+        self.reader.reset_mock()
+        stamp = event_store.iso(datetime(2026, 12, 31, 23, 59).timestamp())
+        self.changes.extend([
+            change(path="Journal/2026-12-30.md", observed_at=stamp),
+            change(path="Journal/2026-12-31.md", observed_at=stamp),
+            change("renamed", "Journal/2027-01-02.md", previous_path="Journal/2027-01-01.md",
+                   observed_at=stamp, previous_revision="old"),
+            change(path="Journal/2027-01-03.md", observed_at=stamp),
+        ])
+        self.tick()
+        rows = self.send.call_args.args[1]["data"]["changes"]
+        self.assertEqual([(r["kind"], r["date"], r["days_ahead"]) for r in rows], [
+            ("created", "2026-12-31", 0), ("removed", "2027-01-01", 1), ("created", "2027-01-02", 2)])
+        self.assertNotIn("revision", rows[1])
+        self.assertNotIn("previous_revision", rows[2])
+        self.assertEqual(sum(c.args[0] == "list_daily_notes" for c in self.reader.call_args_list), 1)
+
+    def test_same_path_edits_across_midnight_keep_distinct_offsets(self):
+        self.rpc(name=notes.DAILY, days_ahead=1)
+        midnight = datetime(2026, 6, 1).timestamp()
+        path = "Journal/2026-06-01.md"
+        self.changes.extend([
+            change("modified", path, observed_at=event_store.iso(midnight - 1), previous_revision="start"),
+            change("modified", path, observed_at=event_store.iso(midnight), previous_revision="new"),
+        ])
+        self.tick()
+        self.tick(10)
+        self.tick(1)
+        self.assertEqual([c.args[1]["data"]["days_ahead"] for c in self.send.call_args_list], [1, 0])
+
+    def test_daily_filter_matches_same_side_of_note_and_comment_moves(self):
+        self.rpc(name=COMMENT, days_ahead=1)
+        self.rpc(name=COMMENT, days_ahead=1, folder="Other")
+        self.rpc(name=notes.NAME, days_ahead=0)
+        self.rpc(name=notes.NAME, days_ahead=0, path="Other/Plan.md")
+        stamp = event_store.iso(datetime(2028, 2, 28, 12).timestamp())
+        row = dict(comment_id="c", version="v", observed_at=stamp, date="bogus", days_ahead=20)
+        self.comments.extend([
+            dict(row, kind="updated", new_path="Journal/2028-03-01.md"),
+            dict(row, kind="deleted", new_path=None, old_path=None),
+            dict(row, kind="reattached", old_path="Journal/2028-02-29.md", new_path="Other/Plan.md"),
+            dict(row, kind="renamed", old_path="Journal/2028-02-28.md", new_path="Journal/2028-02-29.md"),
+        ])
+        self.changes.append(change("renamed", "Other/Plan.md", previous_path="Journal/2028-02-28.md",
+                                   observed_at=stamp, rename_basis="exact", similarity=1.0))
+        self.tick()
+        self.tick()
+        self.assertCountEqual([(c.args[1]["name"], c.args[1]["data"]["date"]) for c in self.send.call_args_list],
+                              [(COMMENT, "2028-02-29"), (COMMENT, "2028-02-29"), (notes.NAME, "2028-02-28")])
+
+    def test_daily_filter_media_and_comment_owners(self):
+        self.rpc(name=IMAGE, days_ahead=30)
+        self.rpc(name=VIDEO, days_ahead=30, owner="comment")
+        row = dict(media_index=0, revision="r", stage="analysis", status="ready",
+                   observed_at=event_store.iso(datetime(2026, 1, 1, 12).timestamp()))
+        for path in ("Journal/2026-01-31.md", "Journal/2026-02-01.md", "Other.md"):
+            self.media.extend([dict(row, path=path, media_kind="image"),
+                               dict(row, path=path, media_kind="video", comment_id="c")])
+        self.tick()
+        self.tick()
+        self.assertCountEqual([(c.args[1]["name"], c.args[1]["data"]["days_ahead"])
+                               for c in self.send.call_args_list], [(IMAGE, 30), (VIDEO, 30)])
+
+    def test_daily_search_rollover_is_silent_until_membership_changes(self):
+        midnight = datetime(2026, 1, 2).timestamp()
+        self.now.return_value = midnight - 10
+        self.rpc(name=SEARCH, search={"query": "plan"}, days_ahead=1)
+        self.matches = {"Journal/2026-01-02.md": "note_text", "Journal/2026-01-03.md": "comment_text"}
+        self.generation += 1
+        self.tick()
+        self.generation += 1
+        self.tick()
+        self.send.assert_called_once()
+        self.matches = {}
+        self.generation += 1
+        self.tick()
+        self.tick()
+        rows = [c.args[1]["data"] for c in self.send.call_args_list]
+        self.assertEqual([(r["kind"], r["days_ahead"]) for r in rows],
+                         [("entered", 1), ("left", 0), ("left", 1)])
+
+    def test_incomplete_or_ambiguous_daily_layout_rejected(self):
+        start = date(2026, 1, 1)
+        first = dict(date="2026-01-01", path="A.md")
+        for other in ([], [first], [dict(date="2026-01-02", path="A.md")],
+                      [dict(date="2026-01-02", path="../outside.md")]):
+            with patch.object(notes, "read", return_value=dict(vault="Example", days=[first, *other])):
+                with self.assertRaises(notes.ReaderUnavailable):
+                    event_paths.daily_paths("Example", start, 1)
+        with self.assertRaises(notes.ReaderUnavailable):
+            event_paths.observation_day("2026-01-01T00:00:00")
 
     def test_midnight_is_silent_even_with_tomorrows_note_already_present(self):
         midnight = datetime(2026, 7, 2).timestamp()
         self.now.return_value = midnight - 10
-        self.rpc(name=notes.TODAY)
+        self.rpc(name=notes.DAILY)
         tomorrow = "Journal/2026-07-02.md"
         self.changes.append(change(path=tomorrow, observed_at=event_store.iso(midnight - 10)))
         self.tick(5)
@@ -456,12 +557,12 @@ class Lifecycle(Fixture):
         self.tick(10)
         self.send.assert_called_once()
         message = self.send.call_args.args[1]
-        self.assertEqual(message["name"], notes.TODAY)
+        self.assertEqual(message["name"], notes.DAILY)
         self.assertEqual(message["data"]["date"], "2026-07-02")
         self.assertEqual(message["data"]["kind"], "modified")
 
     def test_delayed_page_uses_observation_day_and_missing_path(self):
-        self.rpc(name=notes.TODAY)
+        self.rpc(name=notes.DAILY)
         before = datetime(2026, 1, 1, 23, 59, 59).astimezone(timezone.utc).isoformat()
         after = datetime(2026, 1, 2).astimezone(timezone.utc).isoformat()
         self.changes.extend([
@@ -477,14 +578,14 @@ class Lifecycle(Fixture):
         self.assertEqual(sum(c.args[0] == "list_daily_notes" for c in self.reader.call_args_list), 2)
 
     def test_rename_into_or_out_of_daily_path_and_retry_layout_failure(self):
-        self.rpc(name=notes.TODAY, kinds=["removed", "created"])
+        self.rpc(name=notes.DAILY, kinds=["removed", "created"])
         target = "Journal/2026-01-01.md"
         stamp = event_store.iso(datetime(2026, 1, 1, 12).timestamp())
         self.changes.extend([
             change("renamed", target, previous_path="Other.md", observed_at=stamp, previous_revision="old"),
             change("renamed", "Other.md", previous_path=target, observed_at=stamp, previous_revision="old"),
         ])
-        with patch.object(notes, "daily_path", side_effect=notes.ReaderUnavailable):
+        with patch.object(event_paths, "daily_paths", side_effect=notes.ReaderUnavailable):
             self.tick()
         self.assertEqual(self.subscriptions()[0]["cursor"], "0")
         self.send.assert_not_called()
@@ -695,7 +796,7 @@ class Reader(Fixture):
         self.assertEqual(messages[1]["data"]["delta"]["bytes"], 7)
 
         self.rpc("unsubscribe")
-        self.rpc(name=notes.TODAY)
+        self.rpc(name=notes.DAILY)
         day = datetime.now().date()
         relative = day.strftime("Planner/%Y/%m/%d.md")
         daily = vault / relative
@@ -711,17 +812,29 @@ class Reader(Fixture):
         daily_events = [c.args[1] for c in self.send.call_args_list[4:]]
         self.assertEqual([e["data"]["kind"] for e in daily_events], ["created", "modified", "removed"])
         for event in daily_events:
-            self.assertEqual(event["name"], notes.TODAY)
+            self.assertEqual(event["name"], notes.DAILY)
             self.assertEqual(event["data"]["date"], day.isoformat())
             self.assertEqual(event["data"]["path"], relative)
 
-        self.rpc("unsubscribe", name=notes.TODAY)
+        self.rpc("unsubscribe", name=notes.DAILY)
+        self.rpc(name=notes.DAILY, days_ahead=2)
+        future = day + timedelta(days=2)
+        relative = future.strftime("Planner/%Y/%m/%d.md")
+        (vault / relative).parent.mkdir(parents=True, exist_ok=True)
+        (vault / relative).write_text("Upcoming entry")
+        wait(lambda: received(8))
+        upcoming = self.send.call_args.args[1]["data"]
+        self.assertEqual((upcoming["date"], upcoming["days_ahead"], upcoming["path"]),
+                         (future.isoformat(), 2, relative))
+        self.assertEqual(notes.read("read_daily_note", vault="Example", date=future.isoformat()),
+                         notes.read("read_file", vault="Example", path=relative))
+        self.rpc("unsubscribe", name=notes.DAILY, days_ahead=2)
         self.rpc(name=SEARCH, search={"tags": ["fixture"], "properties": {"active": True}})
         note.write_text("---\nactive: true\n---\n#fixture\n")
-        wait(lambda: received(8))
-        note.write_text("---\nactive: false\n---\n#fixture\n")
         wait(lambda: received(9))
-        self.assertEqual([c.args[1]["data"]["kind"] for c in self.send.call_args_list[7:]], ["entered", "left"])
+        note.write_text("---\nactive: false\n---\n#fixture\n")
+        wait(lambda: received(10))
+        self.assertEqual([c.args[1]["data"]["kind"] for c in self.send.call_args_list[8:]], ["entered", "left"])
 
 
 if __name__ == "__main__":

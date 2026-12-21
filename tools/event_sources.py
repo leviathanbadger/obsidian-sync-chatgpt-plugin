@@ -2,7 +2,8 @@
 from datetime import date
 import time
 
-from event_contracts import CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP
+from event_paths import daily_paths, filter_paths
+from event_contracts import DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP
 from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
 from event_store import iso
 import note_changes as notes
@@ -18,6 +19,8 @@ def sync_snapshot(vault):
 
 def baseline(name, args):
     vault = args["vault"]
+    if "days_ahead" in args:
+        daily_paths(vault, date.today(), args["days_ahead"])
     if name == SEARCH:
         return search_baseline(args)
     if name == PROVIDER:
@@ -34,9 +37,7 @@ def baseline(name, args):
         if not isinstance(cursor, str) or not cursor:
             raise notes.ReaderUnavailable
         return cursor
-    if name == notes.TODAY:
-        notes.daily_path(vault, date.today().isoformat())
-    tool = "list_changes" if name in (notes.NAME, notes.TODAY) else "list_media_changes"
+    tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
     return notes.page(vault, tool=tool)["next_cursor"]
 
 
@@ -44,18 +45,16 @@ def matches(name, args, item):
     if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
         return False
     if name == COMMENT:
-        return (item["kind"] in args["kinds"]
-                and notes.matches_path(args, item.get("old_path"), item.get("new_path")))
+        return item["kind"] in args["kinds"]
     owner = "comment" if item.get("comment_id") else "note"
     return (item["media_kind"] == ("image" if name == IMAGE else "video")
             and item["stage"] in args["stages"] and item["status"] in args["statuses"]
             and args.get("owner", owner) == owner
-            and args.get("media_index", item["media_index"]) == item["media_index"]
-            and notes.matches_path(args, item["path"]))
+            and args.get("media_index", item["media_index"]) == item["media_index"])
 
 
 def observations(name, args, changes):
-    if name in (notes.NAME, notes.TODAY):
+    if name in (notes.NAME, notes.DAILY):
         yield from notes.observations(name, args, changes)
         return
     schema = CATALOG[name]["payloadSchema"]["properties"]["changes"]["items"]
@@ -65,7 +64,7 @@ def observations(name, args, changes):
         # The payload schema is the allowlist. No journal cursors, URLs or free text.
         data = {"vault": args["vault"]}
         for key, field in schema["properties"].items():
-            if key in ("vault", "history_gap") or item.get(key) is None:
+            if key in ("vault", "history_gap") or key in DAILY_FIELDS or item.get(key) is None:
                 continue
             value = item[key]
             if (field["type"] == "string" and not isinstance(value, str)
@@ -106,7 +105,7 @@ def collect(sub):
         if name == COMMENT:
             batch = notes.read("list_comment_changes", vault=vault, cursor=cursor, limit=notes.PAGE)
         else:
-            tool = "list_changes" if name in (notes.NAME, notes.TODAY) else "list_media_changes"
+            tool = "list_changes" if name in (notes.NAME, notes.DAILY) else "list_media_changes"
             batch = notes.page(vault, cursor, tool)
     except notes.ExpiredCursor:
         sub["cursor"] = baseline(name, args)
@@ -114,6 +113,7 @@ def collect(sub):
         return "cursor_expired"
     if not batch.get("next_cursor") or len(batch["changes"]) > notes.PAGE:
         raise notes.ReaderUnavailable
-    notes.enqueue(sub, name, observations(name, args, batch["changes"]), time.time())
+    rows = observations(name, args, batch["changes"])
+    notes.enqueue(sub, name, filter_paths(name, args, rows), time.time())
     sub["cursor"] = batch["next_cursor"]
     sub["more"] = batch["has_more"]

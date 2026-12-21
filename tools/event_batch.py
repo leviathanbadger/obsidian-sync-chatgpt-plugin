@@ -52,7 +52,7 @@ def enqueue(sub, name, observations, now, *, edit_quiet=10):
     aggregate = args.get("aggregate", False)
     limit = args.get("max_batch_size", MAX_BATCH)
     for row in observations:
-        edit = name in ("note.changed", "daily_note.today_changed") and row["kind"] == "modified"
+        edit = name in ("note.changed", "daily_note.changed") and row["kind"] == "modified"
         quiet = args.get("debounce_seconds", edit_quiet if edit or aggregate else 0)
         tail = queue[-1] if queue else None
         if tail and not sub.get("gap") and not tail["attempts"]:
@@ -71,6 +71,7 @@ def enqueue(sub, name, observations, now, *, edit_quiet=10):
                 tail["due"] = now
             elif (not aggregate and edit and quiet and open_window
                   and last["kind"] == "modified" and last["path"] == row["path"]
+                  and last.get("date") == row.get("date") and last.get("days_ahead") == row.get("days_ahead")
                   and last["revision"] == row["previous_revision"]):
                 count = last.get("change_count", 1) + 1
                 if "delta" in last and "delta" in row:

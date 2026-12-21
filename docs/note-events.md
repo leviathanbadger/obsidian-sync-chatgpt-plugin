@@ -6,34 +6,54 @@ Events work while Obsidian Desktop is closed if the reader still receives update
 Windows tunnel worker must be running. The [synthetic probe](event-probe.md)
 is optional.
 
-## Follow today's daily note
+## Follow daily notes
 
-Use `daily_note.today_changed` with only a vault name to follow the current
-day without renewing the subscription every midnight.
+Use `daily_note.changed` with only a vault name to follow today. Set
+`days_ahead` to an integer from 0 through 30 to include upcoming days.
+The window includes both endpoints. A value of 2 watches today, tomorrow
+and the day after tomorrow.
 
-> Subscribe to daily_note.today_changed in vault Example. When today's note
-> is created or edited, check list_tasks on the event path for new urgent
-> tasks. If the note is removed, let me know without trying to read it.
+> Subscribe to daily_note.changed in vault Example with days_ahead set to 2.
+> When a note is created or edited, check list_tasks on the event path for
+> new urgent tasks. Tell me which day they're scheduled for.
 
 The optional `kinds` filter accepts `created`, `modified` and `removed`.
 Omit it for all three. For example, to watch only creation and edits, use
 
 ```json
-{"vault":"Example","kinds":["created","modified"]}
+{"vault":"Example","days_ahead":2,"kinds":["created","modified"]}
 ```
 
-The Windows tunnel computer's local time zone determines the calendar date
-at the reader's UTC observation time. The event includes that `date` in
-`YYYY-MM-DD` format along with the path and change metadata. The relay
-resolves each date using `list_daily_notes` and the vault's daily-note
-settings, even for a missing file. It accepts no fixed date, folder or path.
-Moving a note into or out of the expected path counts as creation or removal.
+The relay uses the Windows tunnel computer's local calendar at observation
+time. It resolves the window through `list_daily_notes` using the vault's
+layout, including paths for missing files. Each matching observation carries
+the note's `date` in `YYYY-MM-DD` format and its actual `days_ahead` offset.
+For example, tomorrow's note has offset 1 even in a 7-day lookahead.
+Use the event's date for follow-up reads, since delivery can cross midnight.
 
-Midnight itself is silent, even when tomorrow's note already exists. Changes
-to other days are ignored. A change observed just before midnight can arrive
-after midnight because of sync, indexing or delivery delays. Use the event's
-date and path for follow-up reads. A change first observed after midnight
-is evaluated against the new day. No device geolocation is used.
+Midnight alone is silent. An existing note entering the window produces no
+notification until a change occurs. A move between two watched dates counts
+as removal from the old date and creation on the new date. Each side obeys
+the `kinds` filter. This event accepts no fixed date, folder or path.
+
+### Limit other events to daily notes
+
+The same top-level `days_ahead` argument works on `note.changed`,
+`comment.changed`, `image.processing_changed`, `video.processing_changed`
+and `search.results_changed`. On these events, omit it for unrestricted
+dates or set it to 0 for today only. For example, to follow new and edited
+comments on today's and tomorrow's notes, subscribe to `comment.changed` with
+
+```json
+{"vault":"Example","days_ahead":1,"kinds":["created","updated"]}
+```
+
+Note and comment moves produce one observation when either path matches.
+All location filters must match the same path. If both match, the date and
+offset describe the destination. Items without a note path cannot match.
+For searches, put `days_ahead` beside `search`. The relay filters actual
+entries and departures, so a date rolling into or out of scope stays silent.
+The saved search still needs to fit the full snapshot limit.
 
 ## Watch a fixed path, folder or whole vault
 

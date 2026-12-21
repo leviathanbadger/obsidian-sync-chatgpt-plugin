@@ -123,10 +123,18 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertEqual("events" in result["capabilities"], events)
                 elif request_id == 5:
                     self.assertEqual([event["name"] for event in result["events"]],
-                                     ["note.changed", "daily_note.today_changed", "comment.changed",
+                                     ["note.changed", "daily_note.changed", "comment.changed",
                                       "sync.status_changed", "image.processing_changed",
                                       "video.processing_changed", "search.results_changed",
                                       "analysis.provider_blocked", "subscription.history_gap", "probe.task_changed"])
+                    for event in result["events"]:
+                        if event["name"] in ("note.changed", "daily_note.changed", "comment.changed",
+                                             "image.processing_changed", "video.processing_changed",
+                                             "search.results_changed"):
+                            field = event["inputSchema"]["properties"]["days_ahead"]
+                            self.assertEqual((field["minimum"], field["maximum"]), (0, 30))
+                            row = event["payloadSchema"]["properties"]["changes"]["items"]
+                            self.assertTrue({"date", "days_ahead"} <= row["properties"].keys())
                 elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}

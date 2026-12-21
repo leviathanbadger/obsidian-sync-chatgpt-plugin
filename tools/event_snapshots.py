@@ -2,6 +2,7 @@
 import time
 
 from event_contracts import ORIGINS, PROVIDER, SEARCH
+from event_paths import filter_paths
 from event_store import iso
 import note_changes as notes
 
@@ -70,6 +71,9 @@ def search_changes(sub):
                     revision, origin = source[path]
                     changes.append(dict(vault=args["vault"], kind=kind, path=path,
                                         revision=revision, origin=origin, observed_at=iso(now)))
+        # Keep full membership across midnight. Only actual transitions are
+        # filtered, before freezing any backlog for delivery on later polls.
+        changes = list(filter_paths(SEARCH, args, changes))
     notes.enqueue(sub, SEARCH, changes[:notes.PAGE], now)
     sub["more"] = len(changes) > notes.PAGE
     if sub["more"]:

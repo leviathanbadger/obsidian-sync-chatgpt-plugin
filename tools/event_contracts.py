@@ -10,7 +10,7 @@ VIDEO = "video.processing_changed"
 SEARCH = "search.results_changed"
 PROVIDER = "analysis.provider_blocked"
 GAP = "subscription.history_gap"
-SOURCES = [notes.NAME, notes.TODAY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
+SOURCES = [notes.NAME, notes.DAILY, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
 ORIGINS = ["note_text", "comment_text", "note_media_analysis", "comment_media_analysis",
            "note_video_metadata", "comment_video_metadata"]
 PROVIDERS = ["openai", "youtube", "gemini"]
@@ -28,6 +28,20 @@ FLAG = {"type": "boolean"}
 ID = {"type": "string", "minLength": 1, "maxLength": 128}
 INDEX = {"type": "integer", "minimum": 0, "description": "Zero-based within this media kind and owner."}
 LOCATION = {key: notes.EVENT["inputSchema"]["properties"][key] for key in ("path", "folder")}
+
+
+# Register note paths in preference order to opt an event into daily filtering.
+PATH_FIELDS = {
+    notes.NAME: ("path", "previous_path"), notes.DAILY: ("path",),
+    COMMENT: ("new_path", "old_path"), IMAGE: ("path",), VIDEO: ("path",), SEARCH: ("path",),
+}
+# Today plus 30 days fits in one list_daily_notes page.
+LOOKAHEAD = {"type": "integer", "minimum": 0, "maximum": 30}
+DAILY_FIELDS = {
+    "date": {"type": "string", "format": "date",
+             "description": "Matched daily note date. Moves prefer the destination if both paths match."},
+    "days_ahead": {**LOOKAHEAD, "description": "Days from local observation day to the matched date."},
+}
 
 
 def choices(values):
@@ -93,6 +107,17 @@ def delivery_options(event):
     }
     required = inputs["required"] + (["search"] if event["name"] == SEARCH else [])
     row = event["payloadSchema"]
+    if event["name"] in PATH_FIELDS:
+        daily = event["name"] == notes.DAILY
+        fields["days_ahead"] = {
+            **LOOKAHEAD, **({"default": 0} if daily else {}),
+            "description": (
+                "Watch daily notes from today through N calendar days ahead, inclusive, in the tunnel "
+                "computer's time zone at observation. Zero means today only. "
+                + ("Defaults to zero." if daily else "Omit for no daily filter.")
+            ),
+        }
+        row = dict(row, properties=row["properties"] | DAILY_FIELDS)
     output = {
         "summary": TEXT, "change_count": {"type": "integer", "minimum": 1},
         "last_observed_at": {"type": "string", "format": "date-time"},
@@ -105,7 +130,7 @@ def delivery_options(event):
 
 
 EVENTS = tuple(map(delivery_options, (
-    notes.EVENT, notes.TODAY_EVENT,
+    notes.EVENT, notes.DAILY_EVENT,
     contract(
         COMMENT, "Comment creation, updates, moves, orphans and deletions. Matches either path. "
         "Use get_comment for current Markdown. Avoid automatic replies to your own changes.",
@@ -184,16 +209,18 @@ def filters(args, name):
     for key in ("aggregate", "include_existing"):
         if key in args and type(args[key]) is not bool:
             raise ValueError("Invalid flag")
-    for key in ("debounce_seconds", "max_batch_size"):
+    for key in ("debounce_seconds", "max_batch_size", "days_ahead"):
         if key in args and (type(args[key]) is not int
                             or not fields[key]["minimum"] <= args[key] <= fields[key]["maximum"]):
-            raise ValueError("Invalid delivery window")
+            raise ValueError("Invalid event window")
     if "max_batch_size" in args and not args.get("aggregate"):
         raise ValueError("Batch size requires aggregation")
     if "subscription_id" in args and (not isinstance(args["subscription_id"], str)
                                       or not 1 <= len(args["subscription_id"]) <= ID["maxLength"]):
         raise ValueError("Invalid subscription ID")
     result = dict(args)
+    if name == notes.DAILY:
+        result.setdefault("days_ahead", 0)
     for key in ("folder", "path"):
         if key in args:
             notes.validate_path(args[key], folder=key == "folder")
