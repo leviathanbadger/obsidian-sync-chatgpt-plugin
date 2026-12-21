@@ -1583,7 +1583,9 @@ and receipt log are in the ignored `target` directory and removed by
 
 ## Note change events for Dots
 
-The private Windows tunnel can advertise `note.changed` to ChatGPT. Subscribe
+The private Windows tunnel offers `daily_note.today_changed` to follow
+today's daily note in the computer's local time zone. Midnight itself is
+silent. For broader monitoring use `note.changed`. Subscribe
 to one vault and optionally filter by exact note path, folder or change kinds.
 The signed webhook contains observation metadata. Use `read_file` or
 `list_tasks` for the latest content. See the [setup and examples](docs/note-events.md)

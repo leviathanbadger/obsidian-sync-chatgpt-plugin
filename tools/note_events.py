@@ -1,6 +1,7 @@
 """Operator controls and MCP subscription lifecycle for the private Windows tunnel."""
 import argparse
 from contextlib import contextmanager
+from datetime import date
 import hashlib
 import json
 from pathlib import Path
@@ -51,15 +52,15 @@ def catalog():
     with store() as data:
         if data:
             data["discovered"] = True
-            return [notes.EVENT]
+            return list(notes.CATALOG.values())
     return []
 
 
 def subscribe(params, remove=False):
-    args = notes.filters(params.get("arguments"))
+    name = params.get("name")
+    args = notes.filters(params.get("arguments"), name)
     delivery = params.get("delivery")
-    if (params.get("name") != notes.NAME or not isinstance(delivery, dict)
-            or delivery.get("mode") != "webhook"):
+    if not isinstance(delivery, dict) or delivery.get("mode") != "webhook":
         raise ValueError
     url = delivery.get("url")
     callback(url)
@@ -67,7 +68,7 @@ def subscribe(params, remove=False):
         if not data:
             raise ValueError
         # One private tunnel principal. A fresh enable gets a new identity.
-        identity = json.dumps([data["owner"], url, notes.NAME, args], sort_keys=True)
+        identity = json.dumps([data["owner"], url, name, args], sort_keys=True)
         sid = "sub_" + hashlib.sha256(identity.encode()).hexdigest()
         subs = data["subscriptions"]
         if remove:
@@ -84,7 +85,9 @@ def subscribe(params, remove=False):
         # Validate access and baseline on the reader. Never trust a caller-provided
         # source cursor. A refresh must not skip edits or discard pending sends.
         baseline = notes.page(args["vault"])["next_cursor"]
-        sub = previous or dict(id=sid, url=url, args=args, cursor=baseline,
+        if name == notes.TODAY:
+            notes.daily_path(args["vault"], date.today().isoformat())
+        sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=baseline,
                                queue=[], gaps=0, delivered=0, failed=0, more=False)
         old = sub.get("secret")
         if old != secret or sub.get("verified", 0) + 300 <= time.time():

@@ -1,5 +1,6 @@
 """Exercise note event discovery, subscription, journaling and signed delivery boundaries."""
 import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -23,8 +24,8 @@ SECRET = "whsec_" + base64.b64encode(b"s" * 32).decode()
 URL = "https://chatgpt.com/callback/fixture"
 
 
-def request(**filters):
-    return dict(name=notes.NAME, arguments={"vault": "Example"} | filters,
+def request(name=notes.NAME, **filters):
+    return dict(name=name, arguments={"vault": "Example"} | filters,
                 delivery=dict(mode="webhook", url=URL, secret=SECRET))
 
 
@@ -62,9 +63,13 @@ class Lifecycle(Fixture):
         self.changes = []
         self.reader = self.enterContext(patch.object(notes, "read", side_effect=self.read))
 
-    def read(self, tool, vault=None, cursor=None, **_):
+    def read(self, tool, vault=None, cursor=None, **options):
         if tool == "list_vaults":
             return {"vaults": ["Example"]}
+        if tool == "list_daily_notes":
+            day = options["start_date"]
+            self.assertEqual(day, options["end_date"])
+            return dict(vault=vault, days=[dict(date=day, path="Journal/" + day + ".md", status="missing")])
         self.assertEqual((tool, vault), ("list_changes", "Example"))
         start = len(self.changes) if cursor is None else int(cursor)
         end = min(start + notes.PAGE, len(self.changes))
@@ -76,7 +81,7 @@ class Lifecycle(Fixture):
         worker.tick()
 
     def test_catalog_and_disabled_state(self):
-        self.assertEqual(self.rpc("list")["events"], [notes.EVENT])
+        self.assertEqual(self.rpc("list")["events"], [notes.EVENT, notes.TODAY_EVENT])
         result = {"result": {"tools": []}}
         relay.augment("tools/list", result)
         self.assertEqual(result["result"]["tools"], [])
@@ -87,6 +92,74 @@ class Lifecycle(Fixture):
         self.assertFalse(relay.active())
         self.assertIn("error", events.rpc("events/subscribe", request()))
         self.verify.assert_not_called()
+
+    def test_daily_subscription_is_distinct_and_has_no_fixed_path(self):
+        normal = self.rpc()
+        daily = self.rpc(name=notes.TODAY)
+        self.assertNotEqual(normal["id"], daily["id"])
+        self.assertEqual(self.rpc(name=notes.TODAY), daily)
+        for args in [dict(folder="Daily"), dict(path="Static.md"), dict(kinds=["renamed"])]:
+            self.assertIn("error", events.rpc("events/subscribe", request(name=notes.TODAY, **args)))
+        self.rpc("unsubscribe", name=notes.TODAY)
+        self.assertEqual([s["id"] for s in self.subscriptions()], [normal["id"]])
+
+    def test_midnight_is_silent_even_with_tomorrows_note_already_present(self):
+        midnight = datetime(2026, 7, 2).timestamp()
+        self.now.return_value = midnight - 10
+        self.rpc(name=notes.TODAY)
+        tomorrow = "Journal/2026-07-02.md"
+        self.changes.append(change(path=tomorrow, observed_at=event_store.iso(midnight - 10)))
+        self.tick(5)
+        self.tick(5)
+        self.tick(5)
+        self.send.assert_not_called()
+        self.changes.extend([
+            change("modified", "Journal/2026-07-01.md", observed_at=event_store.iso(midnight + 1)),
+            change("modified", tomorrow, observed_at=event_store.iso(midnight + 2)),
+        ])
+        self.tick()
+        self.tick(10)
+        self.send.assert_called_once()
+        message = self.send.call_args.args[1]
+        self.assertEqual(message["name"], notes.TODAY)
+        self.assertEqual(message["data"]["date"], "2026-07-02")
+        self.assertEqual(message["data"]["kind"], "modified")
+
+    def test_delayed_page_uses_observation_day_and_missing_path(self):
+        self.rpc(name=notes.TODAY)
+        before = datetime(2026, 1, 1, 23, 59, 59).astimezone(timezone.utc).isoformat()
+        after = datetime(2026, 1, 2).astimezone(timezone.utc).isoformat()
+        self.changes.extend([
+            change(path="Journal/2026-01-01.md", observed_at=before),
+            change(path="Journal/2026-01-02.md", observed_at=before),
+            change("removed", "Journal/2026-01-02.md", revision=None, observed_at=after),
+        ])
+        self.reader.reset_mock()
+        self.tick()
+        self.tick(1)
+        self.assertEqual([c.args[1]["data"]["date"] for c in self.send.call_args_list],
+                         ["2026-01-01", "2026-01-02"])
+        self.assertEqual(sum(c.args[0] == "list_daily_notes" for c in self.reader.call_args_list), 2)
+
+    def test_rename_into_or_out_of_daily_path_and_retry_layout_failure(self):
+        self.rpc(name=notes.TODAY, kinds=["removed", "created"])
+        target = "Journal/2026-01-01.md"
+        stamp = event_store.iso(datetime(2026, 1, 1, 12).timestamp())
+        self.changes.extend([
+            change("renamed", target, previous_path="Other.md", observed_at=stamp, previous_revision="old"),
+            change("renamed", "Other.md", previous_path=target, observed_at=stamp, previous_revision="old"),
+        ])
+        with patch.object(notes, "daily_path", side_effect=notes.ReaderUnavailable):
+            self.tick()
+        self.assertEqual(self.subscriptions()[0]["cursor"], "0")
+        self.send.assert_not_called()
+        self.tick()
+        self.tick(1)
+        rows = [c.args[1]["data"] for c in self.send.call_args_list]
+        self.assertEqual([row["kind"] for row in rows], ["created", "removed"])
+        self.assertNotIn("Other.md", json.dumps(rows))
+        self.assertNotIn("previous_revision", rows[0])
+        self.assertNotIn("revision", rows[1])
 
     def test_validate_before_callback_and_reject_failed_challenge(self):
         for args in [dict(path="../Secret.md"), dict(folder=".hidden"), dict(folder="A\\B"),
@@ -236,6 +309,8 @@ class Reader(Fixture):
         (self.root / "config.yaml").write_text("vaults: [Example]\n")
         vault = self.root / "vaults" / "Example"
         (vault / ".obsidian").mkdir(parents=True)
+        (vault / ".obsidian" / "daily-notes.json").write_text(
+            json.dumps({"folder": "Planner", "format": "YYYY/MM/DD"}))
         fixture = smoke.LocalMcp()
         self.addCleanup(fixture.doCleanups)
         fixture.fixture_image = "obsidian-mcp:local"
@@ -276,6 +351,27 @@ class Reader(Fixture):
         messages = [call.args[1] for call in self.send.call_args_list]
         self.assertEqual([m["data"]["kind"] for m in messages], ["created", "modified", "renamed", "removed"])
         self.assertNotIn("Synthetic example", json.dumps(messages))
+
+        self.rpc("unsubscribe")
+        self.rpc(name=notes.TODAY)
+        day = datetime.now().date()
+        relative = day.strftime("Planner/%Y/%m/%d.md")
+        daily = vault / relative
+        daily.parent.mkdir(parents=True)
+        daily.write_text("First entry")
+        wait(lambda: received(5))
+        self.assertEqual(notes.read("read_daily_note", vault="Example", date=day.isoformat()),
+                         notes.read("read_file", vault="Example", path=relative))
+        daily.write_text("Second entry")
+        wait(lambda: received(6))
+        daily.unlink()
+        wait(lambda: received(7))
+        daily_events = [c.args[1] for c in self.send.call_args_list[4:]]
+        self.assertEqual([e["data"]["kind"] for e in daily_events], ["created", "modified", "removed"])
+        for event in daily_events:
+            self.assertEqual(event["name"], notes.TODAY)
+            self.assertEqual(event["data"]["date"], day.isoformat())
+            self.assertEqual(event["data"]["path"], relative)
 
 
 if __name__ == "__main__":

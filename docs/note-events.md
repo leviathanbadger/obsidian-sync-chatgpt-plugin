@@ -1,11 +1,41 @@
 # Note change events
 
-Ask a Dot or eligible cloud chat to subscribe to `note.changed` in the
-private tunnel plugin. The event works even while Obsidian Desktop is
-closed if the configured reader still receives updates. The Windows tunnel
-worker must be running. The [synthetic probe](event-probe.md) is optional.
+Ask a Dot or eligible cloud chat to subscribe to `note.changed` or
+`daily_note.today_changed` in the private tunnel plugin. Both work even
+while Obsidian Desktop is closed if the reader still receives updates. The
+Windows tunnel worker must be running. The [synthetic probe](event-probe.md)
+is optional.
 
-## Try a subscription
+## Follow today's daily note
+
+Use `daily_note.today_changed` with only a vault name to follow the current
+day without renewing the subscription every midnight.
+
+> Subscribe to daily_note.today_changed in vault Example. When today's note
+> is created or edited, check list_tasks on the event path for new urgent
+> tasks. If the note is removed, let me know without trying to read it.
+
+The optional `kinds` filter accepts `created`, `modified` and `removed`.
+Omit it for all three. For example, to watch only creation and edits, use
+
+```json
+{"vault":"Example","kinds":["created","modified"]}
+```
+
+The Windows tunnel computer's local time zone determines the calendar date
+at the reader's UTC observation time. The event includes that `date` in
+`YYYY-MM-DD` format along with the path and change metadata. The relay
+resolves each date using `list_daily_notes` and the vault's daily-note
+settings, even for a missing file. It accepts no fixed date, folder or path.
+Moving a note into or out of the expected path counts as creation or removal.
+
+Midnight itself is silent, even when tomorrow's note already exists. Changes
+to other days are ignored. A change observed just before midnight can arrive
+after midnight because of sync, indexing or delivery delays. Use the event's
+date and path for follow-up reads. A change first observed after midnight
+is evaluated against the new day. No device geolocation is used.
+
+## Watch a fixed path, folder or whole vault
 
 After enabling the relay and rescanning the plugin in ChatGPT, try this
 with a vault name and folder from your installation.

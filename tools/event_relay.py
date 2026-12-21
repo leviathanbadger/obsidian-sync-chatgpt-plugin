@@ -33,7 +33,7 @@ def local(request):
                     return {"error": {"code": -32601, "message": "Events disabled"}}
                 return {"result": {"events": events}}
             if method in ("events/subscribe", "events/unsubscribe") and isinstance(params, dict):
-                if params.get("name") == note_changes.NAME:
+                if params.get("name") in (note_changes.NAME, note_changes.TODAY):
                     return note_events.rpc(method, params)
             return probe.rpc(method, params)
         except Exception:
