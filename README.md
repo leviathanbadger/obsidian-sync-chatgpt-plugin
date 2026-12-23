@@ -21,6 +21,13 @@ It can review and delete agent comments without editing notes. On Windows,
 the optional [approval inbox](obsidian-plugin/README.md#review-queued-edits-on-windows)
 alerts you to pending edits and can approve or deny them through the private author.
 
+The [shared media API](docs/media-service.md) handles image descriptions,
+video metadata, video analysis and moderation for the reader, planner
+and independent clients. It has its own Helm release, budgets and cache.
+**Before upgrading an installation with media enabled**, follow the
+[cache migration steps](docs/media-service.md#upgrade-an-existing-obsidian-installation)
+to avoid unnecessary paid calls.
+
 ## Local access
 
 A Windows port-forward publishes the Helm reader's Streamable HTTP at `http://127.0.0.1:8765/mcp`.
@@ -259,6 +266,7 @@ Run the isolated API regression with Docker Desktop. It uses synthetic notes,
 seeded image results and a temporary Redis instance.
 
 ```bash
+docker --context desktop-linux build --target media -t media-service:comment-qa .
 docker --context desktop-linux build -t obsidian-mcp:comment-qa .
 python -B tests/comment_api.py
 ```
@@ -793,18 +801,16 @@ can consume quota or trigger paid analysis under the same limits as embeds.
    document from [secrets.example.yaml](secrets.example.yaml) into ignored
    `secrets.yaml`. Fill in `apiKey` privately. The deployment helper syncs
    every document in the file, so omit unused examples.
-2. Keep Redis enabled. Add the following field to each desired vault in
+2. Add the following field to each desired vault in
    `values.local.yaml`, preserving its existing storage and Sync settings.
 
    ```yaml
    videoMetadata: [youtube]
    ```
 
-   The chart mounts only `apiKey` from `youtube.secretName` (default
-   `obsidian-mcp-youtube`) read-only in the reader and any configured
-   video review sidecars. For standalone config,
-   see [config.example.yaml](config.example.yaml).
-3. Run `python tools/deploy.py`. For new tool discovery, follow the
+   The [shared media service](docs/media-service.md) mounts only `apiKey`
+   from `youtube.secretName` (default `obsidian-mcp-youtube`).
+3. Follow the [media upgrade steps](docs/media-service.md#upgrade-an-existing-obsidian-installation). For new tool discovery, follow the
    [Gateway restart instructions](#adding-obsidian-tools). Check
    `get_index_status.video_metadata` for counts of distinct videos by state,
    Redis hits and provider attempts.
@@ -875,9 +881,8 @@ errors or misleading instructions. It is not a verified transcript.
 2. Copy the `obsidian-mcp-gemini` Secret document from
    [secrets.example.yaml](secrets.example.yaml) into ignored `secrets.yaml`.
    Fill in `stringData.apiKey` privately. The deployment helper syncs it before
-   upgrading the release. The reader and any configured video review
-   sidecars mount this Secret read-only.
-3. Enable Redis and add the following fields to the desired vault entry in
+   upgrading the release. Only the media service mounts this Secret.
+3. Add the following fields to the desired vault entry in
    ignored `values.local.yaml`. Keep any existing `videoMetadata` field
    just once. Omit `videoAnalysis` to disable Gemini for a vault.
 
@@ -894,9 +899,8 @@ errors or misleading instructions. It is not a verified transcript.
      # prompt: "Describe the visible workflow, tools and spoken explanations."
    ```
 
-4. Run `python tools/deploy.py`. The six settings after `provider` show
-   the defaults. For standalone config use the per-vault map and
-   `geminiApiKeyFile` in [config.example.yaml](config.example.yaml).
+4. Follow the [media upgrade steps](docs/media-service.md#upgrade-an-existing-obsidian-installation).
+   The six settings after `provider` show the defaults.
    Keep prompts free of secrets. Helm stores them in a ConfigMap.
 
 `referenceMode` selects how Gemini processes the video part of a
@@ -1013,7 +1017,7 @@ imageAnalysis:
   # prompt: "Describe the diagram and transcribe its important labels."
 ```
 
-Only `provider` is required. The reader uses `gpt-6-luna` and the
+Only `provider` is required. The media service uses `gpt-6-luna` and the
 [benchmark's evidence prompt](benchmarks/image-search/README.md) with
 automatic image detail and a 4,096-token completion cap. Each vault can
 override the model, prompt, detail (`low`, `auto` or `high`) and cap (1–4,096).
@@ -1026,14 +1030,13 @@ to effective defaults can trigger paid reanalysis of existing images.
 Copy the `obsidian-mcp-openai` document from [secrets.example.yaml](secrets.example.yaml)
 to ignored `secrets.yaml` and fill in `stringData.apiKey`. Use a dedicated
 API key. The deployment helper creates or updates the Secret in `mcp`.
-For a different name set top-level `openai.secretName`. The chart mounts
-only its `apiKey` field into the reader and any configured image review
-sidecars. Rotations
-take effect on cache misses. [Standalone configuration](config.example.yaml)
-uses `openaiApiKeyFile` and a map of vault names under `imageAnalysis`.
-Both paths require Redis.
+For a different name set top-level `openai.secretName`. The media service
+mounts only its `apiKey` field. Rotations take effect on cache misses.
+[Standalone reader configuration](config.example.yaml) uses the `mediaService`
+mapping and a map of vault names under `imageAnalysis`.
 
-Run `python tools/deploy.py` and follow the [Gateway refresh steps](#adding-obsidian-tools).
+Follow the [media upgrade steps](docs/media-service.md#upgrade-an-existing-obsidian-installation)
+and the [Gateway refresh steps](#adding-obsidian-tools).
 See [writer media review](docs/headless-writer.md#media-review-before-approval)
 for optional analysis before approving edits.
 Omit `imageAnalysis` on vaults that should stay local. Opting in queues
@@ -1426,13 +1429,14 @@ Service or access to the vaults.
 Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 
-The [cache library](crates/obsidian-cache/src) stores descriptions from
-[optional image analysis](#optional-image-analysis) and expiring
-[video metadata](#optional-video-metadata), plus persistent [agent comments](#agent-comments). Notes, image bytes
-and the text index stay outside Redis.
+The reader's Redis stores persistent [agent comments](#agent-comments).
+The [media service](docs/media-service.md) has its own Redis and claim
+for provider responses and budgets. Its job directory temporarily stores
+media inputs. No note index is persisted there.
 
 Set `invalidateImageCacheOnSettingsChange` at the top level of
-`values.local.yaml` or standalone `config.yaml`. Redeploy after changes.
+`values.local.yaml` and redeploy the media release. Standalone service
+profiles use `invalidateImageCache`.
 This global switch only affects vaults that opted into analysis.
 
 - `true` (default) includes the effective settings in cache keys. Changing the
@@ -1458,13 +1462,12 @@ you switch back to a previous mode and settings.
 - Successful image captions have no expiry. Video records expire after 24 hours. Redis uses an [append-only file](https://redis.io/docs/latest/operate/oss_and_stack/management/persistence/)
   with `appendfsync always` and a 256 MiB [noeviction](https://redis.io/docs/latest/develop/reference/eviction/)
   limit. At capacity existing results stay readable and new reservations fail.
-  Increase `redis.maxMemoryMiB` in `values.local.yaml` to make room. Allow
-  additional RAM for Redis overhead and space on disk for log rewrites.
-- Treat the claim as private. Cached responses can outlive their source
-  notes. Helm retains the claim on uninstall and when `redis.enabled` is
-  set to `false`. To reuse an existing claim, set `redis.existingClaim` to
-  its name. Use a dedicated claim. Set `redis.storage` before provisioning
-  because Docker Desktop's default hostpath class may not support resizing.
+  Increase `redis.maxMemoryMiB` in `media.values.local.yaml` to make room.
+  Allow additional RAM for Redis overhead and space for log rewrites.
+- Both claims are private and retained on uninstall. Cached descriptions
+  may outlive notes. Reuse a dedicated reader claim via `redis.existingClaim`
+  or a dedicated service claim via `existingClaim` on its chart. Size them
+  before provisioning. The default hostpath class may not support resizing.
 
 Check the reader's connection from Git Bash. `/cachez` returns 200 for a
 successful ping, 503 when unreachable and 404 when disabled. Pod readiness
@@ -1497,7 +1500,8 @@ docker --context desktop-linux build -t obsidian-mcp:local .
 python -B tests/smoke.py --local-fixture
 ```
 
-To deploy and verify the installed release, run the full suite.
+For media-enabled installations, deploy the [separate media release](docs/media-service.md#upgrade-an-existing-obsidian-installation)
+first. The reader upgrade below leaves it running.
 
 ```bash
 # Only when migrating from the previous Compose service
@@ -1530,7 +1534,7 @@ single-replica deployment briefly interrupts requests. During
 [pod shutdown](docs/helm-headless.md#pod-shutdown) the reader drains HTTP
 requests before the Headless workers stop.
 
-### Rotate reader and Sync credentials
+### Rotate media and Sync credentials
 
 Edit the existing documents in `secrets.yaml` and run this from the repository root.
 
@@ -1543,11 +1547,10 @@ It skips builds, Helm and port forwarding. Keep the Secret names and key
 paths unchanged. Use a full deploy for configuration changes.
 
 Kubernetes updates mounted Secret directories asynchronously. Once the
-new files arrive, the reader uses them for the next OpenAI, YouTube or
-Gemini request. In-flight requests finish with their original credentials.
-During a credential failure, workers check for a changed key about every
-five seconds between jobs. Rotation releases credential waits while keeping
-cached results, Gemini daily limits and permanent failures intact.
+new files arrive, the media service uses them for the next provider
+request. In-flight requests finish with their original credentials.
+The reader rechecks credential-blocked jobs about once per minute.
+Permanent failures, budgets and cached results survive rotation.
 
 Each Headless sidecar reads its own `authToken` on the next pull. Use
 [the login helper](docs/helm-headless.md#sign-in-for-one-vault) to renew

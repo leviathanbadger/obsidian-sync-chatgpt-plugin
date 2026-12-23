@@ -17,6 +17,10 @@ data:
       - job_name: obsidian-mcp
         static_configs:
           - targets: ["obsidian-mcp-metrics:9091"]
+      # Enable when the standalone media release is installed.
+      # - job_name: media-service
+      #   static_configs:
+      #     - targets: ["media-service:8080"]
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim

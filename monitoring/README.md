@@ -24,6 +24,14 @@ observable. During initial Headless startup the reader hasn't started yet.
 Expect `up{job="obsidian-mcp"}` to be zero until the reader starts. A
 successful scrape alone does not mean every vault is ready.
 
+The [media API](../docs/media-service.md) has an independent `/metrics`
+on port 8080. Uncomment the `media-service` job in `prometheus.yaml`
+to collect its queue and provider usage. Use `media_queued` for backlog
+and `media_daily_images{profile="global"}` for all profiles combined.
+Daily gauges reset at UTC midnight and may be absent before the first
+reservation. Labels include public profile IDs. Avoid sensitive names.
+The reader's Redis metrics cover its own cache only.
+
 ## Install separately
 
 Run from the repository root in WSL. [prometheus.yaml](prometheus.yaml)

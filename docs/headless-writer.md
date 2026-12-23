@@ -223,7 +223,7 @@ Supply the same `vault` on all nine calls, including lookups by proposal ID.
 ## Media review before approval
 
 Opt in per vault. Image and video review are independent and default to false. Each
-requires Redis and the corresponding existing provider settings on that vault.
+requires the media service and matching provider settings on that vault.
 For example, merge these fields into a vault entry that already has writes
 enabled and the appropriate provider Secrets configured.
 
@@ -270,16 +270,13 @@ remains available while analysis runs. On a client timeout, check
   the media before approving. Model descriptions are untrusted hints and
   may omit hazards. Successful analysis does not override any write restriction.
 - Media can leave the vault and incur charges **before a human approves**
-  even if the proposal is later denied. A dedicated reviewer sidecar per
-  opted-in vault uses the same settings, Redis entries, public recording
-  checks and Gemini daily limits as indexing. The reader runs its own background
-  workers using those same libraries. The private review socket accepts raster
-  bytes, YouTube IDs, opted-in text and explicitly permitted image URLs. The reviewer checks
-  URLs against its own vault configuration. It has no vault, journal
-  or Sync credential mounts. The planner and author receive no provider
-  keys or Redis socket. The offline writer uses `media_review` in JSON
-  and falls back to a warning without a reviewer socket for local media.
-  A remote embed always needs a successful download through the reviewer.
+  even if the proposal is later denied. The planner uses the
+  [shared media service](media-service.md) at interactive priority.
+  It submits validated bytes, YouTube IDs and opted-in text. Indexing
+  and approval share the same provider settings, caches and daily limits.
+  The service has no vault or Sync credentials. Neither planner nor author
+  mounts provider keys or Redis. The offline writer warns when required
+  analysis is unavailable. A remote embed requires a verified download.
 
 ### Remote image writes
 
@@ -294,12 +291,12 @@ for dedicated, trusted image origins. Prefer HTTPS. The grant covers the
   numbers, hyphens, underscores, dots, tildes and `%20` for spaces. Empty and
   dot-prefixed segments, credentials, queries, fragments and other escapes
   are rejected. The extension must be PNG, JPEG, JPG, WebP or GIF.
-- Preview does no network I/O. On submission the reviewer verifies the origin
+- Preview does no network I/O. On submission the planner verifies the origin
   and route again and makes a fresh bounded request with the reader's download
   safeguards. It rejects redirects, mismatched types, invalid raster data,
   oversized images and network failures before queueing. The explicit read
   cache cannot substitute for this check.
-- The reviewer uses the downloaded bytes for the shared caption cache and
+- The media service uses the downloaded bytes for the shared caption cache and
   sends them to OpenAI on a miss. **This includes private-network images
   before approval.** Private addresses and provider failures require human
   approval even in automatic mode. Review the metadata and SHA-256 on the
@@ -420,7 +417,7 @@ moderation:
   #   prompt: "Request review for a screenshot containing credentials."
 ```
 
-The private reviewer sends validated images as inline bytes to
+The media service sends validated images as inline bytes to
 [OpenAI moderation](https://developers.openai.com/api/docs/guides/moderation/).
 This can run independently of image captioning. Remote embeds still need
 the normal remote-image permissions and image review. `videoDescriptions`
@@ -530,8 +527,7 @@ The chart starts an author worker per writable vault. Use the manual refresh
 command above when a newer replica is needed or scheduled pulls are off.
 Its full replica and journal live in separate directories on the private claim. Never edit that replica
 by hand during normal operation. The planner mounts the replica read-only
-and the journal read-write. A vault with media review also mounts its
-dedicated reviewer socket read-only. The reader uses its original pull-only
+and the journal read-write. The planner connects to the media API over HTTP. The reader uses its original pull-only
 replica and export. No author credentials or journal are mounted in the reader.
 
 Configure the local MCP client with this stdio command and argument list
