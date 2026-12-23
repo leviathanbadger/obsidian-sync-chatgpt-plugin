@@ -81,7 +81,7 @@ def search_changes(sub):
     sub["cursor"] = current
 
 
-def affected(args):
+def affected(args, previous=None):
     result = notes.read("get_index_status", vault=args["vault"])
     blocks = result.get("provider_blocks")
     if result.get("vault") != args["vault"] or result.get("stale") is not False or not isinstance(blocks, dict):
@@ -96,7 +96,24 @@ def affected(args):
             if type(count) is not int or count < 1:
                 raise notes.ReaderUnavailable
             counts[provider + "/" + reason] = count
-    return counts
+    if not args.get("health_only"):
+        return counts
+
+    # Keep the opening reason as the incident key until every matching
+    # error clears. A non-transient error may end a pending grace period.
+    incidents = {}
+    for provider in args["providers"]:
+        prefix = provider + "/"
+        keys = [k for k in counts if k.startswith(prefix)]
+        if not keys:
+            continue
+        key = min(keys, key=lambda k: (k.split("/")[1] in TRANSIENT, k))
+        for prior, entry in (previous or {}).items():
+            if prior.startswith(prefix) and (entry["reported"] or key.split("/")[1] in TRANSIENT):
+                key = prior
+                break
+        incidents[key] = sum(counts[k] for k in keys)
+    return incidents
 
 
 def provider_baseline(args):
@@ -108,7 +125,7 @@ def provider_baseline(args):
 
 def provider_changes(sub):
     args, old = sub["args"], sub["cursor"]
-    counts = affected(args)
+    counts = affected(args, old)
     current, changes = {}, []
     now = time.time()
     for key in sorted(old.keys() | counts.keys()):

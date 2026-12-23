@@ -291,13 +291,15 @@ class LocalMcp(unittest.TestCase):
         self.addCleanup(stop)
         return 8765
 
-    def start_docker_reader(self, root):
+    def start_docker_reader(self, root, *, sync_status=None):
+        status_mount = (["--mount", f"type=bind,source={sync_status},target=/sync-status,readonly"]
+                        if sync_status is not None else [])
         image = self.fixture_image or reader()["image"]
         container = docker(
             "run", "--rm", "-d", "--read-only", "--cap-drop=ALL", "--security-opt=no-new-privileges",
             "-p", "127.0.0.1::8765", "-e", "MCP_BIND_IP=0.0.0.0",
             "--mount", f"type=bind,source={root / 'config.yaml'},target=/etc/obsidian-mcp/config.yaml,readonly",
-            "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly", image,
+            "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly", *status_mount, image,
         )
         self.addCleanup(docker, "stop", "-t", "1", container)
         port = int(docker("port", container, "8765/tcp").rsplit(":", 1)[1])

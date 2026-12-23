@@ -9,6 +9,8 @@ MAX_BYTES = 32 * 1024
 
 
 def action(row):
+    if "health_changes" in row:
+        return ", ".join(label.replace("_", " ") for label in row["health_changes"]) + f" ({row['state']})"
     if "previous_state" in row:
         return f"Sync {row['previous_state']} to {row['state']}, ready {row['previous_ready']} to {row['ready']}"
     if "provider" in row:

@@ -18,6 +18,40 @@ def sync_snapshot(vault):
     return {"state": result["state"], "ready": result["ready"]}
 
 
+def sync_changes(sub):
+    args, previous = sub["args"], sub["cursor"]
+    current = sync_snapshot(args["vault"])
+    sub["cursor"] = current
+    changes = []
+    if args.get("health_only"):
+        # A ready desktop vault may have no Sync observer at subscription.
+        # Once observed, losing that observer counts as a failure. Persist
+        # the failure across attempts so a retry loop never signals success.
+        failed = previous.get("failed", previous["state"] not in ("synced", "syncing", "unconfigured"))
+        state = current["state"]
+        if state == "syncing":
+            current["failed"] = failed
+        elif state == "unconfigured":
+            current["failed"] = failed or previous["state"] != "unconfigured"
+        else:
+            current["failed"] = state != "synced"
+        if current["ready"] != previous["ready"]:
+            changes.append("readiness_restored" if current["ready"] else "readiness_lost")
+        if current["failed"] != failed:
+            changes.append("sync_failed" if current["failed"] else "sync_recovered")
+        if not changes:
+            return
+    if (previous == current or current["state"] not in args["states"]
+            or args.get("ready", current["ready"]) != current["ready"]):
+        return
+    now = time.time()
+    data = dict(vault=args["vault"], observed_at=iso(now), state=current["state"], ready=current["ready"],
+                previous_state=previous["state"], previous_ready=previous["ready"])
+    if changes:
+        data["health_changes"] = changes
+    notes.enqueue(sub, SYNC, [data], now)
+
+
 def journal_page(name, args, cursor=None):
     if name == PROPERTY:
         selection = {k: args[k] for k in ("property", "from", "to") if k in args}
@@ -111,15 +145,7 @@ def collect(sub):
     if name == PROVIDER:
         return provider_changes(sub)
     if name == SYNC:
-        snapshot = sync_snapshot(vault)
-        if (cursor != snapshot and snapshot["state"] in args["states"]
-                and ("ready" not in args or args["ready"] == snapshot["ready"])):
-            now = time.time()
-            data = dict(snapshot, vault=vault, observed_at=iso(now),
-                        previous_state=cursor["state"], previous_ready=cursor["ready"])
-            notes.enqueue(sub, name, [data], now)
-        sub["cursor"] = snapshot
-        return
+        return sync_changes(sub)
 
     try:
         if name == COMMENT:

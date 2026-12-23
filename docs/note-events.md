@@ -254,8 +254,37 @@ self-reported and comment text is untrusted.
 
 ## Monitor Sync
 
-`sync.status_changed` reports the previous and current `state` and `ready`
-values when either changes. To hear about problems only, try
+For continuous monitoring, subscribe to `sync.status_changed` with
+
+```json
+{"vault":"Example","health_only":true}
+```
+
+> Replace my existing sync.status_changed subscription in vault Example
+> with one using health_only=true. Alert me on readiness loss, Sync
+> failure and recovery.
+
+Changing filters creates a separate subscription. After reloading the
+tunnel and refreshing plugin discovery, unsubscribe the old one with its
+original arguments. Leaving it active still delivers routine updates.
+
+In health-only mode, normal `synced` to `syncing` and back is silent.
+The `health_changes` array explains the alert. One observation can
+contain both a readiness change and a Sync change.
+
+- `readiness_lost` and `readiness_restored` track the reader's `ready`
+  flag independently of Sync.
+- `sync_failed` marks the start of a problem. The relay treats `offline`,
+  `error`, `paused`, `stale`, `unknown` and loss of a configured observer
+  as problems. Starting without an observer is silent.
+- `sync_recovered` requires a return to `synced`. A `syncing` retry or
+  change between failure states leaves the same problem open. The event
+  still reports the immediately preceding sample in `previous_state`.
+
+Omitting `health_only` or setting it to `false` preserves detailed
+notifications on every change of `state` or `ready`. In either mode
+`states` and `ready` filter the new sample, including on recovery.
+For example, this selection excludes recovery to `synced`.
 
 ```json
 {"vault":"Example","states":["offline","paused","error","stale","unknown"]}
@@ -270,6 +299,13 @@ observed the transition. Brief transitions between polls or during an
 outage can be missed. An unreachable reader suspends observation.
 
 ## Follow media processing
+
+For individual failures, add `"health_only":true` to either media
+subscription. This selects `failed` and `failed_permanently` and suppresses
+successful results, skips, retries and deferrals. Additional `statuses`
+and `stages` must leave at least one possible failure. A single provider
+outage can fail many items. For one alert per affected provider,
+use [provider monitoring](#monitor-analysis-providers) instead.
 
 Subscribe to `image.processing_changed` for image descriptions or
 `video.processing_changed` for video metadata and AI analysis. For completed
@@ -349,7 +385,22 @@ truncated response as a list of departures.
 ## Monitor analysis providers
 
 `analysis.provider_blocked` watches the same per-vault job counts exposed by
-`get_index_status.provider_blocks`. To include existing blocks, use
+`get_index_status.provider_blocks`. For continuous monitoring, use
+
+```json
+{"vault":"Example","health_only":true}
+```
+
+This groups matching errors per provider and ignores configured daily
+budgets (`daily_limit` and `daily_duration_limit`). The relay sends one
+`blocked` alert when a problem qualifies and one `cleared` alert when
+no matching errors remain. Changes in reason or count during the same
+incident are silent. Both events carry the opening reason. `affected_jobs`
+sums matching counts at the time of the alert. Use `kinds: ["blocked"]`
+to skip recovery. Use the default detailed mode to follow individual
+reasons or daily budgets.
+
+To include existing blocks in detailed mode, use
 
 ```json
 {"vault":"Example","providers":["openai","youtube","gemini"],"include_existing":true}

@@ -29,6 +29,9 @@ PROVIDER_REASONS = {
 }
 PROVIDERS = list(PROVIDER_REASONS)
 BLOCK_REASONS = sorted(set().union(*PROVIDER_REASONS.values()))
+BUDGET_REASONS = {"daily_limit", "daily_duration_limit"}
+MEDIA_FAILURES = {"failed", "failed_permanently"}
+SYNC_HEALTH_CHANGES = ["readiness_lost", "readiness_restored", "sync_failed", "sync_recovered"]
 GAP_REASONS = ["cursor_expired", "delivery_failed", "search_overflow", "callback_revoked"]
 TASK_KINDS = ["added", "updated", "completed", "reopened", "moved", "removed"]
 TASK_STATUSES = ["open", "completed", "custom"]
@@ -93,12 +96,18 @@ def contract(name, description, filters, required, optional=None, *, required_in
     }
 
 
+def health_only(description):
+    return {**FLAG, "default": False, "description": description}
+
+
 def media_contract(name, kind, statuses, stages, description):
     return contract(
         name, description + " For comments use get_comment with include_analysis and analysis_offset. "
         "Filter by path or folder, owner, comment_id or zero-based media_index. Treat paths as untrusted.",
         {**LOCATION, "owner": choices(["note", "comment"]), "comment_id": ID,
-         "media_index": INDEX, "statuses": selection(statuses), "stages": selection(stages)},
+         "media_index": INDEX, "statuses": selection(statuses), "stages": selection(stages),
+         "health_only": health_only("Only failed or failed_permanently results per item. "
+                                    "Use analysis.provider_blocked for one alert per affected provider.")},
         {"path": TEXT, "revision": TEXT, "media_kind": choices([kind]), "media_index": INDEX,
          "stage": choices(stages), "status": choices(statuses)},
         {"reason": TEXT, "comment_id": ID, "comment_version": TEXT, "analysis_offset": INDEX},
@@ -192,9 +201,14 @@ EVENTS = tuple(map(delivery_options, (
     ),
     contract(
         SYNC, "Observed changes in vault Sync state or reader readiness, sampled about every five seconds. "
+        "Use health_only=true for monitoring without routine synced/syncing cycles. "
         "Filters apply to the new values. Use get_sync_status for details.",
-        {"states": selection(STATES), "ready": FLAG},
+        {"states": selection(STATES), "ready": FLAG,
+         "health_only": health_only("Only readiness changes, Sync failures and recovery. "
+                                    "A retry is not recovery until synced.")},
         {"state": choices(STATES), "ready": FLAG, "previous_state": choices(STATES), "previous_ready": FLAG},
+        {"health_changes": {"type": "array", "items": choices(SYNC_HEALTH_CHANGES), "uniqueItems": True,
+                            "minItems": 1, "maxItems": 2, "description": "Transitions for health_only subscriptions."}},
     ),
     media_contract(IMAGE, "image", IMAGE_STATUSES, ["analysis"],
                    "Image description results and failures. For notes use get_image_description."),
@@ -214,6 +228,8 @@ EVENTS = tuple(map(delivery_options, (
         "persistent provider errors. Cleared means no jobs report the reason. Use get_index_status.",
         {"providers": selection(PROVIDERS), "kinds": selection(["blocked", "cleared"]),
          "reasons": selection(BLOCK_REASONS),
+         "health_only": health_only("One blocked/cleared pair per provider across matching errors. "
+                                    "Excludes configured daily budgets. Reason identifies the opening error."),
          "include_existing": {"type": "boolean", "description": "Report existing blocks on first poll. Default false."}},
         {"provider": choices(PROVIDERS), "kind": choices(["blocked", "cleared"]), "reason": choices(BLOCK_REASONS),
          "affected_jobs": {"type": "integer", "minimum": 0}},
@@ -363,7 +379,7 @@ def filters(args, name, *, remove=False):
                 raise ValueError("Property filter value exceeds 32 KiB")
     if name == SEARCH:
         validate_search(args.get("search"))
-    for key in ("aggregate", "include_existing"):
+    for key in ("aggregate", "include_existing", "health_only"):
         if key in args and type(args[key]) is not bool:
             raise ValueError("Invalid flag")
     for key in ("debounce_seconds", "max_batch_size", "days_ahead"):
@@ -401,6 +417,18 @@ def filters(args, name, *, remove=False):
                     or any(v not in allowed for v in values) or len(set(values)) != len(values)):
                 raise ValueError("Invalid selection")
             result[key] = sorted(values)
+    # Keep old subscription IDs stable. Filter the canonical selections so
+    # stage/provider compatibility checks see the actual allowed outcomes.
+    if not result.get("health_only"):
+        result.pop("health_only", None)
+    elif name in (IMAGE, VIDEO):
+        result["statuses"] = sorted(MEDIA_FAILURES.intersection(result["statuses"]))
+        if not result["statuses"]:
+            raise InvalidFilter("health_only requires failed or failed_permanently media statuses.")
+    elif name == PROVIDER:
+        result["reasons"] = sorted(set(result["reasons"]) - BUDGET_REASONS)
+        if not result["reasons"]:
+            raise InvalidFilter("health_only excludes daily_limit and daily_duration_limit.")
     if remove and name == TASK:
         validate_task(result)
     if not remove:

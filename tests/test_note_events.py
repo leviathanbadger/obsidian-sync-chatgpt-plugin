@@ -224,6 +224,8 @@ class Lifecycle(Fixture):
             (SEARCH, {}), (SEARCH, dict(search={})), (SEARCH, dict(search=dict(vault="Other"))),
             (SEARCH, dict(search={"folder": "../outside"})), (SEARCH, dict(search={"tags": [""]})),
             (PROVIDER, dict(providers=["unknown"])), (GAP, dict(source_events=[GAP])),
+            (SYNC, dict(health_only=1)), (IMAGE, dict(health_only="false")),
+            (PROVIDER, dict(health_only=None)), (GAP, dict(health_only=True)),
             (SYNC, dict(aggregate=1)), (IMAGE, dict(debounce_seconds=301)),
             (VIDEO, dict(max_batch_size=10)), (SEARCH, dict(search={"query": "x"}, aggregate=True, max_batch_size=21)),
             (COMMENT, dict(kinds=["modified"])), (COMMENT, dict(comment_id="")),
@@ -250,6 +252,9 @@ class Lifecycle(Fixture):
             (PROPERTY, {"property": "state", "from": 1, "to": 2, "kinds": ["added", "removed"]}, "kind"),
             (PROPERTY, {"property": "state", "from": {"private": True, "b": 3},
                         "to": {"b": 3, "private": True}}, "differ"),
+            (IMAGE, dict(health_only=True, statuses=["ready"]), "health_only"),
+            (VIDEO, dict(health_only=True, stages=["analysis"], statuses=["failed", "ready"]), "stage"),
+            (PROVIDER, dict(health_only=True, reasons=["daily_limit", "daily_duration_limit"]), "health_only"),
             (IMAGE, dict(owner="note", comment_id="private"), "comment_id"),
             (VIDEO, dict(stages=["metadata"], statuses=["deferred", "retrying"]), "stage"),
             (VIDEO, dict(stages=["analysis"], statuses=["failed"]), "stage"),
@@ -649,6 +654,115 @@ class Lifecycle(Fixture):
         self.tick()
         self.assertEqual(self.send.call_count, 4)
 
+    def test_health_only_discovery_and_existing_subscription_identity(self):
+        catalog = {event["name"]: event["inputSchema"]["properties"] for event in self.rpc("list")["events"]}
+        self.assertEqual({name for name, fields in catalog.items() if "health_only" in fields},
+                         {SYNC, PROVIDER, IMAGE, VIDEO})
+        for name in (SYNC, PROVIDER, IMAGE, VIDEO):
+            self.assertIs(catalog[name]["health_only"]["default"], False)
+            original = self.rpc(name=name)["id"]
+            self.assertEqual(original, self.rpc(name=name, health_only=False)["id"])
+            self.assertNotEqual(original, self.rpc(name=name, health_only=True)["id"])
+            self.rpc("unsubscribe", name=name, health_only=True)
+        self.assertEqual(len(self.subscriptions()), 4)
+
+    def test_sync_health_ignores_ordinary_cycles_and_failed_retries(self):
+        self.rpc(name=SYNC, health_only=True)
+        for state in ["syncing", "synced"] * 3:
+            self.sync.update(state=state, index=dict(generation=304))
+            self.tick()
+        self.send.assert_not_called()
+        self.sync.update(state="error")
+        self.tick()
+        for state in ("offline", "paused", "unknown", "stale", "unconfigured", "syncing", "error", "syncing"):
+            self.sync.update(state=state)
+            self.tick()
+        self.send.assert_called_once()
+        self.rpc(name=SYNC, health_only=True)  # renewing during retry preserves the failure
+        self.sync.update(state="synced")
+        self.tick()
+        rows = [call.args[1]["data"] for call in self.send.call_args_list]
+        self.assertEqual([row["health_changes"] for row in rows], [["sync_failed"], ["sync_recovered"]])
+        self.assertEqual(rows[1]["previous_state"], "syncing")
+        self.assertIn("sync recovered", rows[1]["summary"])
+        self.assertNotIn("failed", rows[1])
+
+    def test_sync_health_tracks_readiness_and_filtered_aggregated_recovery(self):
+        self.rpc(name=SYNC, health_only=True, aggregate=True, debounce_seconds=30)
+        self.rpc(name=SYNC, health_only=True, ready=True, states=["synced"])
+        for state, ready in [("syncing", False), ("error", False), ("syncing", False), ("synced", True)]:
+            self.sync.update(state=state, ready=ready)
+            self.tick()
+        self.send.assert_called_once()
+        both = ["readiness_restored", "sync_recovered"]
+        self.assertEqual(self.send.call_args.args[1]["data"]["health_changes"], both)
+        self.tick(30)
+        rows = self.send.call_args.args[1]["data"]["changes"]
+        self.assertEqual([r["health_changes"] for r in rows], [["readiness_lost"], ["sync_failed"], both])
+
+    def test_sync_health_unconfigured_baseline_and_observer_loss(self):
+        self.sync.update(state="unconfigured")
+        self.rpc(name=SYNC, health_only=True)
+        self.tick()
+        self.sync.update(state="synced")
+        self.tick()
+        self.send.assert_not_called()
+        self.sync.update(state="unconfigured")
+        self.tick()
+        self.assertEqual(self.send.call_args.args[1]["data"]["health_changes"], ["sync_failed"])
+
+    def test_media_health_filters_failures_and_advances_past_successes(self):
+        self.rpc(name=IMAGE, health_only=True)
+        self.rpc(name=VIDEO, health_only=True, statuses=["failed", "failed_permanently", "retrying", "ready"])
+        for kind, stage, statuses in [
+            ("image", "analysis", ["ready", "failed", "failed_permanently"]),
+            ("video", "metadata", ["ready", "skipped", "failed"]),
+            ("video", "analysis", ["ready", "deferred", "retrying", "skipped", "failed_permanently"]),
+        ]:
+            for status in statuses:
+                self.media.append(dict(media_kind=kind, media_index=0, revision="r", path="A.md", stage=stage,
+                                       status=status, observed_at=event_store.iso(1)))
+        self.tick()
+        self.tick()
+        self.tick()
+        rows = [call.args[1]["data"] for call in self.send.call_args_list]
+        self.assertCountEqual([(r["media_kind"], r["stage"], r["status"]) for r in rows],
+                              [("image", "analysis", "failed"), ("image", "analysis", "failed_permanently"),
+                               ("video", "metadata", "failed"), ("video", "analysis", "failed_permanently")])
+        self.assertTrue(all(s["cursor"] == str(len(self.media)) for s in self.subscriptions()))
+
+    def test_provider_health_groups_reason_churn_and_excludes_configured_budgets(self):
+        self.rpc(name=PROVIDER, health_only=True)
+        self.blocks["gemini"] = {"daily_limit": 5, "daily_duration_limit": 3}
+        self.tick()
+        self.send.assert_not_called()
+        self.blocks["gemini"].update(key_unavailable=1, authorization_or_quota=2)
+        self.tick()
+        self.blocks["gemini"] = {"daily_limit": 8, "provider_paused": 9}
+        self.tick()
+        self.send.assert_called_once()
+        self.blocks["gemini"] = {"daily_limit": 8}
+        self.tick()
+        rows = [call.args[1]["data"] for call in self.send.call_args_list]
+        self.assertEqual([(r["kind"], r["affected_jobs"]) for r in rows], [("blocked", 3), ("cleared", 0)])
+        self.assertEqual(rows[0]["reason"], rows[1]["reason"])
+
+    def test_provider_health_preserves_grace_and_escalates_real_failures(self):
+        self.rpc(name=PROVIDER, health_only=True, kinds=["blocked"])
+        self.blocks["youtube"] = {"transport_error": 1}
+        self.tick()
+        self.blocks["youtube"] = {"provider_error": 1}
+        self.tick(55)
+        self.send.assert_not_called()
+        self.tick()
+        self.send.assert_called_once()
+        self.blocks["openai"] = {"provider_network_error": 1}
+        self.tick()
+        self.blocks["openai"] = {"missing_key": 1}
+        self.tick()
+        self.assertEqual(self.send.call_count, 2)
+        self.assertEqual(self.send.call_args.args[1]["data"]["reason"], "missing_key")
+
     def test_media_stages_owners_and_filtered_checkpoints(self):
         image = dict(media_kind="image", media_index=0, revision="r", path="A.md",
                      stage="analysis", status="ready", observed_at=event_store.iso(1), target="private")
@@ -1013,7 +1127,9 @@ class Reader(Fixture):
         fixture = smoke.LocalMcp()
         self.addCleanup(fixture.doCleanups)
         fixture.fixture_image = "obsidian-mcp:local"
-        port, _ = fixture.start_docker_reader(self.root)
+        status = self.root / "status"
+        status.mkdir()
+        port, _ = fixture.start_docker_reader(self.root, sync_status=status)
         self.enterContext(patch.object(notes, "READER_PORT", port))
         self.enterContext(patch.object(worker, "POLL_SECONDS", 0))
         self.enterContext(patch.object(notes, "QUIET", 0))
@@ -1036,6 +1152,20 @@ class Reader(Fixture):
             notes.page("Example", "expired", "list_media_changes")
         with self.assertRaises(notes.ExpiredCursor):
             notes.page("Example", "expired", "list_task_changes")
+        def observe(state):
+            (status / "Example.json").write_text(json.dumps(dict(
+                vault="Example", version=1, source="desktop", state=state, observed_at=event_store.iso(time.time() - 2))))
+            wait(lambda: notes.read("get_sync_status", vault="Example")["state"] == state)
+            worker.tick()
+
+        observe("synced")
+        self.rpc(name=SYNC, health_only=True)
+        for state in ("syncing", "synced", "offline", "syncing", "error", "synced"):
+            observe(state)
+        self.assertEqual([call.args[1]["data"]["health_changes"] for call in self.send.call_args_list],
+                         [["sync_failed"], ["sync_recovered"]])
+        self.rpc("unsubscribe", name=SYNC, health_only=True)
+        self.send.reset_mock()
         for name in (SYNC, IMAGE, VIDEO, PROVIDER, GAP):
             self.rpc(name=name)
         worker.tick()
