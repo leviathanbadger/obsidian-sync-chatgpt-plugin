@@ -144,7 +144,7 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
 
-The offline planner implements W0 through W5. Live execution, Sync and
+The offline planner implements W0 through W6. Live execution, Sync and
 remote approval remain future work.
 
 | Stage | Scope | Required evidence |
@@ -155,6 +155,7 @@ remote approval remain future work.
 | W3 | Move between parents or sections and remove task trees. | Verify full affected spans, indentation, descendants and unaffected neighbors. |
 | W4 | Opt-in [exact body patches](#exact-body-patches) alongside task operations. | Require exact original lines, reject overlapping ranges and protect structured content. |
 | W5 | [Position, move and rename sections](#heading-selection-and-creation). | Preserve the complete subtree and verify the resulting heading hierarchy. |
+| W6 | [Edit paragraphs and checkbox lists](#paragraphs-and-task-lists). | Verify block boundaries, native IDs, sibling order, nested tasks and explicit confirmation of deleted prose. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -183,8 +184,8 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   `last`, `before` or `after`. For relative positions put the sibling selector
   directly inside `position`. Write operations reject legacy line selectors
   except for the raw patch fallback.
-- Use `operation_ref` alone for a prior result as a parent, sibling anchor or
-  section target. Existing task targets must come from the original note.
+- Use `operation_ref` alone for a prior result as a parent, sibling anchor,
+  list destination or section target. Existing task targets must come from the original note.
   For `copy_task` the target belongs to the named source.
 - `conflict_policy` defaults to `rebase_safe`. At preview only, the writer
   resolves the original occurrence against the current revision. It checks
@@ -229,9 +230,63 @@ an existing task to the front of its own list. The revisions are placeholders.
 }
 ```
 
+### Paragraphs and task lists
+
+Use `list_blocks` to identify direct paragraphs and checkbox lists in an
+existing note. Select the original blocks using `block_ref`, `block_id`
+or `content_hash`. Positions use `first`, `last`, `before` or `after`.
+A `root` destination means the body before the first heading. A `section`
+destination means its direct contents, ending before its first subsection.
+Relative anchors must be paragraphs or lists in that same destination.
+Use `operation_ref` as an anchor for a previous block result or as a
+`list` destination for subsequent task operations.
+
+| Operation | Required inputs and behavior |
+| --- | --- |
+| `insert_block` | Supply `destination` and `block`. Use `kind: "paragraph"` with `text` or `kind: "list"` with 1–64 `tasks`, each with `text` and an optional checkbox `marker`. Position defaults to last. |
+| `update_block` | Supply a paragraph `target` and replacement `text`. An inline native ID is preserved automatically. |
+| `move_block` | Supply a paragraph or entire list `target` and a `destination`, optionally with `position`. Subtasks and continuation lines travel with their list. |
+| `remove_block` | Supply a paragraph or list `target` including its `content_hash`. A list removal deletes the entire subtree. |
+| `split_list` | Supply a list `target` and a `before` selector for any direct task except the first. Optional `text` creates an intervening paragraph. Without text, the second list uses a different bullet. The result identifies the second list. |
+| `merge_lists` | Supply `target` and `second` in source order under the same heading. Only whitespace may separate them unless `separator` selects one intervening paragraph and includes its `content_hash` to confirm deletion. The result identifies the combined list. |
+
+For example, add a priority group to an existing section and append a task
+to the new list in one preview. Replace the example reference with the
+section's `block_ref`. Repeat the paragraph and list pair with distinct IDs
+to create additional groups.
+
+```json
+[
+  {"id":"intro","op":"insert_block",
+   "destination":{"kind":"section","block_ref":"b1_tasks"},
+   "block":{"kind":"paragraph","text":"These items can wait until next week."}},
+  {"id":"later","op":"insert_block",
+   "destination":{"kind":"section","block_ref":"b1_tasks"},
+   "position":{"kind":"after","operation_ref":"intro"},
+   "block":{"kind":"list","tasks":[{"text":"Check the calendar"}]}},
+  {"id":"extra","op":"create_task","text":"Pick a date",
+   "destination":{"kind":"list","operation_ref":"later"}}
+]
+```
+
+Paragraph text allows soft line breaks within one paragraph, up to 4096
+bytes. Omit the native ID from replacement text. Use task operations for
+individual checkboxes and nested lists. Whole-list edits support direct
+unordered task lists under the root or a section. Inserting or moving a
+list beside another can change its outer bullets to keep both groups
+distinct. Merging normalizes direct bullets to the first list's style.
+Nested checkbox markers and indentation stay intact.
+
+The writer reparses every operation and checks the resulting groups by
+stable row identity. It rejects accidental list merges, detached standalone
+IDs, protected Markdown, executable content, changed targets and overlapping
+edits. For example, deleting a paragraph that would join two lists requires
+`merge_lists` with explicit separator confirmation. These operations work
+under the offline writer's normal approval policy with `allow_patches` off.
+
 ### Exact body patches
 
-**Prefer task and section operations whenever possible.** Use `patch` as a
+**Prefer task, section and block operations whenever possible.** Use `patch` as a
 last resort for prose that those operations cannot express. A patch cannot
 resolve a conflict by task identity, heading or surrounding meaning. It
 never searches for a similar passage or retries at a different location.
