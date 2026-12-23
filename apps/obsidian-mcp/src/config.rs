@@ -52,6 +52,7 @@ fn default_invalidation() -> bool {
 }
 
 pub(super) struct Providers {
+    pub review_fetcher: Option<obsidian_images::ReviewFetcher>,
     pub comments: obsidian_mcp_server::CommentOptions,
     pub images: Option<Analyzer>,
     pub videos: Option<obsidian_videos::Fetcher>,
@@ -87,14 +88,16 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
     for (name, writes) in &config.writes {
         let review = writes.media_review;
         if writes.enabled
-            && (review.images && !config.images.contains_key(name)
+            && (review.allow_remote_images && !config.remote.contains_key(name)
+                || review.images && !config.images.contains_key(name)
                 || review.videos && !config.video_analysis.contains_key(name))
         {
             return Err(
-                "mediaReview requires the corresponding analysis provider on the same vault".into(),
+                "mediaReview requires the corresponding analysis provider and remoteImages for remote writes on the same vault".into(),
             );
         }
     }
+    let mut review_fetcher = None;
     if let Some(vault) = scope {
         let review = config
             .writes
@@ -111,6 +114,10 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
         config
             .video_analysis
             .retain(|name, _| name == vault && review.videos);
+        if review.allow_remote_images {
+            let origins = config.remote.remove(vault).ok_or("Missing remoteImages")?;
+            review_fetcher = Some(obsidian_images::ReviewFetcher::new(vault, origins)?);
+        }
         config.remote.clear();
     }
     if !config
@@ -195,6 +202,7 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
         providers: Providers {
+            review_fetcher,
             comments: config.comments,
             images: analyzer,
             videos,

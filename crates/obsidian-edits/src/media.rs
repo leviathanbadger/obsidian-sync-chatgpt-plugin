@@ -6,9 +6,9 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::collections::BTreeMap;
 
 const MAX_DATA: usize = 16 * 1024;
-const INVALID: &str = "Use an existing vault raster, base64 image data URI up to 16 KiB, or an exact HTTPS YouTube embed with video review enabled";
+const INVALID: &str = "Use an existing vault raster, base64 image data URI up to 16 KiB, or a permitted remote raster or YouTube embed with review enabled";
 
-fn youtube(target: &str) -> Option<&str> {
+pub(crate) fn youtube(target: &str) -> Option<&str> {
     let id = target
         .strip_prefix("https://www.youtube.com/watch?v=")
         .or_else(|| target.strip_prefix("https://youtu.be/"))?;
@@ -49,7 +49,10 @@ pub fn literal(raw: &str, target: &str) -> bool {
     if label.contains(['[', ']', '|']) || inert(label).is_err() {
         return false;
     }
-    if !wiki && youtube(target).is_some() {
+    if !wiki
+        && (youtube(target).is_some()
+            || obsidian_vaults::write_policy::remote_image_origin(target).is_some())
+    {
         return true;
     }
     if let Some(data) = target.strip_prefix("data:") {
@@ -102,8 +105,13 @@ pub fn body_text(text: &str) -> Result<usize> {
 /// Provider-neutral edit detection. Never pass arbitrary video URLs to a provider.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Media {
+    /// Policy probe only. Unapproved existing rows must remain protected.
+    ExistingRemoteOrigin(String),
     Image(String),
-    Youtube { id: String, embedded: bool },
+    Youtube {
+        id: String,
+        embedded: bool,
+    },
 }
 
 #[derive(Default)]

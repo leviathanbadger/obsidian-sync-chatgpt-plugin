@@ -1,5 +1,5 @@
 //! Private one-request-per-connection protocol. The mounted socket selects
-//! the vault. There is no vault, filesystem path, URL, prompt or key field.
+//! the vault. Remote URLs require independent origin and route validation by the reviewer.
 use serde::{Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
@@ -12,6 +12,7 @@ const MAX_RESPONSE: usize = LIMIT * (6 * MAX_TEXT + 128);
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
+    RemoteImage { url: String, route_hash: String },
     Image { mime: String, base64: String },
     Youtube { ids: Vec<String> },
 }
@@ -20,24 +21,51 @@ pub enum Request {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum Outcome {
     Pending,
-    Ready { description: String },
-    Warning { reason: String },
+    Ready {
+        description: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<obsidian_raster::ImageMetadata>,
+    },
+    Warning {
+        reason: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        metadata: Option<obsidian_raster::ImageMetadata>,
+    },
 }
 
 impl Outcome {
+    pub fn metadata(&self) -> Option<&obsidian_raster::ImageMetadata> {
+        match self {
+            Self::Ready { metadata, .. } | Self::Warning { metadata, .. } => metadata.as_ref(),
+            Self::Pending => None,
+        }
+    }
     pub fn warning(reason: &str) -> Self {
         Self::Warning {
             reason: reason.into(),
+            metadata: None,
         }
     }
     pub fn valid(&self) -> bool {
+        if let Some(m) = self.metadata()
+            && !(m.width > 0
+                && m.height > 0
+                && u64::from(m.width) * u64::from(m.height) <= 24_000_000
+                && (1..=8 * 1024 * 1024).contains(&m.size_bytes)
+                && m.sha256.len() == 64
+                && m.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+                && matches!(m.format.as_str(), "png" | "jpeg" | "gif" | "webp")
+                && m.mime_type == format!("image/{}", m.format))
+        {
+            return false;
+        }
         match self {
-            Self::Ready { description } => {
+            Self::Ready { description, .. } => {
                 !description.trim().is_empty()
                     && description.len() <= MAX_TEXT
                     && !description.contains('\0')
             }
-            Self::Warning { reason } => {
+            Self::Warning { reason, .. } => {
                 !reason.is_empty()
                     && reason.len() <= 64
                     && reason
@@ -83,7 +111,7 @@ pub fn send(request: Request) -> io::Result<Vec<Outcome>> {
     use std::{os::unix::net::UnixStream, time::Duration};
     let mut stream = UnixStream::connect(SOCKET)?;
     let n = match &request {
-        Request::Image { .. } => 1,
+        Request::Image { .. } | Request::RemoteImage { .. } => 1,
         Request::Youtube { ids } => ids.len(),
     };
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
@@ -126,6 +154,7 @@ mod tests {
         assert!(!Outcome::warning("sensitive response").valid());
         assert!(
             !Outcome::Ready {
+                metadata: None,
                 description: String::new()
             }
             .valid()

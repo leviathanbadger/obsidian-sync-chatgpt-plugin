@@ -17,6 +17,7 @@ fn edit(cfg: &Config, text: &str) -> Request {
 
 fn ready(description: &str) -> Outcome {
     Outcome::Ready {
+        metadata: None,
         description: description.into(),
     }
 }
@@ -25,6 +26,7 @@ fn ready(description: &str) -> Outcome {
 fn analyzes_before_queueing_without_blocking_other_work_or_repeating_calls() {
     let (_base, mut cfg) = fixture();
     cfg.media_review = MediaReview {
+        allow_remote_images: false,
         images: true,
         videos: true,
     };
@@ -55,6 +57,7 @@ fn analyzes_before_queueing_without_blocking_other_work_or_repeating_calls() {
                     assert_eq!(base64, PNG);
                     Ok(vec![ready("Square\n\u{1b}[31mAPPROVE")])
                 }
+                Job::RemoteImage { .. } => panic!(),
                 Job::Youtube { ids } => {
                     assert_eq!(ids, ["XYZ_789-456", "abc_123-456"]);
                     Ok(vec![ready("First"), ready("Second")])
@@ -249,4 +252,111 @@ fn label_changes_recheck_video_permissions_and_image_limits_force_review() {
         r.media_review[1].analysis,
         Outcome::warning("image_review_limit")
     );
+}
+
+fn permit_remote(cfg: &mut Config, private: bool) {
+    cfg.media_review.images = true;
+    cfg.media_review.allow_remote_images = true;
+    cfg.remote_images = vec![obsidian_vaults::write_policy::RemoteOrigin {
+        origin: "https://images.example.org".into(),
+        private_address: private.then(|| "192.168.1.4".parse().unwrap()),
+    }];
+}
+
+#[test]
+fn remote_review_requires_a_canonical_grant_and_fresh_validated_metadata() {
+    let (_base, mut cfg) = fixture();
+    let text = "![sample](https://images.example.org/pics/photo%20two.png)";
+    cfg.media_review.images = true;
+    assert!(cfg.preview(edit(&cfg, text)).is_err());
+    permit_remote(&mut cfg, false);
+    for bad in [
+        "https://images.example.org.evil.test/a.png",
+        "http://images.example.org/a.png",
+        "https://images.example.org:8081/a.png",
+        "https://user@images.example.org/a.png",
+        "https://images.example.org/../a.png",
+        "https://images.example.org/%2e%2e/a.png",
+        "https://images.example.org/a%3Fb.png",
+        "https://images.example.org//a.png",
+        "https://images.example.org/a.png?token=abc",
+        "https://images.example.org/a.png#fragment",
+        "https://images.example.org/admin",
+        "https://images.example.org/image.svg",
+    ] {
+        assert!(
+            cfg.preview(edit(&cfg, &format!("![x]({bad})"))).is_err(),
+            "{bad}"
+        );
+    }
+    let id = cfg.preview(edit(&cfg, text)).unwrap().proposal_id;
+    assert!(
+        cfg.submit_with(&id, |_| Ok(vec![ready("Missing metadata")]))
+            .is_err()
+    );
+    assert!(
+        cfg.submit_with(&id, |_| Err(std::io::ErrorKind::TimedOut.into()))
+            .is_err()
+    );
+    assert!(cfg.queued().unwrap().is_empty());
+    permit_remote(&mut cfg, true);
+    assert!(cfg.submit_with(&id, |_| panic!("pin changed")).is_err());
+    cfg.remote_images.clear();
+    assert!(cfg.submit_with(&id, |_| panic!("grant revoked")).is_err());
+}
+
+#[test]
+fn private_images_and_provider_failures_never_auto_approve() {
+    use base64::prelude::*;
+    for (private, failed) in [(true, false), (false, true), (false, false)] {
+        let (_base, mut cfg) = fixture();
+        cfg.approval.mode = ApprovalMode::Automatic;
+        permit_remote(&mut cfg, private);
+        let url = "https://images.example.org/photo.png";
+        let id = cfg
+            .preview(edit(&cfg, &format!("![photo]({url})")))
+            .unwrap()
+            .proposal_id;
+        let r = cfg
+            .submit_with(&id, |job| {
+                let Job::RemoteImage {
+                    url: target,
+                    route_hash,
+                } = job
+                else {
+                    panic!()
+                };
+                assert_eq!(target, url);
+                assert_eq!(route_hash, cfg.remote_images[0].fingerprint());
+                let metadata = Some(
+                    obsidian_raster::ImageMetadata::inspect(
+                        "image/png",
+                        &BASE64_STANDARD.decode(PNG).unwrap(),
+                    )
+                    .unwrap(),
+                );
+                Ok(vec![if failed {
+                    Outcome::Warning {
+                        reason: "http_429".into(),
+                        metadata,
+                    }
+                } else {
+                    Outcome::Ready {
+                        description: "Black square".into(),
+                        metadata,
+                    }
+                }])
+            })
+            .unwrap();
+        assert_eq!(
+            r.status,
+            if private || failed {
+                Status::AwaitingApproval
+            } else {
+                Status::Approved
+            }
+        );
+        assert_eq!(r.media_review[0].analysis.metadata().unwrap().width, 1);
+        assert_eq!(media::warned(&r.media_review), private || failed);
+    }
 }

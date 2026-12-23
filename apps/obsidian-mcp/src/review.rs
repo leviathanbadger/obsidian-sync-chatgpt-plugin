@@ -1,5 +1,5 @@
 //! Isolated reviewer role. Only the caller's vault-specific socket is mounted.
-//! It has no access to a replica, journal, Sync credentials or remote fetcher.
+//! It has no access to a replica, journal, Sync credentials or reader cache.
 use crate::config::Providers;
 use base64::prelude::*;
 use obsidian_markdown::VideoId;
@@ -45,22 +45,33 @@ fn listen(_: impl FnMut(Request) -> Vec<Outcome>) -> io::Result<()> {
 
 fn process(vault: &str, providers: &mut Providers, request: Request) -> Vec<Outcome> {
     match request {
-        Request::Image { mime, base64 } => {
+        request @ (Request::RemoteImage { .. } | Request::Image { .. }) => {
             let Some(analyzer) = providers.images.as_mut() else {
                 return vec![Outcome::warning("image_analysis_disabled")];
             };
-            let Some(picture) = BASE64_STANDARD
-                .decode(base64)
-                .ok()
-                .and_then(|bytes| obsidian_images::Picture::validated(&mime, bytes))
-            else {
+            let picture = match request {
+                Request::RemoteImage { url, route_hash } => providers
+                    .review_fetcher
+                    .as_ref()
+                    .and_then(|fetcher| fetcher.fetch(&url, &route_hash)),
+                Request::Image { mime, base64 } => BASE64_STANDARD
+                    .decode(base64)
+                    .ok()
+                    .and_then(|bytes| obsidian_images::Picture::validated(&mime, bytes)),
+                _ => unreachable!(),
+            };
+            let Some(picture) = picture else {
                 return vec![Outcome::warning("invalid_image")];
             };
+            let metadata = picture.metadata().ok();
             analyzer.key_rotated();
             vec![
                 match analyzer.describe_picture(vault, &picture, &mut Default::default()) {
-                    Ok(description) => Outcome::Ready { description },
-                    Err(reason) => Outcome::warning(&reason),
+                    Ok(description) => Outcome::Ready {
+                        description,
+                        metadata,
+                    },
+                    Err(reason) => Outcome::Warning { reason, metadata },
                 },
             ]
         }
@@ -98,7 +109,10 @@ fn process(vault: &str, providers: &mut Providers, request: Request) -> Vec<Outc
                         analyzer.analyze(vault, &id, seconds, &mut Default::default())
                     };
                     match analyze() {
-                        Ok(description) => Outcome::Ready { description },
+                        Ok(description) => Outcome::Ready {
+                            description,
+                            metadata: None,
+                        },
                         Err(reason) => Outcome::warning(reason),
                     }
                 })

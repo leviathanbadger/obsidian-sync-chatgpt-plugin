@@ -87,20 +87,55 @@ impl RemoteImages {
             .map_err(Failure::message)?;
         let name = cache::key(vault, url.as_str(), pin);
         self.cache
-            .get(&name, || {
-                let runtime = Handle::try_current().map_err(|_| Failure::Network)?;
-                let _quiet =
-                    tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
-                let picture = runtime.block_on(async {
-                    tokio::time::timeout(Duration::from_secs(12), download(url, pin))
-                        .await
-                        .map_err(|_| Failure::Timeout)?
-                })?;
-                crate::preview::validate_download(&picture)?;
-                Ok(picture)
-            })
+            .get(&name, || verified_download(url, pin))
             .map_err(Failure::message)
     }
+}
+
+/// One vault only. A proposal must be reviewed against freshly downloaded
+/// bytes, never an earlier explicit read of the same URL.
+pub struct ReviewFetcher {
+    policy: policy::Policy,
+    routes: BTreeMap<String, String>,
+    vault: String,
+}
+
+impl ReviewFetcher {
+    pub fn new(vault: &str, entries: Vec<RemoteOrigin>) -> Result<Self, &'static str> {
+        let routes = entries
+            .iter()
+            .map(|r| (r.origin.trim_end_matches('/').to_owned(), r.fingerprint()))
+            .collect();
+        let policy = policy::Policy::new(BTreeMap::from([(vault.to_owned(), entries)]))?;
+        Ok(Self {
+            policy,
+            routes,
+            vault: vault.into(),
+        })
+    }
+
+    pub fn fetch(&self, raw: &str, expected: &str) -> Option<Picture> {
+        let origin = obsidian_vaults::write_policy::remote_image_origin(raw)?;
+        if self.routes.get(&origin)? != expected {
+            return None;
+        }
+        let url = Url::parse(raw).ok()?;
+        let pin = self.policy.authorize(&self.vault, &url).ok()?;
+        let picture = verified_download(url, pin).ok()?;
+        (obsidian_vaults::image_type(raw)? == picture.mime).then_some(picture)
+    }
+}
+
+fn verified_download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
+    let runtime = Handle::try_current().map_err(|_| Failure::Network)?;
+    let _quiet = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+    let picture = runtime.block_on(async {
+        tokio::time::timeout(Duration::from_secs(12), download(url, pin))
+            .await
+            .map_err(|_| Failure::Timeout)?
+    })?;
+    crate::preview::validate_download(&picture)?;
+    Ok(picture)
 }
 
 async fn download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {

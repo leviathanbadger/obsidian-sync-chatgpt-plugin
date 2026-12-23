@@ -1,20 +1,12 @@
 //! Only configured origins can cause DNS lookups. The checked addresses are
 //! supplied directly to the HTTP client, including the port from the origin.
 use super::Failure;
-use serde::Deserialize;
+pub use obsidian_vaults::write_policy::RemoteOrigin;
 use std::{
     collections::{BTreeMap, BTreeSet},
     net::{IpAddr, SocketAddr},
 };
 use url::{Host, Url};
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields, rename_all = "camelCase")]
-pub struct RemoteOrigin {
-    origin: String,
-    #[serde(default)]
-    private_address: Option<IpAddr>,
-}
 
 #[derive(Default)]
 pub(super) struct Policy {

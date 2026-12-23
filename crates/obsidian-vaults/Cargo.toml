@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+url.workspace = true
 obsidian-fs.workspace = true
 cap-fs-ext.workspace = true
 cap-std.workspace = true

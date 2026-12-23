@@ -110,7 +110,7 @@ impl Batch {
         before: &str,
         sources: &BTreeMap<String, String>,
         levels: &[u8],
-        validate: impl FnMut(&Media) -> Result<()>,
+        mut validate: impl FnMut(&Media) -> Result<()>,
     ) -> Result<(Preview, String)> {
         if self.destination.revision != content_revision(before) {
             return Err("Stale destination revision");
@@ -125,7 +125,7 @@ impl Batch {
         }
         let mut current = Input::parse(before)?;
         let images = media::Changes::capture(&current, true);
-        let regions = guard::Regions::capture(&current)?;
+        let regions = guard::Regions::capture(&current, &mut validate)?;
         let mut targets = Targets {
             original_len: current.doc.rows.len(),
             ..Default::default()

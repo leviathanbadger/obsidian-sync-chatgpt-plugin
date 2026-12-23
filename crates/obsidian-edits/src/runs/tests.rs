@@ -28,7 +28,7 @@ fn check_group(text: &str, batch: &Batch, success: bool) {
         &input,
         &mut targets,
         &mut outcomes,
-        &crate::guard::Regions::capture(&input).unwrap(),
+        &crate::guard::Regions::capture(&input, |_| Err("Remote images disabled")).unwrap(),
     );
     assert_eq!(result.is_ok(), success, "{:?}", result.err());
     if !success {

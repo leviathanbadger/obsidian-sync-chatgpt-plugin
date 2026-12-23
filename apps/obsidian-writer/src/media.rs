@@ -1,5 +1,5 @@
 //! Review only a freshly verified plan. Nothing on the wire can choose
-//! another vault, provider, prompt, URL or filesystem path.
+//! another vault, provider, prompt or filesystem path.
 use crate::{images::Raster, workspace::Config};
 use base64::prelude::*;
 use obsidian_edits::Result;
@@ -15,6 +15,12 @@ pub type Manifest = BTreeMap<Subject, Option<String>>;
 #[derive(Clone, Debug, PartialEq, Eq, Ord, PartialOrd, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Subject {
+    /// A remote URL may change after review. Private network targets always require human approval.
+    RemoteImage {
+        url: String,
+        private_network: bool,
+        route_hash: String,
+    },
     VaultImage {
         path: String,
         sha256: String,
@@ -52,13 +58,24 @@ pub fn matches(manifest: &Manifest, report: &[Review]) -> bool {
 }
 
 pub fn complete(report: &[Review]) -> bool {
-    report.iter().all(|r| r.analysis.valid())
+    report.iter().all(|r| {
+        r.analysis.valid()
+            && (!matches!(r.subject, Subject::RemoteImage { .. })
+                || r.analysis.metadata().is_some())
+    })
 }
 
 pub fn warned(report: &[Review]) -> bool {
-    report
-        .iter()
-        .any(|r| matches!(r.analysis, Outcome::Warning { .. }))
+    report.iter().any(|r| {
+        matches!(r.analysis, Outcome::Warning { .. })
+            || matches!(
+                r.subject,
+                Subject::RemoteImage {
+                    private_network: true,
+                    ..
+                }
+            )
+    })
 }
 
 pub fn run(
@@ -73,6 +90,34 @@ pub fn run(
     for (index, (subject, target)) in manifest.iter().enumerate() {
         if let Subject::Youtube { video_id, .. } = subject {
             videos.entry(video_id.clone()).or_default().push(index);
+            continue;
+        }
+        if let Subject::RemoteImage {
+            url, route_hash, ..
+        } = subject
+        {
+            // A failed download is not an analysis failure. Never publish an
+            // unverified URL, even through the manual approval path.
+            if remaining == 0 {
+                return Err(
+                    "Image review limit reached. Split remote images across smaller batches",
+                );
+            }
+            remaining -= 1;
+            let outcome = checked(
+                send(Request::RemoteImage {
+                    url: url.clone(),
+                    route_hash: route_hash.clone(),
+                }),
+                1,
+            )
+            .remove(0);
+            if outcome.metadata().is_none() {
+                return Err(
+                    "Remote image could not be downloaded and validated. Check the origin, image and reviewer availability",
+                );
+            }
+            report[index].analysis = outcome;
             continue;
         }
         if remaining == 0 {

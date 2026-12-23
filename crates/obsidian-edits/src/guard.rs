@@ -26,11 +26,34 @@ pub(crate) fn protected(
 pub(crate) struct Regions {
     rows: Vec<(usize, String)>,
     completed_delete: BTreeSet<usize>,
+    restricted: BTreeSet<usize>,
 }
 
 impl Regions {
-    pub fn capture(input: &Input) -> Result<Self> {
-        let ids = scan(&input.doc, &input.note, &input.doc.render(), false, false)?;
+    pub fn capture(
+        input: &Input,
+        mut validate: impl FnMut(&crate::Media) -> Result<()>,
+    ) -> Result<Self> {
+        // Only loosen the existing protected-row invariant for origins
+        // explicitly granted by the writer. Probing performs no fetch.
+        let restricted = input
+            .note
+            .links
+            .iter()
+            .filter(|l| l.embed && l.image_index.is_some())
+            .filter_map(|l| {
+                let origin = obsidian_vaults::write_policy::remote_image_origin(&l.target)?;
+                validate(&crate::Media::ExistingRemoteOrigin(origin))
+                    .err()
+                    .map(|_| input.doc.id(l.lines.start))
+            })
+            .collect();
+        Self::capture_rows(input, restricted)
+    }
+
+    fn capture_rows(input: &Input, restricted: BTreeSet<usize>) -> Result<Self> {
+        let mut ids = scan(&input.doc, &input.note, &input.doc.render(), false, false)?;
+        ids.extend(&restricted);
         let rows = input
             .doc
             .rows
@@ -50,11 +73,12 @@ impl Regions {
         Ok(Self {
             rows,
             completed_delete,
+            restricted,
         })
     }
 
     pub fn verify(&self, input: &Input) -> Result<()> {
-        let next = Self::capture(input)?;
+        let next = Self::capture_rows(input, self.restricted.clone())?;
         if !next.completed_delete.is_subset(&self.completed_delete) {
             return Err(COMPLETED_DELETE);
         }
@@ -86,12 +110,12 @@ pub fn validate_restore(
     before: &str,
     after: &str,
     property: impl Fn(&str) -> Result<()>,
-    validate: impl FnMut(&crate::Media) -> Result<()>,
+    mut validate: impl FnMut(&crate::Media) -> Result<()>,
 ) -> Result<()> {
     let old = Input::parse(before)?;
     let new = Input::parse(after)?;
-    let a = Regions::capture(&old)?;
-    let b = Regions::capture(&new)?;
+    let a = Regions::capture(&old, &mut validate)?;
+    let b = Regions::capture(&new, &mut validate)?;
     // Undo can shift line numbers. Match existing exceptions by exact row
     // text and multiplicity, since there are no stable IDs across snapshots.
     if !b.completed_delete.is_empty() {
@@ -168,6 +192,8 @@ fn scan(
                         .is_ok_and(|i| {
                             let link = &note.links[i];
                             link.embed
+                                && (link.image_index.is_some()
+                                    || crate::media::youtube(&dest_url).is_some())
                                 && link.source.end == body + span.end
                                 && link.target.as_ref() == dest_url.as_ref()
                         }) =>

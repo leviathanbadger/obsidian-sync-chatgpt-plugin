@@ -24,7 +24,13 @@ pub struct Verifier {
 
 impl Verifier {
     pub fn check(&mut self, cfg: &Config, note: &str, item: &Media) -> Result<()> {
+        let route = |origin: &str| {
+            cfg.remote_images.iter().find(|r| r.origin.trim_end_matches('/') == origin)
+            .filter(|_| cfg.media_review.images && cfg.media_review.allow_remote_images)
+            .ok_or("Remote image embeds require image review, allowRemoteImages and an approved remoteImages origin")
+        };
         let target = match item {
+            Media::ExistingRemoteOrigin(origin) => return route(origin).map(|_| ()),
             Media::Youtube { id, embedded } => {
                 if !cfg.media_review.videos {
                     return if *embedded {
@@ -53,6 +59,18 @@ impl Verifier {
         }
         if self.seen.len() > obsidian_review::LIMIT {
             return Err("At most eight distinct new images per batch");
+        }
+        if let Some(origin) = obsidian_vaults::write_policy::remote_image_origin(target) {
+            let route = route(&origin)?;
+            self.review.insert(
+                Subject::RemoteImage {
+                    url: target.clone(),
+                    private_network: route.private_address.is_some(),
+                    route_hash: route.fingerprint(),
+                },
+                None,
+            );
+            return Ok(());
         }
         let raster = Raster::load(cfg, note, target)?;
         if let Some(path) = &raster.path {

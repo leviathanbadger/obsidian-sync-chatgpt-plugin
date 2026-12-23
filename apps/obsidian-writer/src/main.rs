@@ -221,12 +221,31 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
         )?;
         for item in &receipt.media_review {
             writeln!(out, "  {:?}", item.subject)?;
+            if let Some(m) = item.analysis.metadata() {
+                writeln!(
+                    out,
+                    "  Original {:?} {} x {}, {} bytes, SHA-256 {:?}",
+                    m.format, m.width, m.height, m.size_bytes, m.sha256
+                )?;
+            }
+            if matches!(
+                item.subject,
+                media::Subject::RemoteImage {
+                    private_network: true,
+                    ..
+                }
+            ) {
+                writeln!(
+                    out,
+                    "  WARNING: private network image. Human approval required."
+                )?;
+            }
             match &item.analysis {
-                obsidian_review::Outcome::Warning { reason } => writeln!(
+                obsidian_review::Outcome::Warning { reason, .. } => writeln!(
                     out,
                     "  WARNING: analysis unavailable ({reason:?}). Inspect the media yourself."
                 )?,
-                obsidian_review::Outcome::Ready { description } => {
+                obsidian_review::Outcome::Ready { description, .. } => {
                     writeln!(out, "  {description:?}")?
                 }
                 obsidian_review::Outcome::Pending => {

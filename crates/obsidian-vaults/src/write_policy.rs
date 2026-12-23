@@ -121,6 +121,8 @@ pub struct WritePolicy {
 #[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct MediaReview {
+    #[serde(rename = "allowRemoteImages")]
+    pub allow_remote_images: bool,
     pub images: bool,
     pub videos: bool,
 }
@@ -164,6 +166,9 @@ pub fn validate(
         if !valid_properties(&policy.allowed_properties) {
             return Err("Use exact allowedProperties keys and plural built-in names");
         }
+        if policy.media_review.allow_remote_images && !policy.media_review.images {
+            return Err("allowRemoteImages requires image review");
+        }
         if !policy.approval.valid() {
             return Err("Invalid approval queue settings");
         }
@@ -182,4 +187,44 @@ pub fn validate(
         }
     }
     Ok(())
+}
+
+/// The reader accepts broader URLs. New Markdown embeds use an unambiguous
+/// canonical spelling and a raster filename, without any query or fragment.
+pub fn remote_image_origin(raw: &str) -> Option<String> {
+    if raw.len() > 2048 || raw.contains(['?', '#', '@', '\\']) {
+        return None;
+    }
+    let url = url::Url::parse(raw).ok()?;
+    if !matches!(url.scheme(), "http" | "https")
+        || url.as_str() != raw
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || !url.path().strip_prefix('/')?.split('/').all(|s| {
+            !s.is_empty()
+                && !s.starts_with('.')
+                && s.replace("%20", "")
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.~".contains(&b))
+        })
+    {
+        return None;
+    }
+    crate::image_type(url.path())?;
+    Some(url.origin().ascii_serialization())
+}
+
+#[derive(Debug, Clone, serde::Deserialize)]
+#[serde(deny_unknown_fields, rename_all = "camelCase")]
+pub struct RemoteOrigin {
+    pub origin: String,
+    #[serde(default)]
+    pub private_address: Option<std::net::IpAddr>,
+}
+
+impl RemoteOrigin {
+    /// Bind review to the configured route without exposing an internal IP in a receipt.
+    pub fn fingerprint(&self) -> String {
+        crate::content_revision(&format!("{}|{:?}", self.origin, self.private_address))
+    }
 }

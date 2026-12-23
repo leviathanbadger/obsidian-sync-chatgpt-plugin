@@ -34,6 +34,8 @@ pub struct PolicyReport {
     pub allow_patches: bool,
     /// Apply sends new and replaced raster bytes for analysis before approval.
     pub review_images: bool,
+    /// Allowlisted raster URLs only. Pinned private hosts always require human review.
+    pub allow_remote_images: bool,
     /// Distinct images sent per edit batch. Excess items require human inspection.
     pub review_image_limit: usize,
     /// Apply analyzes new YouTube IDs. Only this opt-in permits canonical player embeds.
@@ -115,6 +117,7 @@ impl Config {
             path: query.path,
             allow_patches: self.allow_patches,
             review_images: self.media_review.images,
+            allow_remote_images: self.media_review.allow_remote_images,
             review_image_limit: if self.media_review.images {
                 self.review_image_limit
                     .unwrap_or(obsidian_review::LIMIT)

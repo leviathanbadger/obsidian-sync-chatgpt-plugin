@@ -43,6 +43,8 @@ pub struct Config {
     pub media_review: write_policy::MediaReview,
     #[serde(skip)]
     pub review_image_limit: Option<usize>,
+    #[serde(default, skip_serializing)]
+    pub remote_images: Vec<write_policy::RemoteOrigin>,
     pub vault: String,
     pub root: PathBuf,
     pub state: PathBuf,
@@ -90,6 +92,8 @@ struct ImageLimits {
 
 #[derive(Deserialize)]
 struct Deployment {
+    #[serde(default, rename = "remoteImages")]
+    remote: BTreeMap<String, Vec<write_policy::RemoteOrigin>>,
     #[serde(default, rename = "imageAnalysis")]
     image_limits: BTreeMap<String, ImageLimits>,
     vaults: Vec<String>,
@@ -113,6 +117,7 @@ impl Deployment {
             .and_then(|settings| settings.max_images_per_note);
         Ok(Config {
             watches: Default::default(),
+            remote_images: self.remote.remove(&vault).unwrap_or_default(),
             vault,
             root: "/private/replica".into(),
             state: "/private/journal".into(),
@@ -166,6 +171,11 @@ impl Config {
             .state
             .canonicalize()
             .map_err(|_| "Private state directory missing")?;
+        if config.media_review.allow_remote_images
+            && (!config.media_review.images || config.remote_images.is_empty())
+        {
+            return Err("allowRemoteImages requires image review and remoteImages");
+        }
         if !config.approval.valid()
             || !write_policy::valid_properties(&config.allowed_properties)
             || config.root.starts_with(&config.state)
