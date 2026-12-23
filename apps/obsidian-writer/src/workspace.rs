@@ -46,6 +46,8 @@ pub struct Config {
     // The media manifest is recomputed at submission, rebase and save.
     #[serde(default, skip_serializing)]
     pub media_review: write_policy::MediaReview,
+    #[serde(default, skip_serializing)]
+    pub moderation: write_policy::Moderation,
     #[serde(skip)]
     pub review_image_limit: Option<usize>,
     #[serde(default, skip_serializing)]
@@ -128,6 +130,7 @@ impl Deployment {
             state: "/private/journal".into(),
             approval: policy.approval,
             media_review: policy.media_review,
+            moderation: policy.moderation,
             review_image_limit,
             destinations: policy.destinations,
             sources: policy.sources,
@@ -183,7 +186,8 @@ impl Config {
         {
             return Err("allowRemoteImages requires image review and remoteImages");
         }
-        if !config.approval.valid()
+        if !config.moderation.valid(config.media_review)
+            || !config.approval.valid(&config.moderation)
             || !write_policy::valid_properties(&config.allowed_properties)
             || config.root.starts_with(&config.state)
             || config.state.starts_with(&config.root)

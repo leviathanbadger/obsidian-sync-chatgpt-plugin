@@ -57,7 +57,7 @@ pub(crate) fn fixture() -> (TempDir, Config) {
     (base, cfg)
 }
 
-fn blocks(cfg: &Config, path: &str) -> BlockPage {
+pub(crate) fn blocks(cfg: &Config, path: &str) -> BlockPage {
     cfg.discover(serde_json::from_value(json!({"path":path,"vault":"sample"})).unwrap())
         .unwrap()
 }

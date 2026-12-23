@@ -46,9 +46,6 @@ fn listen(_: impl FnMut(Request) -> Vec<Outcome>) -> io::Result<()> {
 fn process(vault: &str, providers: &mut Providers, request: Request) -> Vec<Outcome> {
     match request {
         request @ (Request::RemoteImage { .. } | Request::Image { .. }) => {
-            let Some(analyzer) = providers.images.as_mut() else {
-                return vec![Outcome::warning("image_analysis_disabled")];
-            };
             let picture = match request {
                 Request::RemoteImage { url, route_hash } => providers
                     .review_fetcher
@@ -64,16 +61,42 @@ fn process(vault: &str, providers: &mut Providers, request: Request) -> Vec<Outc
                 return vec![Outcome::warning("invalid_image")];
             };
             let metadata = picture.metadata().ok();
-            analyzer.key_rotated();
-            vec![
-                match analyzer.describe_picture(vault, &picture, &mut Default::default()) {
-                    Ok(description) => Outcome::Ready {
-                        description,
-                        metadata,
-                    },
-                    Err(reason) => Outcome::Warning { reason, metadata },
+            let moderation = if providers.screening.images {
+                providers.moderator.as_mut().and_then(|m| m.image(&picture))
+            } else {
+                None
+            };
+            let analysis = if let Some(analyzer) = providers.images.as_mut() {
+                analyzer.key_rotated();
+                analyzer.describe_picture(vault, &picture, &mut Default::default())
+            } else if moderation.is_some() {
+                Ok("Image moderation only".into())
+            } else {
+                Err("image_review_unavailable".into())
+            };
+            vec![match analysis {
+                Ok(description) => Outcome::Ready {
+                    description,
+                    metadata,
+                    moderation,
                 },
-            ]
+                Err(reason) => Outcome::Warning { reason, metadata },
+            }]
+        }
+        Request::Text { text } => {
+            let result = providers
+                .moderator
+                .as_mut()
+                .filter(|_| providers.screening.inserted_text)
+                .and_then(|m| m.text(&text));
+            vec![match result {
+                Some(categories) => Outcome::Ready {
+                    description: "Text moderation complete".into(),
+                    metadata: None,
+                    moderation: Some(categories),
+                },
+                None => Outcome::warning("moderation_unavailable"),
+            }]
         }
         Request::Youtube { ids } => {
             if !valid_ids(&ids) {
@@ -110,6 +133,11 @@ fn process(vault: &str, providers: &mut Providers, request: Request) -> Vec<Outc
                     };
                     match analyze() {
                         Ok(description) => Outcome::Ready {
+                            moderation: providers
+                                .moderator
+                                .as_mut()
+                                .filter(|_| providers.screening.video_descriptions)
+                                .and_then(|m| m.text(&description)),
                             description,
                             metadata: None,
                         },

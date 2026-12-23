@@ -76,8 +76,9 @@ fn disappearing_prose_cannot_silently_merge_two_list_destinations() {
 }
 
 #[test]
-fn edits_after_rebase_require_fresh_review() {
-    let (_base, cfg) = fixture();
+fn strict_reapproval_requires_fresh_review() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.reapprove_after_rebase = true;
     let p = prepare(&cfg, PLAN);
     let path = cfg.root.join("List.md");
     fs::write(&path, format!("New\n\n{PLAN}")).unwrap();

@@ -39,6 +39,26 @@ impl ChatClient {
         }
     }
 
+    // The SDK's typed image input uses a bare string. The API expects a
+    // nested image_url.url object, so use the SDK's custom request type.
+    pub(super) fn moderate(
+        &self,
+        key: String,
+        request: serde_json::Value,
+    ) -> Option<serde_json::Value> {
+        let _guard = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
+        let config = OpenAIConfig::new()
+            .with_api_base(&self.base)
+            .with_org_id("")
+            .with_project_id("")
+            .with_api_key(key);
+        let service = ReqwestService::new(self.http.clone()).and_then(bounded_response);
+        let client = Client::build(self.http.clone(), config).with_http_service(service);
+        self.runtime
+            .block_on(client.moderations().create_byot(request))
+            .ok()
+    }
+
     // Only called on the blocking image worker. The reader drives Tokio's I/O.
     pub(super) fn complete(
         &self,

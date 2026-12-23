@@ -11,6 +11,7 @@ exec:
 timeoutSeconds: 3
 {{- end -}}
 {{- $analysis := false -}}
+{{- $moderation := false -}}
 {{- $youtube := false -}}
 {{- $gemini := false -}}
 {{- $remote := false -}}
@@ -25,6 +26,7 @@ timeoutSeconds: 3
 {{- end }}
 {{- if .videoMetadata }}{{ $youtube = true }}{{ end }}
 {{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
+{{- if and .writes .writes.enabled .writes.moderation .writes.moderation.enabled }}{{ $moderation = true }}{{ end }}
 {{- if .remoteImages }}{{ $remote = true }}{{ end }}
 {{- if and .writes .writes.enabled }}
 {{- if hasKey $claims .writes.claimName }}{{ fail "Each author needs a distinct private claim" }}{{ end }}
@@ -49,10 +51,10 @@ timeoutSeconds: 3
 {{- fail "YouTube needs a separate Secret" }}
 {{- end }}
 {{- end }}
-{{- if and $analysis (not $redis.enabled) }}
-{{- fail "Image analysis requires Redis" }}
+{{- if and (or $analysis $moderation) (not $redis.enabled) }}
+{{- fail "Image analysis or moderation requires Redis" }}
 {{- end }}
-{{- if and $analysis (hasKey $secrets .Values.openai.secretName) }}
+{{- if and (or $analysis $moderation) (hasKey $secrets .Values.openai.secretName) }}
 {{- fail "OpenAI needs a separate Secret" }}
 {{- end }}
 {{- if and $redis.enabled (hasKey $claims $cacheClaim) }}
@@ -154,7 +156,7 @@ spec:
       containers:
         {{- range $i, $vault := .Values.vaults }}
         {{- if and $vault.writes $vault.writes.enabled }}
-        {{- if and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos) }}
+        {{- if or (and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos)) (and $vault.writes.moderation $vault.writes.moderation.enabled) }}
         - {{ include "obsidian-mcp.reviewer" (dict "index" $i "vault" $vault "image" $.Values.image) | indent 10 | trim }}
         {{- end }}
         {{- range $role := list "author" "planner" }}
@@ -309,7 +311,7 @@ spec:
               - key: apiKey
                 path: apiKey
         {{- end }}
-        {{- if $analysis }}
+        {{- if or $analysis $moderation }}
         - name: openai
           secret:
             secretName: {{ .Values.openai.secretName | quote }}
@@ -343,7 +345,7 @@ spec:
           {{- if $vault.headless }}
           emptyDir: {}
         {{- if and $vault.writes $vault.writes.enabled }}
-        {{- if and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos) }}
+        {{- if or (and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos)) (and $vault.writes.moderation $vault.writes.moderation.enabled) }}
         - name: review-{{ $i }}
           emptyDir:
             medium: Memory

@@ -52,7 +52,7 @@ volumeMounts:
     readOnly: true
   {{- end }}
   {{- else }}
-  {{- if and .vault.writes.mediaReview (or .vault.writes.mediaReview.images .vault.writes.mediaReview.videos) }}
+  {{- if or (and .vault.writes.mediaReview (or .vault.writes.mediaReview.images .vault.writes.mediaReview.videos)) (and .vault.writes.moderation .vault.writes.moderation.enabled) }}
   - name: review-{{ .index }}
     mountPath: /run/obsidian-review
     readOnly: true
@@ -98,12 +98,12 @@ volumeMounts:
   - name: redis-socket
     mountPath: /run/obsidian-cache
     readOnly: true
-  {{- if .vault.writes.mediaReview.images }}
+  {{- if or (and .vault.writes.mediaReview .vault.writes.mediaReview.images) (and .vault.writes.moderation .vault.writes.moderation.enabled) }}
   - name: openai
     mountPath: /run/obsidian-openai
     readOnly: true
   {{- end }}
-  {{- if .vault.writes.mediaReview.videos }}
+  {{- if and .vault.writes.mediaReview .vault.writes.mediaReview.videos }}
   - name: gemini
     mountPath: /run/obsidian-gemini
     readOnly: true

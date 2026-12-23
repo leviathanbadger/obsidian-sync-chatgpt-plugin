@@ -12,6 +12,7 @@ const MAX_RESPONSE: usize = LIMIT * (6 * MAX_TEXT + 128);
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub enum Request {
+    Text { text: String },
     RemoteImage { url: String, route_hash: String },
     Image { mime: String, base64: String },
     Youtube { ids: Vec<String> },
@@ -22,6 +23,8 @@ pub enum Request {
 pub enum Outcome {
     Pending,
     Ready {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        moderation: Option<std::collections::BTreeSet<String>>,
         description: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         metadata: Option<obsidian_raster::ImageMetadata>,
@@ -111,11 +114,11 @@ pub fn send(request: Request) -> io::Result<Vec<Outcome>> {
     use std::{os::unix::net::UnixStream, time::Duration};
     let mut stream = UnixStream::connect(SOCKET)?;
     let n = match &request {
-        Request::Image { .. } | Request::RemoteImage { .. } => 1,
+        Request::Image { .. } | Request::RemoteImage { .. } | Request::Text { .. } => 1,
         Request::Youtube { ids } => ids.len(),
     };
     stream.set_write_timeout(Some(Duration::from_secs(10)))?;
-    stream.set_read_timeout(Some(Duration::from_secs(30 + 135 * n as u64)))?;
+    stream.set_read_timeout(Some(Duration::from_secs(30 + 240 * n as u64)))?;
     write(&mut stream, &request, MAX_REQUEST)?;
     read(stream, MAX_RESPONSE)
 }
@@ -154,6 +157,7 @@ mod tests {
         assert!(!Outcome::warning("sensitive response").valid());
         assert!(
             !Outcome::Ready {
+                moderation: None,
                 metadata: None,
                 description: String::new()
             }

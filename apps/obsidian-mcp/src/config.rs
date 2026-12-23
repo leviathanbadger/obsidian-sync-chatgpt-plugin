@@ -52,6 +52,8 @@ fn default_invalidation() -> bool {
 }
 
 pub(super) struct Providers {
+    pub moderator: Option<obsidian_images::Moderator>,
+    pub screening: obsidian_vaults::write_policy::Moderation,
     pub review_fetcher: Option<obsidian_images::ReviewFetcher>,
     pub comments: obsidian_mcp_server::CommentOptions,
     pub images: Option<Analyzer>,
@@ -98,13 +100,28 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
         }
     }
     let mut review_fetcher = None;
+    let mut moderator = None;
+    let mut screening = obsidian_vaults::write_policy::Moderation::default();
     if let Some(vault) = scope {
-        let review = config
+        let writes = config
             .writes
             .get(vault)
-            .filter(|w| w.enabled && !w.media_review.disabled())
-            .ok_or("Media review disabled")?
-            .media_review;
+            .filter(|w| w.enabled && (!w.media_review.disabled() || w.moderation.enabled))
+            .ok_or("Media review disabled")?;
+        let review = writes.media_review;
+        if writes.moderation.enabled {
+            screening = writes.moderation.clone();
+            let key = config
+                .key
+                .clone()
+                .filter(|k| k.is_absolute())
+                .ok_or("Configure openaiApiKeyFile for moderation")?;
+            moderator = Some(obsidian_images::Moderator::new(
+                vault,
+                screening.clone(),
+                key,
+            )?);
+        }
         config
             .images
             .retain(|name, _| name == vault && review.images);
@@ -202,6 +219,8 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
         providers: Providers {
+            moderator,
+            screening,
             review_fetcher,
             comments: config.comments,
             images: analyzer,

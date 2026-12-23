@@ -4,7 +4,7 @@ This opt-in pilot uses the official [Headless client](https://obsidian.md/help/s
 The HTTP reader and Docker Gateway remain read-only for notes.
 The separate writer runs over stdio through authenticated Kubernetes exec.
 The [private tunnel](#tunnel-access) can expose selected planner tools per vault.
-Manual approval of the exact diff is the default. Automatic mode
+Manual approval is the default. Automatic or [conditional](#conditional-approval) mode
 authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
 also permits arbitrary commands in the author container. Never grant agents
@@ -101,7 +101,7 @@ The example restricts property changes to six keys. Omit `allowedProperties`
 for the [built-in defaults](limited-writes.md#properties-tags-and-aliases)
 or use `[]` to disable all property changes. The [protected content and
 image rules](limited-writes.md#protected-content-and-image-embeds) apply in
-both approval modes and cannot be disabled. The writer can verify existing
+all approval modes and cannot be disabled. The writer can verify existing
 raster images in the author replica. Include attachment folders in
 `exclusions` if agents should not be able to embed them.
 
@@ -174,10 +174,10 @@ including its shared queue, proposal diffs, note content and media review.
 There is no per-agent ownership. Keep the tunnel restricted to trusted users.
 
 The vault's `writes.approval.mode` applies unchanged. With `manual` the
-operator reviews and approves the exact diff in a [terminal](#operate) or
+operator reviews the diff and approves the proposed operations in a [terminal](#operate) or
 [Vault Companion on Windows](../obsidian-plugin/README.md#review-queued-edits-on-windows).
-With `automatic`, submitting a proposal can publish to Sync without another
-confirmation. Required media review can incur charges in either mode. A
+With `automatic` or `conditional`, submitting a proposal can publish to Sync without another
+confirmation. Required media review can incur charges in any mode. A
 review warning still requires human approval.
 
 Use `python tools/deploy.py --no-forward` from the tunnel service checkout.
@@ -217,8 +217,8 @@ Supply the same `vault` on all nine calls, including lookups by proposal ID.
    The bridge never retries a submission.
 4. Use `cancel_edits` on an unapproved preview, pending request or conflict.
    This shared queue has no caller ownership. Cancellation is final and
-   retries are safe. Replan with a new key. Approved work cannot be cancelled. `approved` still needs the author
-   worker and publication still needs [verification](#verify-and-recover).
+   retries are safe. Replan with a new key. Approved work cannot be
+   cancelled. `approved` still needs the author worker and publication still needs [verification](#verify-and-recover).
 
 ## Media review before approval
 
@@ -244,7 +244,7 @@ writes:
 Preview and conflict checks do not call providers. The preview's
 `media_review` lists pending work. Submitting with `apply_edits` or the
 `queue` command waits for results or explicit warnings **before** adding
-the proposal to the approval queue. Both approval modes wait so failures
+the proposal to the approval queue. All approval modes wait so failures
 can always require a human. A slow video can take minutes. The journal
 remains available while analysis runs. On a client timeout, check
 `get_edit_status` and retry the same proposal ID if needed.
@@ -274,7 +274,7 @@ remains available while analysis runs. On a client timeout, check
   opted-in vault uses the same settings, Redis entries, public recording
   checks and Gemini daily limits as indexing. The reader runs its own background
   workers using those same libraries. The private review socket accepts raster
-  bytes, YouTube IDs and explicitly permitted image URLs. The reviewer checks
+  bytes, YouTube IDs, opted-in text and explicitly permitted image URLs. The reviewer checks
   URLs against its own vault configuration. It has no vault, journal
   or Sync credential mounts. The planner and author receive no provider
   keys or Redis socket. The offline writer uses `media_review` in JSON
@@ -309,6 +309,109 @@ for dedicated, trusted image origins. Prefer HTTPS. The grant covers the
   download. Normal indexing of public URLs after Sync can cause a separate
   provider request because it caches by URL.
 
+## Conditional approval
+
+Configure `writes.approval` per vault. Start with `simulate: true`. This
+still runs configured provider checks, but sends every submission to a
+person. Check the policy panel in Vault Companion or the `approval_history`
+on `apply_edits` and `get_edit_status`. Then disable simulation if the
+results match your intent. The journal retains the last 32 assessments
+for each proposal. Rule names are visible to callers, so use neutral names.
+
+```yaml
+approval:
+  mode: conditional
+  simulate: true
+  reapproveAfterRebase: false
+  conditional:
+    default: manual
+    rules:
+      - name: Task maintenance
+        action: automatic
+        operations: [create_task, complete_task]
+        destinations: ["Daily/**/*.md"]
+        headingPath: [Tasks]
+      - name: Sensitive category
+        action: manual
+        headingPath: [Tasks, Finance]
+      - name: Workflow status
+        action: automatic
+        operations: [set_property]
+        properties: [status]
+```
+
+A completion under `Tasks / Finance` matches both heading rules and needs
+a person. A routine completion elsewhere under `Tasks` in a daily note can
+publish unattended once simulation is off. Adding an unrelated patch to the
+same batch requires a person with the example fallback.
+
+- Each planned effect must independently qualify. With no matching rule,
+  the explicit `default` applies, either `manual` or `automatic`. Among
+  matching rules, `manual` always wins, regardless of order or specificity.
+  One manual decision holds the whole batch. Skipped or unchanged operations
+  grant nothing. The queue limit controls capacity only.
+- Combine criteria with AND. Lists give alternatives except `headingPath`,
+  an ordered, case-sensitive prefix of heading titles. A rule with only
+  an action matches everything. Use up to 128 rules. `destinations` uses
+  the same Markdown globs as write grants. No rule grants access, bypasses
+  protected regions or enables patches.
+- `operations` uses the operation names from the edit schema, plus `undo`
+  and `complete_task`. Changing an open task marker to `x` or `X` counts
+  as completion. Changing text or position too also counts as `update_task`.
+  Delete-on-completion counts as `remove_task`. Review other deletion paths
+  such as patches separately.
+- `properties` checks exact canonical top-level keys, including both sides
+  of a rename. Use `tags`, `aliases` and `cssclasses`. Heading comparisons
+  use the original and resulting locations where available, so moving
+  across categories must qualify at both ends. Use separate rules for raw
+  patches, metadata and undo, which have no semantic heading scope.
+- `moderation` filters use the **whole batch** screening result. `flagged`
+  tests for selected labels, `categories` matches any of the listed labels
+  and `unavailable` tests for failed checks. A clean match requires an actual
+  check. Pair these filters with operation and destination restrictions.
+  Warnings and selected flags always require human review.
+
+### Optional content screening
+
+Add this alongside `approval` in `writes`. Each input is independently
+opted in. Enable Redis and configure the shared OpenAI key. Keep the paid
+classifier omitted unless you want an extra Chat Completions request for
+each distinct input.
+
+```yaml
+moderation:
+  enabled: true
+  provider: openai
+  model: omni-moderation-latest
+  images: true
+  insertedText: false
+  videoDescriptions: false
+  categories: []
+  # classifier:
+  #   model: gpt-4.1-mini
+  #   prompt: "Request review for a screenshot containing credentials."
+```
+
+The private reviewer sends validated images as inline bytes to
+[OpenAI moderation](https://developers.openai.com/api/docs/guides/moderation/).
+This can run independently of image captioning. Remote embeds still need
+the normal remote-image permissions and image review. `videoDescriptions`
+requires `mediaReview.videos` and checks generated descriptions only. It
+cannot inspect the footage. `insertedText` sends full new or modified lines,
+including retained text and inline data on those lines. Pure line moves
+and deleted lines are excluded. More than 16 KiB of text per check triggers
+manual review.
+
+Empty `categories` selects all supported categories. A nonempty list limits
+flags to those labels. The optional classifier receives the same input and
+must answer `SAFE` or `REVIEW`. The latter adds `custom`. Results are advisory.
+Missing results, malformed responses and provider failures require a person
+even if a rule says `automatic`. The `screening` receipt reports the count,
+categories and availability. Successful results are cached for seven days
+by vault, input and settings, including the prompt. Avoid secrets in prompts.
+Changing screening settings or the text to check requires replanning pending
+work before publication.
+
 ## Approval queue
 
 Each author keeps a separate durable queue on its claim. Configure
@@ -316,7 +419,9 @@ Each author keeps a separate durable queue on its claim. Configure
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `mode` | `manual` | Either `manual` for desktop or terminal review or `automatic` for unattended publication on submission. |
+| `mode` | `manual` | `manual` requires a person. `automatic` allows unattended publication. `conditional` evaluates the rules above. |
+| `simulate` | false | Record the policy result and require human approval. |
+| `reapproveAfterRebase` | false | Require a new decision on the latest version after a safe relocation, including previously automatic approvals. |
 | `expirationHours` | 168 | 1 to 87,600 hours starting at submission. Zero keeps queued items indefinitely. |
 | `maxPending` | 100 | 1 to 1,000 per vault. Includes conflicts and queued automatic edits. |
 | `historyRetentionDays` | 30 | 1 to 3,650 days for completed receipts, idempotency records and associated backups. |
@@ -341,8 +446,7 @@ The notification identifies the resource. Read it for current status or
 retrieve the full receipt. Delivery is best effort, coalesces changes and
 ends when the stdio client disconnects. This does not wake a ChatGPT Dot.
 
-A submission enters `awaiting_approval` in manual mode or whenever media
-review returns a warning. Otherwise automatic mode sets `approved`. The
+Work requiring a person enters `awaiting_approval`. Unattended work enters `approved`. The
 worker checks for submitted work every five seconds.
 Manual items can be reviewed in any order. Automatic items run oldest first
 and skip conflicted proposals. The author serializes saves and waits for
@@ -352,9 +456,12 @@ After a pull or successful publication the author reassesses pending items.
 For example, approve C first while A targets the same note. If the change
 is independent, the author recompiles A from the original semantic request
 and pinned structural fingerprints. Inspect `preview_version` and
-`resolution.rebased` on the same ID. A terminal prompt showing the previous
-version cannot approve the replacement. Automatic mode can use the new
-version directly. A fully converged request becomes `unchanged`.
+`resolution.rebased` on the same ID. By default a safe relocation retains
+approval and accepts an in-progress human decision when the assessment
+remains equivalent. Changed effective operations, image digests or screening
+inputs cannot inherit approval. Rules are evaluated again before unattended
+publication. Set `reapproveAfterRebase: true` to require a new decision after
+any queued relocation. Denial always requires the current version. A fully converged request becomes `unchanged`.
 
 Changed file identity, ambiguous targets, stale exact patches, changed
 strict or preview-only inputs and changes to skipped operations require
@@ -377,7 +484,7 @@ For Windows approval alerts and a review inbox, enable
 [Vault Companion desktop approvals](../obsidian-plugin/README.md#review-queued-edits-on-windows).
 The local plugin invokes `desktop-review` in the private author using the
 operator's Kubernetes access. A decision includes the vault, proposal ID,
-preview version and expected status. A changed preview needs fresh review.
+preview version and expected status. The [queue version checks](#approval-queue) apply.
 This command is unavailable to both the tunnel and the planner.
 The terminal workflow below remains available independently.
 
@@ -418,7 +525,7 @@ Other input denies a normal proposal. Enter `DENY` to dismiss a conflict.
 
 After approval a mirror-remote preflight refreshes the author. The writer
 rechecks file identities, all revisions, proposal expiry and exact diff.
-Changes during manual review require a fresh decision. It saves a private backup and durable
+Only safe semantic relocations can carry a decision forward. It saves a private backup and durable
 intent, edits the locked existing file, verifies the bytes and runs one
 bidirectional publication with conflict copies enabled. The client operates
 on a whole replica. Keep all other editors, scripts and Sync clients away
@@ -468,8 +575,10 @@ exercise automatic publication against a real remote.
 
 
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
-fake credentials, seeded Redis descriptions and simulated clients. It checks
-socket isolation, media descriptions, the bound tunnel transport, rejection of
+fake credentials, seeded Redis descriptions and moderation labels, and
+simulated clients. It checks
+socket isolation, media descriptions, conditional simulation, the bound
+tunnel transport, rejection of
 a stale approval mode, terminal denial, stale desktop decision rejection and
 publication of the reviewed version through the desktop command.
 Run `cargo build --locked -p obsidian-writer` and then

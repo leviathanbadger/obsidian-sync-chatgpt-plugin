@@ -141,7 +141,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Submit once. Check get_edit_policy first. Enabled media review sends new images and YouTube IDs for potentially paid analysis before queueing. Failures require human approval even in automatic mode. Automatic mode otherwise authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
+        description = "Submit once. Check get_edit_policy first. Configured review may send images, video IDs, descriptions and new or changed text lines to providers before queueing. A custom classifier and media analysis may cost money. Conditional mode can publish automatically. Check approval_history and screening. Failures require human approval even in automatic mode. Automatic mode otherwise authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -192,6 +192,23 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
         writeln!(
             out,
             "HEADLESS SYNC ENABLED. Approval will publish this change to the remote vault."
+        )?;
+    }
+    if let Some(a) = receipt.last_assessment() {
+        writeln!(
+            out,
+            "Approval policy {} (simulation {}, would auto-approve {})",
+            a.mode, a.simulation, a.would_auto_approve
+        )?;
+        for reason in &a.reasons {
+            writeln!(out, "  {reason:?}")?;
+        }
+    }
+    if receipt.screening.checked > 0 || receipt.screening.unavailable {
+        writeln!(
+            out,
+            "Moderation checked {} inputs, unavailable {}, flags {:?}",
+            receipt.screening.checked, receipt.screening.unavailable, receipt.screening.categories
         )?;
     }
     let preview = &receipt.preview;
@@ -346,11 +363,7 @@ async fn main() -> obsidian_edits::Result<()> {
                 // A rollout can reorder planners or change the approval mode.
                 // Check both the pod's binding and the mounted policy before
                 // accepting any frames, even lookups by proposal ID.
-                let mode = if cfg.automatic() {
-                    "automatic"
-                } else {
-                    "manual"
-                };
+                let mode = cfg.approval.mode.name();
                 let expected = format!("{}:{mode}", obsidian_vaults::content_revision(&cfg.vault));
                 if !cfg.headless
                     || !cfg.tunnel

@@ -72,7 +72,10 @@ def main():
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
-                             "approval": {"refreshIntervalSeconds": 0, "maxPending": 2}}}]}
+                             "moderation": {"enabled": True, "videoDescriptions": True},
+                             "approval": {"mode":"conditional", "simulate":True,
+                                          "conditional":{"default":"automatic","rules":[]},
+                                          "refreshIntervalSeconds": 0, "maxPending": 2}}}]}
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
@@ -98,6 +101,11 @@ def main():
         seed(cache_key(b"gemini-video:v2", b"First", b"youtube", b"gemini-fixture", b"AUTO", b"fixture",
                        (8192).to_bytes(4, "big"), (30).to_bytes(4, "big"), VIDEO.encode()),
              json.dumps({"description": "Synthetic video analysis"}))
+        options = {"enabled": True, "provider":"openai","model":"omni-moderation-latest",
+                   "categories":[], "images":False,"videoDescriptions":True,
+                   "insertedText":False,"classifier":None}
+        fingerprint = b"sha256:" + hashlib.sha256(json.dumps(options, separators=(",", ":")).encode()).hexdigest().encode()
+        seed(cache_key(b"moderation:v1", b"First", fingerprint, b'"Synthetic video analysis"'), '["violence"]')
         execute("planner", "test", "!", "-w", "/private/replica")
         execute("planner", writer, "refresh", policy, fail=True)
         execute("author", "node", "-e", "require('fs').writeFileSync('/tmp/remote','## Tasks\\n')")
@@ -115,6 +123,7 @@ def main():
         review_id = execute("planner", writer, "queue", policy, data=json.dumps(media))
         review = execute("author", "script", "-qec", f"{writer} review {policy} {review_id}",
                          "/dev/null", data="DENY\n")
+        assert "Moderation checked 1 inputs" in review and "violence" in review
         assert "Synthetic video analysis" in review and "Synthetic image analysis" in review, review[:1500]
         print("Verified private socket and both analysis results before human review.")
 
@@ -151,7 +160,7 @@ def main():
         writer_bridge.install(deployment["spec"]["template"]["spec"]["containers"], author)
         bridge = writer_bridge.Bridge()
         binding = bridge.routes["planner-0"]
-        execute("planner", writer, "serve-tunnel", policy, binding.replace(":manual", ":automatic"),
+        execute("planner", writer, "serve-tunnel", policy, binding.replace(":conditional", ":automatic"),
                 data="", fail=True)
         execute("author", writer, "serve-tunnel", policy, binding, data="", fail=True)
         page = {"tools": [{"name": "list_blocks"}]}
@@ -163,7 +172,7 @@ def main():
             assert "result" in response and not response["result"].get("isError"), response
             return response["result"]["structuredContent"]
 
-        assert call("get_edit_policy")["approval_mode"] == "manual"
+        assert call("get_edit_policy")["approval_mode"] == "conditional"
         assert call("list_edit_blocks", path="Plan.md")["revision"] == revision
         assert call("get_note_properties", path="Plan.md")["properties"] == {}
         assert not call("check_edit_conflicts", **request)["conflicts"]
@@ -179,7 +188,9 @@ def main():
         execute("author", writer, "desktop-review", policy,
                 data='{"vault":"Wrong","action":{"kind":"list"}}', fail=True)
         proposal = call("preview_edits", **request)["proposal_id"]
-        assert call("apply_edits", proposal_id=proposal)["status"] == "awaiting_approval"
+        queued = call("apply_edits", proposal_id=proposal)
+        assert queued["status"] == "awaiting_approval"
+        assert queued["approval_history"][-1]["simulation"] and queued["approval_history"][-1]["would_auto_approve"]
         assert call("list_edit_queue")["pending"][0]["proposal_id"] == proposal
         assert call("get_edit_status", proposal_id=proposal)["status"] == "awaiting_approval"
         assert execute("author", "cat", "/tmp/remote") == "## Tasks"

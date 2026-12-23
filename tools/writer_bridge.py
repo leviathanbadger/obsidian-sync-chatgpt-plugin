@@ -26,7 +26,7 @@ def validate(routes):
     for container, binding in routes.items():
         if (not re.fullmatch(r"planner-(0|[1-9][0-9]{0,3})", container)
                 or not isinstance(binding, str)
-                or not re.fullmatch(r"sha256:[0-9a-f]{64}:(manual|automatic)", binding)
+                or not re.fullmatch(r"sha256:[0-9a-f]{64}:(manual|automatic|conditional)", binding)
                 or binding.rsplit(":", 1)[0] in seen):
             raise ValueError("Invalid or ambiguous planner binding")
         seen.add(binding.rsplit(":", 1)[0])
@@ -50,7 +50,7 @@ def install(containers, image):
         temp.write(json.dumps({"routes": routes, "image": image}, sort_keys=True).encode())
     os.replace(temp.name, ROUTES)
     print(f"Enabled {len(routes)} tunnel planner(s), "
-          f"{sum(b.endswith(':automatic') for b in routes.values())} automatic.")
+          f"{sum(b.endswith(':automatic') for b in routes.values())} automatic, {sum(b.endswith(':conditional') for b in routes.values())} conditional.")
 
 
 def manifest():
@@ -134,7 +134,7 @@ def catalog(tools):
             schema["required"].append("vault")
         if name == "get_edit_status":
             item["description"] = ("Poll this tool with the original vault and proposal ID for the latest "
-                                   "diff, conflicts, approval and transfer status. Published still needs "
+                                   "diff, conflicts, approval_history, screening and transfer status. Published still needs "
                                    "verification. Uncertain requires operator attention. Never retry a save.")
         if "vault" not in item["inputSchema"]["required"]:
             raise ValueError("Unscoped planner tool")

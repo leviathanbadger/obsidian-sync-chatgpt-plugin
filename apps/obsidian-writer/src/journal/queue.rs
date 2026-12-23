@@ -37,7 +37,7 @@ pub struct QueuePage {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Summary {
-    /// At least one media item could not be analyzed and needs human inspection.
+    /// Content requires inspection due to a media warning, unavailable check or moderation flag.
     pub media_warning: bool,
     pub proposal_id: String,
     pub path: String,
@@ -51,7 +51,7 @@ pub struct Summary {
 
 impl Config {
     pub fn automatic(&self) -> bool {
-        self.approval.mode == ApprovalMode::Automatic
+        self.approval.mode != ApprovalMode::Manual && !self.approval.simulate
     }
 
     pub(super) fn expiration(&self, start: u64) -> Option<u64> {
@@ -90,7 +90,7 @@ impl Config {
             let r = record.receipt;
             if r.status.pending() {
                 items.push(Summary {
-                    media_warning: media::warned(&r.media_review),
+                    media_warning: r.review_warning(),
                     proposal_id: r.proposal_id,
                     path: record.batch.destination.path,
                     status: r.status,
@@ -133,7 +133,8 @@ impl Config {
             return Err("Strict or preview-only revision changed");
         }
         let (batch, resolution) = self.compile(request.clone())?;
-        let plan = self.plan(&batch)?;
+        let mut plan = self.plan(&batch)?;
+        self.check_screening(&record.receipt, &plan)?;
         if !media::matches(&plan.review, &record.receipt.media_review) {
             return Err("Review targets changed. Replan the batch");
         }
@@ -158,10 +159,21 @@ impl Config {
         if plan.before == plan.after {
             record.receipt.status = Status::Unchanged;
         }
+        if record
+            .batch
+            .operations
+            .iter()
+            .map(|o| o.effects())
+            .ne(batch.operations.iter().map(|o| o.effects()))
+        {
+            return Err("Effective operation changed. Replan the batch");
+        }
         record.batch = batch;
         record.receipt.resolution = resolution;
         record.receipt.conflicts = Conflict::skipped(&plan.preview);
-        record.receipt.preview = plan.preview;
+        std::mem::swap(&mut record.receipt.preview, &mut plan.preview);
+        record.receipt.preview_version += 1;
+        self.evaluate(record, Some(&plan), true);
         Ok(true)
     }
 
@@ -171,6 +183,9 @@ impl Config {
                 let mut record = self.lookup(&entry.proposal_id)?;
                 record.receipt.status = Status::AwaitingApproval;
                 record.receipt.preview_version += 1;
+                let plan = self.preflight(&record).ok();
+                self.evaluate(&mut record, plan.as_ref(), false);
+                record.receipt.approval_since = Some(record.receipt.preview_version);
                 self.save(&record)?;
             }
         }
@@ -194,7 +209,10 @@ impl Config {
                     record.receipt.conflicts = vec![Conflict::new(None, reason)];
                 }
             }
-            record.receipt.preview_version += 1;
+            if record.receipt.status == Status::Conflicted {
+                record.receipt.preview_version += 1;
+                record.receipt.approval_since = None;
+            }
             self.save(&record)?;
         }
         Ok(())

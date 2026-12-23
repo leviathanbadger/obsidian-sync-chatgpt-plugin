@@ -3,7 +3,9 @@ use crate::{is_markdown, visible_path};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod pattern;
+mod rules;
 pub use pattern::{matches_any, valid_pattern};
+pub use rules::*;
 
 pub fn default_properties() -> BTreeSet<String> {
     [
@@ -58,12 +60,26 @@ pub enum ApprovalMode {
     #[default]
     Manual,
     Automatic,
+    Conditional,
 }
 
-#[derive(Debug, Copy, Clone, Deserialize)]
+impl ApprovalMode {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Manual => "manual",
+            Self::Automatic => "automatic",
+            Self::Conditional => "conditional",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Approval {
     pub mode: ApprovalMode,
+    pub conditional: Option<Conditional>,
+    pub simulate: bool,
+    pub reapprove_after_rebase: bool,
     pub expiration_hours: u32,
     pub max_pending: usize,
     pub history_retention_days: u32,
@@ -74,6 +90,9 @@ impl Default for Approval {
     fn default() -> Self {
         Self {
             mode: ApprovalMode::Manual,
+            conditional: None,
+            simulate: false,
+            reapprove_after_rebase: false,
             expiration_hours: 168,
             max_pending: 100,
             history_retention_days: 30,
@@ -83,8 +102,13 @@ impl Default for Approval {
 }
 
 impl Approval {
-    pub fn valid(&self) -> bool {
-        self.expiration_hours <= 87600
+    pub fn valid(&self, moderation: &Moderation) -> bool {
+        (self.mode != ApprovalMode::Conditional || self.conditional.is_some())
+            && self
+                .conditional
+                .as_ref()
+                .is_none_or(|c| c.valid(moderation))
+            && self.expiration_hours <= 87600
             && (1..=1000).contains(&self.max_pending)
             && (1..=3650).contains(&self.history_retention_days)
             && (self.refresh_interval_seconds == 0
@@ -101,6 +125,8 @@ pub struct WritePolicy {
     pub tunnel: bool,
     #[serde(default)]
     pub media_review: MediaReview,
+    #[serde(default)]
+    pub moderation: Moderation,
     #[serde(default)]
     pub approval: Approval,
     #[serde(default)]
@@ -175,7 +201,12 @@ pub fn validate(
         if policy.media_review.allow_remote_images && !policy.media_review.images {
             return Err("allowRemoteImages requires image review");
         }
-        if !policy.approval.valid() {
+        if !policy.moderation.valid(policy.media_review) {
+            return Err(
+                "Invalid moderation settings. Video descriptions require mediaReview.videos",
+            );
+        }
+        if !policy.approval.valid(&policy.moderation) {
             return Err("Invalid approval queue settings");
         }
         if policy.enabled && policy.destinations.is_empty()
@@ -232,5 +263,82 @@ impl RemoteOrigin {
     /// Bind review to the configured route without exposing an internal IP in a receipt.
     pub fn fingerprint(&self) -> String {
         crate::content_revision(&format!("{}|{:?}", self.origin, self.private_address))
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Moderation {
+    pub enabled: bool,
+    pub provider: String,
+    pub model: String,
+    pub categories: BTreeSet<String>,
+    pub images: bool,
+    pub video_descriptions: bool,
+    pub inserted_text: bool,
+    pub classifier: Option<Classifier>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Classifier {
+    pub model: String,
+    pub prompt: String,
+}
+
+impl Default for Moderation {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            provider: "openai".into(),
+            model: "omni-moderation-latest".into(),
+            categories: Default::default(),
+            images: false,
+            video_descriptions: false,
+            inserted_text: false,
+            classifier: None,
+        }
+    }
+}
+
+pub const CATEGORIES: &[&str] = &[
+    "sexual",
+    "sexual/minors",
+    "harassment",
+    "harassment/threatening",
+    "hate",
+    "hate/threatening",
+    "illicit",
+    "illicit/violent",
+    "self-harm",
+    "self-harm/intent",
+    "self-harm/instructions",
+    "violence",
+    "violence/graphic",
+];
+
+impl Moderation {
+    pub fn valid(&self, review: MediaReview) -> bool {
+        self.provider == "openai"
+            && self.model == "omni-moderation-latest"
+            && self
+                .categories
+                .iter()
+                .all(|s| CATEGORIES.contains(&s.as_str()))
+            && self.classifier.as_ref().is_none_or(|c| {
+                !c.model.trim().is_empty()
+                    && c.model.len() <= 256
+                    && !c.prompt.trim().is_empty()
+                    && c.prompt.len() <= 8192
+            })
+            && (!self.enabled
+                || (self.images || self.inserted_text || self.video_descriptions)
+                    && (!self.video_descriptions || review.videos))
+    }
+    pub fn fingerprint(&self) -> String {
+        if !self.enabled {
+            return String::new();
+        }
+        crate::content_revision(&serde_json::to_string(self).expect("static moderation fields"))
     }
 }

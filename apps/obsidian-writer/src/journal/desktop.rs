@@ -54,7 +54,7 @@ impl Config {
                 let _guard = self.lock()?;
                 let record = self.lookup(&proposal_id)?;
                 json!({"path":record.batch.destination.path, "receipt":record.receipt,
-                    "media_warning":media::warned(&record.receipt.media_review)})
+                    "media_warning":record.receipt.review_warning()})
             }
             Action::Decide {
                 proposal_id,
@@ -64,7 +64,11 @@ impl Config {
             } => {
                 let result = self.review_checked(&proposal_id, |_, shown| {
                     // Never translate stale UI, cancel or transport failure into a denial.
-                    if shown.preview_version != preview_version || shown.status != status {
+                    if !shown.accepts_version(
+                        preview_version,
+                        self.approval.reapprove_after_rebase || matches!(decision, Decision::Deny),
+                    ) || shown.status != status
+                    {
                         return Err("Proposal changed. Inspect the current preview");
                     }
                     match decision {
@@ -158,5 +162,30 @@ mod tests {
         assert_eq!(cfg.status(&id).unwrap().status, Status::Conflicted);
         action["decision"] = json!("deny");
         assert_eq!(call(action)["status"], "denied");
+    }
+
+    #[test]
+    fn desktop_can_accept_equivalent_relocations_unless_strict() {
+        for strict in [false, true] {
+            let (_dir, mut cfg) = fixture();
+            cfg.approval.reapprove_after_rebase = strict;
+            let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+            let version = cfg.submit(&id).unwrap().preview_version;
+            std::fs::write(cfg.root.join("List.md"), "Intro\n\n## Tasks\n- [ ] Temp\n").unwrap();
+            cfg.reassess_pending().unwrap();
+            assert!(cfg.status(&id).unwrap().preview_version > version);
+            let decide = |decision: &str| {
+                cfg.desktop_review(&serde_json::to_vec(&json!({
+                "vault":cfg.vault, "action":{"kind":"decide","proposal_id":id,"preview_version":version,"status":"awaiting_approval","decision":decision}
+            })).unwrap()).unwrap()
+            };
+            assert!(decide("deny")["error"].is_string());
+            let reply = decide("approve");
+            assert_eq!(reply["error"].is_string(), strict, "{reply:?}");
+            assert_eq!(
+                cfg.status(&id).unwrap().status == Status::AwaitingApproval,
+                strict
+            );
+        }
     }
 }

@@ -26,8 +26,27 @@ vaults:
 #     # Failures require human review even with automatic approvals.
 #     mediaReview: {images: false, videos: false, allowRemoteImages: false}
 #     verificationWaitSeconds: 60
+#     moderation: # optional, requires Redis and the shared OpenAI key
+#       enabled: false
+#       images: true # screen validated raster bytes
+#       insertedText: false # send new and modified lines
+#       videoDescriptions: false # requires mediaReview.videos
+#       categories: [] # all supported categories
+#       # classifier: {model: gpt-4.1-mini, prompt: "Request review for visible credentials."} # paid
 #     approval:
-#       mode: manual # automatic publishes without a prompt unless media review warns
+#       mode: manual # manual, automatic, or conditional
+#       simulate: false # true keeps every submission manual while recording the decision
+#       reapproveAfterRebase: false
+#       conditional: # example used only in conditional mode
+#         default: manual
+#         rules:
+#           - name: Routine tasks
+#             operations: [create_task, complete_task]
+#             headingPath: [Tasks]
+#             action: automatic
+#           - name: Sensitive notes
+#             destinations: ["Private/**"]
+#             action: manual
 #       expirationHours: 168 # 0 keeps queued proposals indefinitely
 #       maxPending: 100
 #       historyRetentionDays: 30

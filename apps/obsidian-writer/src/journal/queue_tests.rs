@@ -41,16 +41,11 @@ fn approve_c_then_rebase_a_even_while_the_original_prompt_is_open() {
         );
         true
     });
-    assert!(stale.is_err());
+    assert_eq!(stale.unwrap().status, Status::SavedLocally);
     let receipt = cfg.status(&a).unwrap();
     assert!(receipt.resolution.rebased);
     assert_eq!(receipt.preview_version, 2);
-    assert_eq!(receipt.status, Status::AwaitingApproval);
-    assert_eq!(
-        receipt.preview.before_revision,
-        cfg.revision("List.md").unwrap()
-    );
-    cfg.review(&a, |_, _| true).unwrap();
+    assert_eq!(receipt.status, Status::SavedLocally);
     let result = fs::read_to_string(cfg.root.join("List.md")).unwrap();
     assert!(result.contains("other: true") && result.contains("[x] Temp"));
 }
@@ -208,6 +203,9 @@ fn manual_startup_demotes_unpublished_automatic_work() {
     let a = queued(&cfg, "backlog");
     cfg.approval.mode = ApprovalMode::Manual;
     cfg.demote_automatic().unwrap();
+    let r = cfg.status(&a).unwrap();
+    assert_eq!(r.last_assessment().unwrap().mode, "manual");
+    assert!(!r.accepts_version(1, false));
     assert_eq!(cfg.status(&a).unwrap().status, Status::AwaitingApproval);
     cfg.approval.mode = ApprovalMode::Automatic;
     assert!(!cfg.pump(false, false, |_| panic!()).unwrap());
@@ -271,4 +269,101 @@ fn cancel_is_terminal_and_never_undoes_a_save() {
     assert!(cfg.cancel(&id).is_err());
     cfg.pump(false, false, |_| panic!()).unwrap();
     assert!(cfg.cancel(&id).is_err());
+}
+
+#[test]
+fn rules_use_the_fallback_only_for_unmatched_effects_and_manual_wins() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+    "default":"automatic","rules":[
+        {"operations":["set_property"],"destinations":["**/*.md"],"action":"automatic"},
+        {"properties":["manual"],"name":"special","action":"manual"}
+    ]}}))
+    .unwrap();
+    assert!(cfg.approval.valid(&cfg.moderation));
+    let manual = queued(&cfg, "manual");
+    let r = cfg.status(&manual).unwrap();
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert_eq!(r.last_assessment().unwrap().reasons.len(), 2);
+    let mut req = request(&cfg);
+    req.operations.push(
+        serde_json::from_value(
+            json!({"op":"set_property","key":"manual","id":"prop","value":true}),
+        )
+        .unwrap(),
+    );
+    let id = cfg.preview(req).unwrap().proposal_id;
+    assert_eq!(cfg.submit(&id).unwrap().status, Status::AwaitingApproval);
+    let id = queued(&cfg, "ready");
+    assert_eq!(cfg.status(&id).unwrap().status, Status::Approved);
+    cfg.approval.conditional.as_mut().unwrap().rules.clear();
+    cfg.approval.simulate = true;
+    let simulated = queued(&cfg, "other");
+    let r = cfg.status(&simulated).unwrap();
+    assert!(r.last_assessment().unwrap().would_auto_approve);
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert!(!cfg.pump(false, false, |_| panic!()).unwrap());
+    cfg.approval.simulate = false;
+    cfg.approval.conditional.as_mut().unwrap().default =
+        obsidian_vaults::write_policy::Action::Manual;
+    cfg.pump(false, false, |_| panic!()).unwrap();
+    assert_eq!(cfg.status(&id).unwrap().status, Status::AwaitingApproval);
+}
+
+#[test]
+fn conditional_checks_every_operation_and_heading() {
+    for (heading, expected) in [
+        ("Tasks", Status::Approved),
+        ("Other", Status::AwaitingApproval),
+    ] {
+        let (_base, mut cfg) = fixture();
+        cfg.approval=serde_json::from_value(json!({"mode":"conditional","conditional":{
+            "default":"manual","rules":[{"operations":["copy_task","complete_task"],"headingPath":[heading],"action":"automatic"}]
+        }})).unwrap();
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        let r = cfg.submit(&id).unwrap();
+        assert_eq!(r.status, expected, "{:?}", r.approval_history);
+    }
+}
+
+#[test]
+fn automatic_relocation_can_be_sent_to_a_person() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.approval.reapprove_after_rebase = true;
+    let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    fs::write(
+        cfg.root.join("List.md"),
+        "New intro\n\n## Tasks\n- [ ] Temp\n",
+    )
+    .unwrap();
+    cfg.pump(false, false, |_| panic!()).unwrap();
+    let r = cfg.status(&id).unwrap();
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert!(!r.accepts_version(1, false));
+    assert!(!r.last_assessment().unwrap().would_auto_approve);
+}
+
+#[test]
+fn deletion_on_completion_is_classified_as_a_removal() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+        "default":"automatic","rules":[{"operations":["remove_task"],"action":"manual"}]
+    }}))
+    .unwrap();
+    fs::write(
+        cfg.root.join("List.md"),
+        "## Tasks\n- [ ] Temp [onCompletion:: delete]\n",
+    )
+    .unwrap();
+    let page = crate::tests::blocks(&cfg, "List.md");
+    let target = &page.blocks[2];
+    let edit=serde_json::from_value(json!({"vault":"sample","idempotency_key":"remove",
+        "destination":{"path":"List.md","revision":page.revision},
+        "operations":[{"id":"finish","op":"update_task","target":{"block_ref":target.block_ref,"content_hash":target.content_hash},"expected_marker":" ","marker":"x"}]})).unwrap();
+    let id = cfg.preview(edit).unwrap().proposal_id;
+    let r = cfg.submit(&id).unwrap();
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert!(r.last_assessment().unwrap().reasons[0].contains("remove_task"));
 }

@@ -169,9 +169,34 @@
               "exclusions": { "type": "array", "uniqueItems": true,
                 "items": { "type": "string", "minLength": 1, "maxLength": 4096 } },
               "approval": {
+                "if":{"required":["mode"],"properties":{"mode":{"const":"conditional"}}},
+                "then":{"required":["conditional"]},
                 "type": "object", "additionalProperties": false,
                 "properties": {
-                  "mode": { "enum": ["manual", "automatic"] },
+                  "mode": { "enum": ["manual", "automatic", "conditional"] },
+                  "simulate": {"type":"boolean"},
+                  "reapproveAfterRebase": {"type":"boolean"},
+                  "conditional": {
+                    "type":"object","additionalProperties":false,"required":["default","rules"],
+                    "properties":{
+                      "default":{"enum":["manual","automatic"]},
+                      "rules":{"type":"array","maxItems":128,"items":{
+                        "type":"object","additionalProperties":false,"required":["action"],
+                        "properties":{
+                          "action":{"enum":["manual","automatic"]},
+                          "name":{"type":"string","minLength":1,"maxLength":80},
+                          "operations":{"type":"array","minItems":1,"items":{"enum":["create_task", "copy_task", "update_task", "complete_task", "move_task", "remove_task", "ensure_section", "move_section", "update_section", "insert_block", "move_block", "update_block", "remove_block", "merge_lists", "split_list", "patch", "undo", "set_property", "remove_property", "rename_property", "add_property_value", "remove_property_value", "add_tag", "remove_tag", "rename_tag", "add_alias", "remove_alias", "rename_alias"]}},
+                          "destinations":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"string","minLength":1}},
+                          "properties":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string","minLength":1}},
+                          "headingPath":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","minLength":1}},
+                          "moderation":{"type":"object","additionalProperties":false,"minProperties":1,"properties":{
+                            "flagged":{"type":"boolean"},"unavailable":{"type":"boolean"},
+                            "categories":{"type":"array","minItems":1,"items":{"type":"string","minLength":1}}
+                          }}
+                        }
+                      }}
+                    }
+                  },
                   "expirationHours": { "type": "integer", "minimum": 0, "maximum": 87600 },
                   "maxPending": { "type": "integer", "minimum": 1, "maximum": 1000 },
                   "historyRetentionDays": { "type": "integer", "minimum": 1, "maximum": 3650 },
@@ -179,6 +204,22 @@
                 }
               },
               "excludeTemplates": { "type": "boolean" },
+              "moderation": {
+                "type":"object", "additionalProperties":false,
+                "properties":{
+                  "enabled":{"type":"boolean"},
+                  "provider":{"const":"openai"},
+                  "model":{"const":"omni-moderation-latest"},
+                  "images":{"type":"boolean"},
+                  "videoDescriptions":{"type":"boolean"},
+                  "insertedText":{"type":"boolean"},
+                  "categories":{"type":"array","uniqueItems":true,"items":{"enum":["sexual","sexual/minors","harassment","harassment/threatening","hate","hate/threatening","illicit","illicit/violent","self-harm","self-harm/intent","self-harm/instructions","violence","violence/graphic"]}},
+                  "classifier":{"type":"object","additionalProperties":false,"required":["model","prompt"],"properties":{
+                    "model":{"type":"string","minLength":1,"maxLength":256},
+                    "prompt":{"type":"string","minLength":1,"maxLength":8192}
+                  }}
+                }
+              },
               "mediaReview": {
                 "type": "object", "additionalProperties": false,
                 "properties": {

@@ -166,6 +166,15 @@ def validate_chart(cli, vaults):
         assert exposed.count("OBSIDIAN_WRITER_TUNNEL") == 1
         planner = exposed.split("- name: planner-0", 1)[1].split("securityContext:", 1)[0]
         assert "OBSIDIAN_WRITER_TUNNEL" in planner and f"sha256:{digest}:{mode}" in planner
+    conditional = {"mode":"conditional", "simulate":True, "reapproveAfterRebase":False,
+                   "conditional":{"default":"automatic","rules":[{"operations":["remove_task"],"action":"manual"}]}}
+    moderated = writer_manifest(dict(writes,tunnel=True,approval=conditional,
+                                moderation={"enabled":True,"images":True,"insertedText":True}))
+    assert f"sha256:{digest}:conditional" in moderated
+    assert "reviewer-0" in moderated and moderated.count("mountPath: /run/obsidian-openai")==1
+    assert "openaiApiKeyFile:" in moderated and "imageAnalysis:" not in moderated
+    for bad in ({"enabled":True},{"enabled":True,"videoDescriptions":True},{"categories":["made-up"]}):
+        assert render([dict(first,writes=dict(writes,moderation=bad))])!=0
     assert '"allowedProperties"' not in manifest
     for names in ([], ["tags", "status", "review"]):
         expected = json.dumps(names, separators=(",", ":"))

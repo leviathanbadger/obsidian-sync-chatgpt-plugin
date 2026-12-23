@@ -7,7 +7,8 @@ See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
 [queued Headless writes](docs/headless-writer.md). The separate writer
 defaults to [manual approval](docs/headless-writer.md#approval-queue) and
-also supports [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
+supports [conditional approvals and moderation](docs/headless-writer.md#conditional-approval)
+as well as [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
 The [private tunnel can expose nine planner tools](docs/headless-writer.md#tunnel-access)
 with a separate opt-in for each writable vault.
 The reader indexes local files and can report observations from an independent Sync worker.

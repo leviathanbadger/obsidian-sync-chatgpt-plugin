@@ -76,7 +76,7 @@ impl Verifier {
         if let Some(path) = &raster.path {
             self.digests.insert(path.clone(), raster.digest);
         }
-        if cfg.media_review.images {
+        if cfg.media_review.images || (cfg.moderation.enabled && cfg.moderation.images) {
             self.review.insert(raster.subject(), Some(target.clone()));
         }
         Ok(())

@@ -1,4 +1,6 @@
 mod client;
+mod moderation;
+pub use moderation::Moderator;
 #[cfg(test)]
 mod tests;
 

@@ -17,6 +17,7 @@ fn edit(cfg: &Config, text: &str) -> Request {
 
 fn ready(description: &str) -> Outcome {
     Outcome::Ready {
+        moderation: None,
         metadata: None,
         description: description.into(),
     }
@@ -52,6 +53,7 @@ fn analyzes_before_queueing_without_blocking_other_work_or_repeating_calls() {
             assert!(cfg.queued().unwrap().is_empty());
             assert_eq!(cfg.status(&id).unwrap().status, Status::Preview);
             match job {
+                Job::Text { .. } => panic!(),
                 Job::Image { mime, base64 } => {
                     assert_eq!(mime, "image/png");
                     assert_eq!(base64, PNG);
@@ -342,6 +344,7 @@ fn private_images_and_provider_failures_never_auto_approve() {
                     }
                 } else {
                     Outcome::Ready {
+                        moderation: None,
                         description: "Black square".into(),
                         metadata,
                     }
@@ -358,5 +361,111 @@ fn private_images_and_provider_failures_never_auto_approve() {
         );
         assert_eq!(r.media_review[0].analysis.metadata().unwrap().width, 1);
         assert_eq!(media::warned(&r.media_review), private || failed);
+    }
+}
+
+#[test]
+fn moderate_rasters_without_paid_captions_and_filter_new_lines() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.moderation.enabled = true;
+    cfg.moderation.images = true;
+    cfg.moderation.inserted_text = true;
+    let id = cfg
+        .preview(edit(
+            &cfg,
+            &format!("New ![map](data:image/png;base64,{PNG})"),
+        ))
+        .unwrap()
+        .proposal_id;
+    let mut calls = 0;
+    let receipt = cfg
+        .submit_with(&id, |job| {
+            calls += 1;
+            let labels = match job {
+                Job::Image { base64, .. } => {
+                    assert_eq!(base64, PNG);
+                    vec!["violence".to_string()]
+                }
+                Job::Text { text } => {
+                    assert!(text.contains("New") && !text.contains("Temp"));
+                    vec![]
+                }
+                _ => panic!(),
+            };
+            Ok(vec![Outcome::Ready {
+                description: "Checked".into(),
+                metadata: None,
+                moderation: Some(labels.into_iter().collect()),
+            }])
+        })
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(receipt.screening.checked, 2);
+    assert!(receipt.screening.categories.contains("violence"));
+    assert_eq!(receipt.status, Status::AwaitingApproval);
+    assert!(receipt.review_warning());
+}
+
+#[test]
+fn failed_moderation_and_midflight_cancellation_never_autopublish() {
+    for cancel in [true, false] {
+        let (_base, mut cfg) = fixture();
+        cfg.approval.mode = ApprovalMode::Automatic;
+        cfg.moderation.enabled = true;
+        cfg.moderation.inserted_text = true;
+        let id = cfg.preview(edit(&cfg, "Check this")).unwrap().proposal_id;
+        let receipt = cfg
+            .submit_with(&id, |_| {
+                if cancel {
+                    cfg.cancel(&id).unwrap();
+                }
+                Err(std::io::ErrorKind::TimedOut.into())
+            })
+            .unwrap();
+        assert_eq!(
+            receipt.status,
+            if cancel {
+                Status::Cancelled
+            } else {
+                Status::AwaitingApproval
+            }
+        );
+        assert_eq!(receipt.screening.unavailable, !cancel);
+        assert!(!cfg.pump(false, false, |_| panic!()).unwrap());
+    }
+}
+
+#[test]
+fn a_clean_moderation_rule_requires_an_actual_check_and_never_overrides_warnings() {
+    for (checked, flagged, expected) in [
+        (false, false, Status::AwaitingApproval),
+        (true, false, Status::Approved),
+        (true, true, Status::AwaitingApproval),
+    ] {
+        let (_base, mut cfg) = fixture();
+        cfg.moderation.enabled = true;
+        cfg.moderation.images = true;
+        cfg.moderation.inserted_text = checked;
+        cfg.approval=serde_json::from_value(json!({"mode":"conditional","conditional":{
+            "default":"manual","rules":[{"action":"automatic","moderation":{"flagged":false,"unavailable":false}}]
+        }})).unwrap();
+        let id = cfg.preview(edit(&cfg, "Review text")).unwrap().proposal_id;
+        let r = cfg
+            .submit_with(&id, |job| {
+                assert!(matches!(job, Job::Text { .. }));
+                Ok(vec![Outcome::Ready {
+                    description: "Checked".into(),
+                    metadata: None,
+                    moderation: Some(
+                        flagged
+                            .then(|| "violence".to_string())
+                            .into_iter()
+                            .collect(),
+                    ),
+                }])
+            })
+            .unwrap();
+        assert_eq!(r.status, expected);
     }
 }

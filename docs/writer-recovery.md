@@ -15,7 +15,7 @@ any manual reconciliation.
 | --- | --- |
 | A preview fails | Run `check_edit_conflicts` with the original batch. It diagnoses independent operations without issuing a proposal. |
 | A note changes before review | Read `get_edit_status`. For an eligible semantic proposal call `rebase_edits` with the original `proposal_id` and a fresh `idempotency_key`. |
-| A task disappeared, moved ambiguously or changed materially | Refresh `list_blocks`, verify the intended target and construct a new request. Never guess the closest line. |
+| A task disappeared, moved ambiguously or changed materially | Withdraw any unapproved proposal with `cancel_edits`. Refresh `list_blocks`, verify the intended target and construct a new request. Never guess the closest line. |
 | A field conflicts | Use `get_note_properties` to compare the current value to the intended change. |
 | An exact patch is stale | Reread the note and construct a new patch. Stale patches never relocate. |
 | Save outcome uncertain | Check the historical receipt. Stop retries and reconcile the journal. |

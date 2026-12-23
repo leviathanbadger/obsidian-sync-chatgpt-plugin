@@ -11,6 +11,7 @@ data:
     {{- $names := dict }}
     {{- $headless := list }}
     {{- $analysis := dict }}
+    {{- $moderation := false }}
     {{- $videos := dict }}
     {{- $gemini := dict }}
     {{- $remote := dict }}
@@ -24,6 +25,11 @@ data:
     {{- if and .writes.mediaReview .writes.mediaReview.allowRemoteImages (or (not .writes.mediaReview.images) (not .remoteImages)) }}{{ fail "allowRemoteImages requires mediaReview.images and remoteImages on the same vault" }}{{ end }}
     {{- if and .writes.mediaReview .writes.mediaReview.images (not .imageAnalysis) }}{{ fail "Image review requires imageAnalysis on the same vault" }}{{ end }}
     {{- if and .writes.mediaReview .writes.mediaReview.videos (not .videoAnalysis) }}{{ fail "Video review requires videoAnalysis on the same vault" }}{{ end }}
+    {{- if and .writes.moderation .writes.moderation.enabled }}
+    {{- $moderation = true }}
+    {{- if not (or .writes.moderation.images .writes.moderation.videoDescriptions .writes.moderation.insertedText) }}{{ fail "Choose at least one moderation input" }}{{ end }}
+    {{- if and .writes.moderation.videoDescriptions (not (and .writes.mediaReview .writes.mediaReview.videos)) }}{{ fail "Video moderation requires video review" }}{{ end }}
+    {{- end }}
     {{- $level := 0 }}
     {{- range .writes.headingLevels }}
     {{- if le (int .) $level }}{{ fail "headingLevels must be strictly increasing" }}{{ end }}
@@ -100,8 +106,10 @@ data:
     youtubeApiKeyFile: /run/obsidian-youtube/apiKey
     videoMetadata: {{ $videos | toJson }}
     {{- end }}
+    {{- if or $analysis $moderation }}
+    openaiApiKeyFile: /run/obsidian-openai/apiKey
+    {{- end }}
     {{- if $analysis }}
     invalidateImageCacheOnSettingsChange: {{ .Values.invalidateImageCacheOnSettingsChange }}
-    openaiApiKeyFile: /run/obsidian-openai/apiKey
     imageAnalysis: {{ $analysis | toJson }}
     {{- end }}

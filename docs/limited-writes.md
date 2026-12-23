@@ -111,6 +111,9 @@ directory. Give only trusted local clients the process handles. Check
    request returns the historical receipt, including `saved_locally` or
    `denied`. A different payload needs a new key. No Sync or indexing
    confirmation is available in the offline prototype.
+5. Use `cancel_edits` with `proposal_id` to withdraw a preview, pending
+   manual review or conflict. A cancelled ID stays cancelled. Replan with
+   a new idempotency key. Approved changes cannot be withdrawn.
 
 The prototype edits the locked existing file in place, without creating
 a missing note. This is **not crash-atomic**. Unix file locks are advisory.
@@ -140,7 +143,7 @@ replacing a checkbox inside one or changing which rows are protected fails.
 This covers template expressions (`<% ... %>` and `{{ ... }}`), Obsidian comments,
 code including Dataview, math, HTML, reference definitions, unsafe links and
 unsupported embeds. These checks apply to grouped edits, task copies, rebases,
-final cleanup and publication in either approval mode. Undo compares protected
+final cleanup and publication in all approval modes. Undo compares protected
 text in order and checks restored properties and images against current policy.
 A best-effort operation may be skipped. A failed final check rejects the batch.
 These checks cannot predict what every third-party plugin does with ordinary
@@ -179,7 +182,7 @@ authenticated operator access through Kubernetes exec starts the planner.
 The optional [tunnel bridge](headless-writer.md#tunnel-access) offers nine
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.
 The dedicated author owns the isolated writable replica, serializes Sync
-and edits, and defaults to human approval of the exact diff. Never grant
+and edits, and defaults to human approval of the planned operations. Never grant
 agents general exec access. A paired desktop companion using Obsidian's
 [Vault API](https://docs.obsidian.md/Plugins/Vault) remains a future option.
 Never run Headless against the desktop directory.
@@ -255,7 +258,7 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   diff but requires a fresh preview against current revisions before queuing.
   `resolution` reports the original and resolved revisions and per-selector
   locations. The queue refreshes safe proposals in place and increments
-  `preview_version`. Manual approval binds to that exact preview. Use `rebase_edits`
+  `preview_version`. Safe relocations can retain approval unless `reapproveAfterRebase` is enabled. Use `rebase_edits`
   to reuse an eligible semantic request with fresh approval.
 - Discovery retains structural fingerprints and coordinates in private
   state for up to one hour of reuse, bounded to 32 snapshots and 32 MiB.
@@ -357,7 +360,7 @@ can return unchanged. Adding a list item, tag or alias can retain concurrent
 appends if the original array remains an exact prefix. Other concurrent
 changes to the target, either end of a rename or an alternate spelling
 block the operation. With `best_effort`, check skipped operations in the
-receipt. Manual approval applies only to the displayed version.
+receipt. See [approval and relocation](headless-writer.md#approval-queue) for version checks.
 
 ### Paragraphs and task lists
 

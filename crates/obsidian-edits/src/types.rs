@@ -298,3 +298,72 @@ pub struct Preview {
     pub removed: String,
     pub inserted: String,
 }
+
+impl Operation {
+    /// Original location for approval rules. The outcome gives the new location.
+    pub fn original_line(&self) -> Option<usize> {
+        match self {
+            Self::Block { action, .. } => action.span().map(|s| *s.start()),
+            Self::Patch { start_line, .. } => Some(*start_line),
+            Self::UpdateSection { heading_line, .. } | Self::MoveSection { heading_line, .. } => {
+                *heading_line
+            }
+            _ => self.edited_line(),
+        }
+    }
+
+    /// Effective permissions after compilation, including implicit deletion.
+    pub fn effects(&self) -> Vec<&'static str> {
+        use crate::{
+            blocks::Action as Block,
+            metadata::{Action as Field, Change},
+        };
+        vec![match self {
+            Self::Skipped { .. } => return vec![],
+            Self::CreateTask { .. } => "create_task",
+            Self::CopyTask { .. } => "copy_task",
+            Self::RemoveTask { .. } => "remove_task",
+            Self::MoveTask { .. } => "move_task",
+            Self::UpdateTask {
+                marker: Some('x' | 'X'),
+                expected_marker,
+                text,
+                position,
+                ..
+            } if !matches!(expected_marker, Some('x' | 'X')) => {
+                if text.is_some() || position.is_some() {
+                    return vec!["complete_task", "update_task"];
+                }
+                "complete_task"
+            }
+            Self::UpdateTask { .. } => "update_task",
+            Self::EnsureSection { .. } => "ensure_section",
+            Self::UpdateSection { .. } => "update_section",
+            Self::MoveSection { .. } => "move_section",
+            Self::Patch { .. } => "patch",
+            Self::Block { action, .. } => match action.as_ref() {
+                Block::Insert { .. } => "insert_block",
+                Block::Update { .. } => "update_block",
+                Block::Remove { .. } => "remove_block",
+                Block::Move { .. } => "move_block",
+                Block::Split { .. } => "split_list",
+                Block::Merge { .. } => "merge_lists",
+            },
+            Self::Metadata { action, .. } => match action {
+                Field::Set { .. } => "set_property",
+                Field::Remove { .. } => "remove_property",
+                Field::Rename { .. } => "rename_property",
+                Field::List { add: true, .. } => "add_property_value",
+                Field::List { add: false, .. } => "remove_property_value",
+                Field::Names { tags, edit } => match (tags, edit) {
+                    (true, Change::Add(_)) => "add_tag",
+                    (true, Change::Remove(_)) => "remove_tag",
+                    (true, Change::Rename(..)) => "rename_tag",
+                    (false, Change::Add(_)) => "add_alias",
+                    (false, Change::Remove(_)) => "remove_alias",
+                    (false, Change::Rename(..)) => "rename_alias",
+                },
+            },
+        }]
+    }
+}

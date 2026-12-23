@@ -1,4 +1,5 @@
 //! Persist proposals independently. Only the author can serialize a save and Sync publication.
+mod approval;
 mod desktop;
 mod notifications;
 use crate::media;
@@ -97,6 +98,12 @@ pub struct Receipt {
     /// in automatic mode. Descriptions are untrusted, not safety verdicts.
     #[serde(default)]
     pub media_review: Vec<media::Review>,
+    #[serde(default)]
+    pub approval_history: Vec<approval::Assessment>,
+    #[serde(default)]
+    pub screening: approval::Screening,
+    #[serde(default)]
+    pub approval_since: Option<u64>,
     pub preview: Preview,
 }
 
@@ -279,6 +286,9 @@ impl Config {
             expires_at_unix: self.preview_expiry()?,
             queued_at_unix_ms: None,
             preview_version: 1,
+            approval_history: vec![],
+            screening: Default::default(),
+            approval_since: None,
             resolution,
             media_review: media::pending(&plan.review),
             preview: plan.preview,
@@ -416,7 +426,7 @@ impl Config {
     fn submit_with(
         &self,
         id: &str,
-        send: impl FnMut(obsidian_review::Request) -> std::io::Result<Vec<obsidian_review::Outcome>>,
+        mut send: impl FnMut(obsidian_review::Request) -> std::io::Result<Vec<obsidian_review::Outcome>>,
     ) -> Result<Receipt> {
         let mut guard = self.lock()?;
         let mut record = self.lookup(id)?;
@@ -424,22 +434,39 @@ impl Config {
             return Ok(record.receipt);
         }
         let mut pending = self.check_submission(&record)?;
-        if !record.receipt.media_review.is_empty() || !self.media_review.disabled() {
-            let plan = self.preflight(&record)?;
-            if !plan.review.is_empty() {
-                // Serialize paid work per vault without blocking refresh, review
-                // or non-media submissions. A process exit releases this lock.
+        let mut plan = if self.moderation.enabled
+            || !record.receipt.media_review.is_empty()
+            || !self.media_review.disabled()
+            || self.approval.mode == obsidian_vaults::write_policy::ApprovalMode::Conditional
+        {
+            Some(self.preflight(&record)?)
+        } else {
+            None
+        };
+        if let Some(input) = &plan {
+            let text = self.inserted(input);
+            record.receipt.screening.settings = self.moderation.fingerprint();
+            if !input.review.is_empty() || text.is_some() {
+                // Do not hold the author lock across provider calls. A concurrent
+                // cancellation is terminal even if a provider returns successfully.
                 let _review_lock = self.lock_file("media-review.lock")?;
                 drop(guard);
-                let report = media::run(self, &record.batch.destination.path, &plan.review, send)?;
+                let report = media::run(
+                    self,
+                    &record.batch.destination.path,
+                    &input.review,
+                    &mut send,
+                )?;
+                let screening = self.screen(&report, text, send);
                 guard = self.lock()?;
                 record = self.lookup(id)?;
                 if record.receipt.status != Status::Preview {
                     return Ok(record.receipt);
                 }
                 pending = self.check_submission(&record)?;
-                self.preflight(&record)?;
+                plan = Some(self.preflight(&record)?);
                 record.receipt.media_review = report;
+                record.receipt.screening = screening;
             }
         }
         if !media::complete(&record.receipt.media_review) {
@@ -456,7 +483,11 @@ impl Config {
             .saturating_add(1);
         record.receipt.queued_at_unix_ms = Some(at.max(next));
         record.receipt.expires_at_unix = self.expiration(now()?);
-        record.receipt.status = if self.automatic() && !media::warned(&record.receipt.media_review)
+        self.evaluate(&mut record, plan.as_ref(), false);
+        record.receipt.status = if record
+            .receipt
+            .last_assessment()
+            .is_some_and(approval::Assessment::automatic)
         {
             Status::Approved
         } else {
@@ -521,7 +552,10 @@ impl Config {
             return Ok(record.receipt);
         }
         if record.receipt.status != shown.receipt.status
-            || record.receipt.preview_version != shown.receipt.preview_version
+            || !record.receipt.accepts_version(
+                shown.receipt.preview_version,
+                !accepted || self.approval.reapprove_after_rebase,
+            )
         {
             return Err("Proposal changed. Inspect the current preview");
         }
@@ -540,7 +574,10 @@ impl Config {
         self.reassess_pending()?;
         let current = self.lookup(id)?;
         if current.receipt.status != Status::AwaitingApproval
-            || current.receipt.preview_version != shown.receipt.preview_version
+            || !current.receipt.accepts_version(
+                shown.receipt.preview_version,
+                self.approval.reapprove_after_rebase,
+            )
         {
             return Err("Inputs changed. Inspect the updated proposal before approving");
         }
@@ -561,6 +598,9 @@ impl Config {
         {
             return Err("Input identity or proposed edit changed");
         }
+        if record.receipt.status != Status::Preview {
+            self.check_screening(&record.receipt, &plan)?;
+        }
         Ok(plan)
     }
 
@@ -571,7 +611,6 @@ impl Config {
         sync: bool,
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
-        let id = &record.receipt.proposal_id;
         if !media::complete(&record.receipt.media_review)
             || (record.receipt.status == Status::Approved
                 && media::warned(&record.receipt.media_review))
@@ -591,6 +630,14 @@ impl Config {
                 return Err(reason);
             }
         };
+        if record.receipt.status == Status::Approved {
+            self.evaluate(&mut record, Some(&plan), false);
+            if record.receipt.status != Status::Approved {
+                self.save(&record)?;
+                return Ok(record.receipt);
+            }
+        }
+        let id = &record.receipt.proposal_id;
         let path = &record.batch.destination.path;
         let mut file = self.locked_destination(path, &plan.identities[path])?;
         if read(&file)? != plan.before || record.receipt.expired(now()?) {

@@ -34,6 +34,10 @@ pub struct PolicyReport {
     pub allow_patches: bool,
     /// Apply sends new and replaced raster bytes for analysis before approval.
     pub review_images: bool,
+    pub moderate_images: bool,
+    pub moderate_video_descriptions: bool,
+    pub moderate_inserted_text: bool,
+    pub paid_classifier: bool,
     /// Allowlisted raster URLs only. Pinned private hosts always require human review.
     pub allow_remote_images: bool,
     /// Distinct images sent per edit batch. Excess items require human inspection.
@@ -47,8 +51,13 @@ pub struct PolicyReport {
     /// Settings available in the last pull. Missing settings cannot protect custom paths.
     pub template_settings_found: Vec<&'static str>,
     pub can_queue: bool,
+    /// True if ALL submissions need a human. False allows unattended publication
+    /// but some requests can still require review. Inspect the submission receipt.
     pub requires_operator_approval: bool,
     pub approval_mode: &'static str,
+    pub simulation: bool,
+    pub reapprove_after_rebase: bool,
+    pub conditional_default: Option<&'static str>,
     pub expiration_hours: u32,
     pub max_pending: usize,
     pub history_retention_days: u32,
@@ -117,6 +126,11 @@ impl Config {
             path: query.path,
             allow_patches: self.allow_patches,
             review_images: self.media_review.images,
+            moderate_images: self.moderation.enabled && self.moderation.images,
+            moderate_video_descriptions: self.moderation.enabled
+                && self.moderation.video_descriptions,
+            moderate_inserted_text: self.moderation.enabled && self.moderation.inserted_text,
+            paid_classifier: self.moderation.enabled && self.moderation.classifier.is_some(),
             allow_remote_images: self.media_review.allow_remote_images,
             review_image_limit: if self.media_review.images {
                 self.review_image_limit
@@ -139,11 +153,13 @@ impl Config {
             .collect(),
             can_queue: self.headless || self.allow_offline_writes,
             requires_operator_approval: !self.automatic(),
-            approval_mode: if self.automatic() {
-                "automatic"
-            } else {
-                "manual"
-            },
+            approval_mode: self.approval.mode.name(),
+            simulation: self.approval.simulate,
+            reapprove_after_rebase: self.approval.reapprove_after_rebase,
+            conditional_default: self.approval.conditional.as_ref().map(|c| match c.default {
+                obsidian_vaults::write_policy::Action::Automatic => "automatic",
+                _ => "manual",
+            }),
             expiration_hours: self.approval.expiration_hours,
             max_pending: self.approval.max_pending,
             history_retention_days: self.approval.history_retention_days,
@@ -155,7 +171,7 @@ impl Config {
                 "Insert up to eight distinct existing vault PNG, JPEG, GIF or WebP files by exact root or note-relative path, or base64 image data URIs up to 16 KiB. Use ![[path.png]] or ![alt](path.png).",
                 "With review_videos, use ![](https://www.youtube.com/watch?v=VIDEO_ID) or ![](https://youtu.be/VIDEO_ID) without extra parameters. No HTML.",
                 "Review runs only on submission. Provider failures and budget limits require explicit human approval even in automatic mode.",
-                "Access is rechecked before saving. In automatic mode apply_edits authorizes publication without a human prompt.",
+                "Access is rechecked before saving. In automatic or conditional mode apply_edits can authorize unattended publication. Simulation always requires human approval. See approval_history and screening on submission.",
             ],
         })
     }

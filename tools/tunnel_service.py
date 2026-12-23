@@ -259,7 +259,7 @@ def main():
         routes, _ = writer_bridge.manifest()
         if routes:
             print(f"Configured tunnel planners: {len(routes)} "
-                  f"({sum(b.endswith(':automatic') for b in routes.values())} automatic)")
+                  f"({sum(b.endswith(':automatic') for b in routes.values())} automatic, {sum(b.endswith(':conditional') for b in routes.values())} conditional)")
         import gateway_schema
         gateway_schema.report(reader_tools)
 
