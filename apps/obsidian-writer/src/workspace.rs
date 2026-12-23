@@ -1,4 +1,4 @@
-//! Operator-supplied paths only. MCP requests can select exact allowlisted
+//! Operator-supplied policy only. MCP requests can select concrete authorized
 //! Markdown files but cannot supply a filesystem root or state path.
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
@@ -6,7 +6,7 @@ use obsidian_edits::{Batch, Operation, Preview, Result};
 use obsidian_fs::{open_child, open_file, open_root, regular_file};
 use obsidian_vaults::{
     content_revision,
-    write_policy::{self, WritePolicy, approved_path},
+    write_policy::{self, WritePolicy, valid_pattern},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -15,6 +15,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+
+fn is_true(value: &bool) -> bool {
+    *value
+}
 
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -29,6 +33,13 @@ pub struct Config {
     pub destinations: BTreeSet<String>,
     #[serde(default)]
     pub sources: BTreeSet<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub exclusions: BTreeSet<String>,
+    #[serde(
+        default = "write_policy::default_exclude_templates",
+        skip_serializing_if = "is_true"
+    )]
+    pub exclude_templates: bool,
     #[serde(default)]
     pub heading_levels: Vec<u8>,
     #[serde(default)]
@@ -71,6 +82,8 @@ impl Deployment {
             state: "/private/journal".into(),
             destinations: policy.destinations,
             sources: policy.sources,
+            exclusions: policy.exclusions,
+            exclude_templates: policy.exclude_templates,
             heading_levels: policy.heading_levels,
             allow_patches: policy.allow_patches,
             allow_offline_writes: false,
@@ -121,7 +134,8 @@ impl Config {
                 .sources
                 .iter()
                 .chain(&config.destinations)
-                .all(|p| approved_path(p))
+                .all(|p| valid_pattern(p, false))
+            || !config.exclusions.iter().all(|p| valid_pattern(p, true))
             || config.heading_levels.len() > 6
             || config.heading_levels.iter().any(|v| !(1..=6).contains(v))
             || config.heading_levels.windows(2).any(|v| v[0] >= v[1])
@@ -186,9 +200,7 @@ impl Config {
         self.snapshot_at(&self.root, path)
     }
     fn snapshot_at(&self, root: &Path, path: &str) -> Result<(String, Identity)> {
-        if !approved_path(path)
-            || !(self.destinations.contains(path) || self.sources.contains(path))
-        {
+        if !self.access(path)?.source {
             return Err("Path outside operator policy");
         }
         let dir = Self::parent(root, path)?;
@@ -213,7 +225,7 @@ impl Config {
             return Err("Patches disabled by writer policy (allow_patches)");
         }
         let path = &batch.destination.path;
-        if batch.vault != self.vault || !self.destinations.contains(path) {
+        if batch.vault != self.vault || !self.access(path)?.destination {
             return Err("Destination outside operator policy");
         }
         let (before, identity) = self.snapshot(path)?;
@@ -239,10 +251,7 @@ impl Config {
 
     // Only reachable from terminal review. Open without creating or truncating.
     pub fn locked_destination(&self, path: &str, identity: &Identity) -> Result<File> {
-        if !(self.allow_offline_writes || self.headless)
-            || !self.destinations.contains(path)
-            || !approved_path(path)
-        {
+        if !(self.allow_offline_writes || self.headless) || !self.access(path)?.destination {
             return Err("Offline writes disabled");
         }
         let dir = Self::parent(&self.root, path)?;

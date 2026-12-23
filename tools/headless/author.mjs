@@ -74,17 +74,21 @@ function run(action) {
     invoke("node", "/opt/bootstrap.mjs", "sync-setup");
     writeFileSync("/private/linked", "", { flag: "wx" });
   }
+  // Settings are inputs to the path policy only. Never publish settings.
+  const configs = action === "pull" && process.env.EXCLUDE_TEMPLATES !== "0"
+    ? ["core-plugin-data", "community-plugin-data"] : [];
   const verify = mode => {
     const s = JSON.parse(ob("sync-status", "--json"));
     requireState(s.vaultId === id && s.vaultPath === root && s.deviceName === "mcp-author-" + vault);
     if (mode) requireState(s.syncMode === mode && s.conflictStrategy === "conflict" &&
-      s.configs.length === 0 && s.excludedFolders.length === 0);
+      s.configs.length === configs.length && configs.every(key => s.configs.includes(key)) &&
+      s.excludedFolders.length === 0);
   };
   verify();
   requireState(clean(root));
   const mode = action === "pull" ? "mirror-remote" : "bidirectional";
   ob("sync-config", "--mode", mode, "--conflict-strategy", "conflict",
-    "--file-types", "image", "--configs", "");
+    "--file-types", "image", "--configs", configs.join(","));
   verify(mode);
   const output = stripVTControlCharacters(ob("sync", "--path", root));
   requireState(output.split(/\r?\n/).some(line => line.trim() === "Fully synced"));

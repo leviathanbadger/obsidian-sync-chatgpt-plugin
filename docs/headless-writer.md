@@ -13,7 +13,7 @@ launch the fixed planner command below, without giving the model a shell.
 desktop Sync and Headless on the same device. A Docker container still shares
 the host. Prefer a separate machine. See [deployment considerations](obsidian-sync.md#docker-desktop-on-the-same-pc).
 Test your own Templater and plugin behavior separately. The author never runs
-plugins and supports existing, explicitly named Markdown notes only.
+plugins and supports existing Markdown notes only.
 
 ## Configure one vault
 
@@ -54,15 +54,16 @@ vaults:
     writes:
       enabled: true
       claimName: example-author
-      destinations: ["Plans.md", "Daily Notes/2026-01-15.md"]
-      sources: ["Archive/Tasks.md"]
+      destinations: ["Plans.md", "Daily Notes/*.md"]
+      sources: ["Archive/**/*.md"]
+      exclusions: ["**/Private/**"]
+      excludeTemplates: true
       headingLevels: [2, 3, 4, 5, 6]
       allowPatches: false
       verificationWaitSeconds: 60
 ```
 
-`destinations` must contain at least one exact, portable Markdown path.
-No glob syntax, folders, creation or desktop mounts. `sources` grants extra
+`destinations` requires at least one path or pattern. `sources` grants extra
 read-only copy inputs. Destination files are also readable. The normal
 [edit validation](limited-writes.md) applies. Patches require explicit opt-in.
 Omit `writes` or set `enabled: false` to disable the author. The chart emits
@@ -74,8 +75,10 @@ headless: [Example]
 writes:
   Example:
     enabled: true
-    destinations: ["Plans.md", "Daily Notes/2026-01-15.md"]
-    sources: ["Archive/Tasks.md"]
+    destinations: ["Plans.md", "Daily Notes/*.md"]
+    sources: ["Archive/**/*.md"]
+    exclusions: ["**/Private/**"]
+    excludeTemplates: true
     headingLevels: [2, 3, 4, 5, 6]
     allowPatches: false
     verificationWaitSeconds: 60
@@ -87,6 +90,59 @@ Run `python tools/deploy.py --no-forward` for an upgrade. Keep one pod.
 Changing policy while proposals are outstanding can invalidate journal
 access. Reconcile outstanding writes first. Preserve the old configuration
 and claim for recovery.
+
+## Path policy
+
+Quote patterns in YAML. Grants match the whole vault-relative path, case
+sensitively. Use `/` between components. Within one component, `*` matches
+zero or more characters and `?` matches one. A whole `**` component matches
+zero or more components. Braces and brackets are literal. For example,
+`Daily Notes/*.md` covers direct children, `Archive/**/*.md` includes nested
+folders, and `**/*.md` includes root notes. Use `["**"]` for every eligible
+Markdown file including uppercase extensions. Each request still needs a
+concrete file path. No pattern creates files or traverses the filesystem.
+
+`exclusions` defaults to an empty list and overrides both grants. Exclusions
+and inferred template paths compare lowercase names. Use `Forms/**` for a
+folder at the root or `**/Forms/**` at any depth. Hidden, nonportable and
+non-Markdown paths and folders named Templates, Templater, Scripts or Plugins
+remain forbidden. Exclusions affect the writer only. Reader tools continue
+to use their own access rules.
+
+### Template protection
+
+`excludeTemplates` defaults to true. On refresh and before approved saves,
+the private author pulls core and community plugin data with mirror-remote.
+The author disables configuration sync for publication. Treat the author
+claim as sensitive. Plugin settings may contain secrets. No plugin data
+is projected into the reader by this feature.
+
+The writer checks these files under the author's `.obsidian` directory.
+
+- `templates.json` protects the configured core template folder.
+- `daily-notes.json` protects the template file used for daily notes.
+- `plugins/templater-obsidian/data.json` protects the template and user
+  script folders, folder and file rule templates, startup templates and
+  hotkey templates. A rule's output folder remains eligible.
+
+Empty settings add no exclusions. An explicit root folder `/` excludes all
+notes. Short template references conservatively match every corresponding
+path suffix, with or without the Markdown extension. Malformed, oversized
+or unsafe settings block access. Missing files supply no rules. If the
+desktop does not sync these settings or uses a custom configuration directory,
+add explicit exclusions before granting broad access. Setting
+`excludeTemplates: false` disables inference and settings downloads.
+Mandatory exclusions and configured patterns still apply.
+
+### Agent discovery
+
+Call the writer's read-only `get_edit_policy` with `{"vault":"Example",
+"path":"Daily Notes/2026-01-15.md"}`. Omit `path` for general capabilities.
+Check `access.source`, `access.destination`, `allow_patches`, and
+`template_settings_found` after refresh. This checks policy without enumerating
+private paths or confirming file existence. Use `preview_edits` for operation
+schemas and `check_edit_conflicts` for a specific batch. Every save requires
+separate approval and a fresh path check.
 
 ## Operate
 

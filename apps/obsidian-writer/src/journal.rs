@@ -378,7 +378,9 @@ impl Config {
         id: &str,
         approve: impl FnOnce(&Batch, &Receipt) -> bool,
     ) -> Result<Receipt> {
-        self.review_inner(id, approve, self.headless, headless::run)
+        self.review_inner(id, approve, self.headless, |phase| {
+            headless::run(phase, self.exclude_templates)
+        })
     }
 
     fn review_inner(

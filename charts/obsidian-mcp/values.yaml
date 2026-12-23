@@ -75,8 +75,10 @@ redis:
 #   writes:
 #     enabled: false
 #     claimName: obsidian-example-author
-#     destinations: ["Plans.md"]
-#     sources: ["Archive/Ideas.md"]
+#     destinations: ["Plans.md", "Daily Notes/*.md"]
+#     sources: ["Archive/**/*.md"] # Extra read-only inputs. Destinations already qualify.
+#     exclusions: ["**/Private/**"] # Overrides both lists.
+#     excludeTemplates: true # Infer from synced core and Templater settings on author pulls.
 #     headingLevels: [2, 3, 4, 5, 6]
 #     allowPatches: false
 #     verificationWaitSeconds: 60

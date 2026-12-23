@@ -157,15 +157,21 @@ def validate_chart(cli, vaults):
     assert "name: author-0" not in writer_manifest({"enabled": False})
     manifest = writer_manifest(writes)
     assert "writes:" in manifest and "name: author-0" in manifest
+    scoped = writer_manifest({**writes, "destinations": ["**/*.md", "Daily/????.md"],
+                              "sources": ["Reference/**"], "exclusions": ["Templates/**", "**/Draft*.md"],
+                              "excludeTemplates": False})
+    assert '"excludeTemplates":false' in scoped and '"**/*.md"' in scoped
     planner = manifest.split("- name: planner-0", 1)[1].split("- name: reader", 1)[0]
     assert "/credentials" not in planner and "subPath: journal" in planner
     assert "subPath: replica" in planner and "readOnly: true" in planner.split("subPath: replica")[1]
     assert render([dict(desktop[0], writes=writes)]) != 0
     for extra in [{"claimName": first["headless"]["claimName"]}, {"claimName": "fixture-redis"},
                   {"destinations": []}, {"headingLevels": [3, 2]}, {"autoApprove": True},
-                  {"verificationWaitSeconds": 121}] + [
+                  {"verificationWaitSeconds": 121}, {"sources": ["**/.hidden/*.md"]},
+                  {"exclusions": ["../a.md"]}, {"excludeTemplates": "false"}] + [
                       {"destinations": [path]} for path in
-                      ["../Note.md", ".obsidian/x.md", "/Note.md", "Templates/Note.md", "AUX.md", "a/b/../note.md"]]:
+                      ["../Note.md", ".obsidian/x.md", "/Note.md", "Templates/Note.md", "AUX.md",
+                       "a/b/../note.md", "a/**b.md", "a/**/../*.md", "Note.txt"]]:
         assert render([dict(first, writes={**writes, **extra})]) != 0, extra
     videos = [dict(first, videoMetadata=["youtube"]), second]
     assert render(videos) == 0

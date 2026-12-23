@@ -20,14 +20,16 @@ switch (args[0]) {
     break;
   case "sync-config":
     assert.equal(arg("--conflict-strategy"), "conflict");
-    assert.equal(arg("--configs"), "");
+    assert.equal(arg("--configs"), arg("--mode")==="mirror-remote" && process.env.EXCLUDE_TEMPLATES!=="0"
+      ? "core-plugin-data,community-plugin-data" : "");
+    write("/private/configs",arg("--configs"));
     write("/private/mode",arg("--mode"));
     break;
   case "sync-status":
     console.log(JSON.stringify({
       vaultId:id, deviceName:device, vaultPath:process.cwd(),
       syncMode:read("/private/mode"), conflictStrategy:fs.existsSync("/tmp/bad")?"merge":"conflict",
-      configs:[],excludedFolders:[],
+      configs:fs.existsSync("/private/configs")?read("/private/configs").split(",").filter(Boolean):[],excludedFolders:[],
     }));
     break;
   case "sync": {
@@ -35,6 +37,12 @@ switch (args[0]) {
     fs.appendFileSync("/tmp/calls",mode+"\n");
     if (mode==="mirror-remote") {
       write("Plan.md",read("/tmp/remote"));
+      if (read("/private/configs")) {
+        fs.mkdirSync(".obsidian/plugins/templater-obsidian",{recursive:true});
+        write(".obsidian/plugins/templater-obsidian/data.json",JSON.stringify({
+          templates_folder:"Custom Forms",startup_templates:fs.existsSync("/tmp/protect")?["Plan.md"]:[]
+        }));
+      }
     } else {
       assert.equal(mode,"bidirectional");
       if (fs.existsSync("/tmp/fail")) process.exit(1);

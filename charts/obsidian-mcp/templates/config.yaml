@@ -20,17 +20,26 @@ data:
     {{- if .writes }}
     {{- if not .headless }}{{ fail "Writes require a Headless vault" }}{{ end }}
     {{- if .writes.enabled }}
-    {{- if not (and .writes.claimName .writes.destinations) }}{{ fail "Writes require a separate author claim and exact destinations" }}{{ end }}
+    {{- if not (and .writes.claimName .writes.destinations) }}{{ fail "Writes require a separate author claim and destination patterns" }}{{ end }}
     {{- $level := 0 }}
     {{- range .writes.headingLevels }}
     {{- if le (int .) $level }}{{ fail "headingLevels must be strictly increasing" }}{{ end }}
     {{- $level = int . }}
     {{- end }}
-    {{- range concat .writes.destinations (default (list) .writes.sources) }}
-    {{- if or (ne . (clean .)) (hasPrefix "/" .) (regexMatch `(?i)(^|/)(templates|templater|scripts|plugins)/` .) }}
-    {{- fail "Use exact portable Markdown paths outside scripts and templates" }}
+    {{- $vaultWrites := .writes }}
+    {{- range $key := list "destinations" "sources" "exclusions" }}
+    {{- range index $vaultWrites $key }}
+    {{- if or (gt (len .) 4096) (ne . (clean .)) (hasPrefix "/" .) (and (ne $key "exclusions") (regexMatch `(?i)(^|/)(templates|templater|scripts|plugins)/` .)) }}
+    {{- fail "Use portable Markdown patterns outside scripts and templates" }}
     {{- end }}
-    {{- $namesToCheck = concat $namesToCheck (splitList "/" .) }}
+    {{- if not (or (regexMatch `(?i)\.md$` .) (regexMatch `[*?]` (base .))) }}
+    {{- fail "Expected a Markdown filename or wildcard" }}
+    {{- end }}
+    {{- range splitList "/" . }}
+    {{- if and (contains "**" .) (ne "**" .) }}{{ fail "Use ** as a whole path component" }}{{ end }}
+    {{- $namesToCheck = append $namesToCheck (replace "*" "_" (replace "?" "_" .)) }}
+    {{- end }}
+    {{- end }}
     {{- end }}
     {{- $_ := set $writes .name (omit .writes "claimName") }}
     {{- end }}

@@ -35,7 +35,7 @@ pub(super) enum Phase {
     Verify(u64),
 }
 
-pub(super) fn run(phase: Phase) -> Result<()> {
+pub(super) fn run(phase: Phase, exclude_templates: bool) -> Result<()> {
     if std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("author") {
         return Err("Use the private author container for Sync and approval");
     }
@@ -50,6 +50,10 @@ pub(super) fn run(phase: Phase) -> Result<()> {
     let message = match phase {
         Phase::Pull => {
             cmd.arg("pull");
+            cmd.env(
+                "EXCLUDE_TEMPLATES",
+                if exclude_templates { "1" } else { "0" },
+            );
             "Headless preflight failed. No edit applied"
         }
         Phase::Publish => {
@@ -102,7 +106,7 @@ impl Config {
         }
         let _guard = self.lock()?;
         self.check_pending(None)?;
-        run(Phase::Pull)
+        run(Phase::Pull, self.exclude_templates)
     }
 
     // The reader's pull-only export is an independent observation. Do not
@@ -123,7 +127,7 @@ impl Config {
             Transfer::Uncertain { since } | Transfer::Published { since } => since,
             _ => return Ok(record.receipt),
         };
-        run(Phase::Verify(since))?;
+        run(Phase::Verify(since), self.exclude_templates)?;
         self.versions(&record)?;
         let (local, _) = self.checked_destination(&record)?;
         let remote = self.observed(&record.batch.destination.path)?;

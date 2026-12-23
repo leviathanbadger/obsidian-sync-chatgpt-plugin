@@ -163,7 +163,7 @@ impl Config {
 
     pub fn compile(&self, request: Request) -> Result<(Batch, Resolution)> {
         self.check_workspace()?;
-        if request.vault != self.vault || !self.destinations.contains(&request.destination.path) {
+        if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
             return Err("Destination outside operator policy");
         }
         if !self.allow_patches

@@ -66,7 +66,7 @@ impl Config {
     pub(super) fn checked_destination(&self, record: &Record) -> Result<(String, Identity)> {
         self.check_workspace()?;
         let path = &record.batch.destination.path;
-        if record.batch.vault != self.vault || !self.destinations.contains(path) {
+        if record.batch.vault != self.vault || !self.access(path)?.destination {
             return Err("Destination outside operator policy");
         }
         let (text, identity) = self.snapshot(path)?;

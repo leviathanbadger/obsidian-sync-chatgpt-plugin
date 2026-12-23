@@ -1,3 +1,4 @@
+mod access;
 mod blocks;
 mod metadata;
 mod recovery;

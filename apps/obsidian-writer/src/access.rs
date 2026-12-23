@@ -1,0 +1,118 @@
+//! One path decision for writer discovery, planning, approval and recovery.
+mod templates;
+use crate::workspace::Config;
+use obsidian_edits::Result;
+use obsidian_vaults::write_policy::{approved_path, matches_any};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use templates::Templates;
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PolicyQuery {
+    pub vault: String,
+    /// Concrete vault-relative Markdown path. Omit for general capabilities.
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema, Debug, Default)]
+pub struct Access {
+    /// Can use as a writer input, including copying tasks out.
+    pub source: bool,
+    /// Can propose edits to this existing note. Also grants source access.
+    pub destination: bool,
+    pub restriction: Option<&'static str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct PolicyReport {
+    pub vault: String,
+    pub path: Option<String>,
+    /// Policy only. Does not check existence, revision, size or document structure.
+    pub access: Option<Access>,
+    /// Configured globally for this writer. Still requires destination access.
+    pub allow_patches: bool,
+    pub heading_levels: Vec<u8>,
+    pub exclude_templates: bool,
+    /// Settings available in the last pull. Missing settings cannot protect custom paths.
+    pub template_settings_found: Vec<&'static str>,
+    pub can_queue: bool,
+    pub requires_operator_approval: bool,
+    pub restrictions: Vec<&'static str>,
+}
+
+impl Config {
+    fn templates(&self) -> Result<Templates> {
+        if self.exclude_templates {
+            Templates::load(&self.root)
+        } else {
+            Ok(Templates::default())
+        }
+    }
+
+    fn decide(&self, path: &str, templates: &Templates) -> Access {
+        let denied = |reason| Access {
+            restriction: Some(reason),
+            ..Access::default()
+        };
+        if !approved_path(path) {
+            return denied("Invalid or reserved Markdown path");
+        }
+        if matches_any(&self.exclusions, path, true) || templates.excludes(path) {
+            return denied("Excluded by writer policy or template settings");
+        }
+        let destination = matches_any(&self.destinations, path, false);
+        let source = destination || matches_any(&self.sources, path, false);
+        Access {
+            source,
+            destination,
+            restriction: if destination {
+                None
+            } else if source {
+                Some("Source only")
+            } else {
+                Some("Outside writer grants")
+            },
+        }
+    }
+
+    pub fn access(&self, path: &str) -> Result<Access> {
+        Ok(self.decide(path, &self.templates()?))
+    }
+
+    pub fn edit_policy(&self, query: PolicyQuery) -> Result<PolicyReport> {
+        if query.vault != self.vault {
+            return Err("Wrong vault");
+        }
+        self.check_workspace()?;
+        let _lock = self.lock()?;
+        let templates = self.templates()?;
+        Ok(PolicyReport {
+            vault: query.vault,
+            access: query
+                .path
+                .as_deref()
+                .map(|path| self.decide(path, &templates)),
+            path: query.path,
+            allow_patches: self.allow_patches,
+            heading_levels: self.heading_levels.clone(),
+            exclude_templates: self.exclude_templates,
+            template_settings_found: [
+                (templates.core, "templates"),
+                (templates.daily, "daily-notes"),
+                (templates.templater, "templater-obsidian"),
+            ]
+            .into_iter()
+            .filter_map(|(found, name)| found.then_some(name))
+            .collect(),
+            can_queue: self.headless || self.allow_offline_writes,
+            requires_operator_approval: true,
+            restrictions: vec![
+                "One existing Markdown destination per batch. No file creation, rename or deletion.",
+                "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
+                "Avoid executable markup, templates, HTML, embeds and code. Patch requires exact original lines.",
+                "Access is rechecked during review. A queued proposal does not save the note.",
+            ],
+        })
+    }
+}

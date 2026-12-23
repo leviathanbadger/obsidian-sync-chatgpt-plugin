@@ -82,14 +82,16 @@ JSON
 Type `APPROVE` only after verifying the escaped changes and destination.
 Other input, EOF or redirected terminal streams deny the request. Only
 the `review` command can save. The policy defaults to preview-only. Paths
-in the policy resolve from the working directory. Exact allowlists apply
-to Markdown filenames, including subdirectories. Destinations can also
+in the policy resolve from the working directory. The offline policy uses the
+same [path patterns and exclusions](headless-writer.md#path-policy) as Headless.
+It uses snake_case fields and prohibits actual vaults. Destinations can also
 serve as sources for edits to a different note.
 
 ### Local MCP client
 
 Start `obsidian-writer serve POLICY.json` over stdio from the same working
-directory. Give only trusted local clients the process handles. Use
+directory. Give only trusted local clients the process handles. Check
+`get_edit_policy` for the vault and optional path before planning. Use
 `list_blocks` or `get_note_properties` on the writer for each note you plan to use. The block discovery command
 `obsidian-writer blocks POLICY.json List.md` prints one JSON page per line.
 

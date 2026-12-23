@@ -2,6 +2,12 @@
 use crate::{is_markdown, visible_path};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet};
+mod pattern;
+pub use pattern::{matches_any, valid_pattern};
+
+pub fn default_exclude_templates() -> bool {
+    true
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -12,6 +18,10 @@ pub struct WritePolicy {
     #[serde(default)]
     pub sources: BTreeSet<String>,
     #[serde(default)]
+    pub exclusions: BTreeSet<String>,
+    #[serde(default = "default_exclude_templates")]
+    pub exclude_templates: bool,
+    #[serde(default)]
     pub allow_patches: bool,
     #[serde(default)]
     pub verification_wait_seconds: Option<u8>,
@@ -20,14 +30,16 @@ pub struct WritePolicy {
 }
 
 pub fn approved_path(path: &str) -> bool {
-    visible_path(path)
-        && is_markdown(path)
-        && !path.split('/').any(|part| {
-            matches!(
-                part.to_ascii_lowercase().as_str(),
-                "templates" | "templater" | "scripts" | "plugins"
-            )
-        })
+    visible_path(path) && is_markdown(path) && !reserved(path)
+}
+
+fn reserved(path: &str) -> bool {
+    path.split('/').any(|part| {
+        matches!(
+            part.to_ascii_lowercase().as_str(),
+            "templates" | "templater" | "scripts" | "plugins"
+        )
+    })
 }
 
 pub fn validate(
@@ -49,11 +61,12 @@ pub fn validate(
                 .destinations
                 .iter()
                 .chain(&policy.sources)
-                .all(|p| approved_path(p))
+                .all(|p| valid_pattern(p, false))
+            || !policy.exclusions.iter().all(|p| valid_pattern(p, true))
             || policy.heading_levels.iter().any(|v| !(1..=6).contains(v))
             || policy.heading_levels.windows(2).any(|v| v[0] >= v[1])
         {
-            return Err("Expected exact safe Markdown paths and increasing heading levels");
+            return Err("Expected safe Markdown path patterns and increasing heading levels");
         }
     }
     Ok(())

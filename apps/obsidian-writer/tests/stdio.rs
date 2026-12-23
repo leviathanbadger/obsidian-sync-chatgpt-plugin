@@ -53,7 +53,26 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 8);
+    assert_eq!(list.len(), 9);
+    let policy_tool = list
+        .iter()
+        .find(|t| t["name"] == "get_edit_policy")
+        .unwrap();
+    assert_eq!(policy_tool["annotations"]["readOnlyHint"], true);
+    for (id, path, granted) in [(100, "List.md", true), (101, "Other.md", false)] {
+        let result = call(
+            id,
+            "tools/call",
+            json!({"name":"get_edit_policy","arguments":{"vault":"fixture","path":path}}),
+        );
+        let info = &result["structuredContent"];
+        assert_eq!(info["access"]["destination"], granted);
+        assert_eq!(info["access"]["source"], granted);
+        assert_eq!(info["allow_patches"], true);
+        assert_eq!(info["exclude_templates"], true);
+        assert_eq!(info["requires_operator_approval"], true);
+        assert!(info.get("root").is_none());
+    }
     let tool = list.iter().find(|t| t["name"] == "preview_edits").unwrap();
     assert!(
         tool["description"]
