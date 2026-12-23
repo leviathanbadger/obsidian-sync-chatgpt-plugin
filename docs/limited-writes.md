@@ -122,6 +122,10 @@ fixture and journal together when finished. Use simple unordered checkboxes.
 Ambiguous lists, unsupported formatting, mixed newlines, copied links,
 template syntax and active embeds can cause an edit to be rejected.
 
+The [edit planning benchmark](../benchmarks/edit-planning/README.md) measures
+conflict detection, stale references and repeated parsing on synthetic notes.
+Larger batches are exercised only inside the benchmark.
+
 ## Keep the reader read-only
 
 The [Gateway launcher](../tools/toolkit_gateway.py) publishes `obsidian-mcp:*`.
