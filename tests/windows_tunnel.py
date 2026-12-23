@@ -33,6 +33,22 @@ class ForwardTest(unittest.TestCase):
 
 
 class DiscoveryTest(unittest.TestCase):
+    def setUp(self):
+        folder = self.enterContext(tempfile.TemporaryDirectory())
+        self.enterContext(patch.object(service.writer_bridge, "ROUTES", Path(folder) / "routes.json"))
+
+    def test_planner_only_changes_trigger_discovery(self):
+        initial = self.schema(tool("read"))
+        route = {"name": "planner-0", "env": [{"name": "OBSIDIAN_WRITER_TUNNEL",
+                 "value": "sha256:" + "0" * 64 + ":manual"}]}
+        service.writer_bridge.install([route], "image1")
+        enabled = self.schema(tool("read"))
+        self.assertNotEqual(enabled, initial)
+        service.writer_bridge.install([route], "image2")
+        self.assertNotEqual(enabled, self.schema(tool("read")))
+        service.writer_bridge.install([], None)
+        self.assertEqual(initial, self.schema(tool("read")))
+
     def schema(self, *tools, **fields):
         body = json.dumps({"result": {"tools": tools, **fields}})
         with patch.object(service, "request", return_value=body):

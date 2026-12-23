@@ -17,6 +17,7 @@ sys.path.insert(0, str(TOOLS))  # The scheduled task uses isolated Python (-I).
 import forward
 from run_tunnel_probe import client_environment, client_flags
 import tunnel_key
+import writer_bridge
 
 FOLDER = TOOLS.parent / "target" / "tunnel-probe"
 CLIENT = FOLDER / "client-0.0.23" / "tunnel-client.exe"
@@ -94,7 +95,8 @@ def reader_tools():
 def reader_schema():
     tools = reader_tools()
     if tools:
-        return hashlib.sha256(json.dumps(tools, sort_keys=True).encode()).hexdigest()
+        _, version = writer_bridge.manifest()
+        return hashlib.sha256(json.dumps([tools, version], sort_keys=True).encode()).hexdigest()
     return None
 
 
@@ -254,6 +256,10 @@ def main():
         age = max(0, int(time.time()) - data["updated"])
         state = data["state"] if age < 60 else "stale"
         print(f"Worker {state} (last update {age}s ago). Tunnel ready: {ready()}")
+        routes, _ = writer_bridge.manifest()
+        if routes:
+            print(f"Configured tunnel planners: {len(routes)} "
+                  f"({sum(b.endswith(':automatic') for b in routes.values())} automatic)")
         import gateway_schema
         gateway_schema.report(reader_tools)
 

@@ -11,6 +11,9 @@ import sys
 from urllib.request import urlopen
 from zipfile import ZipFile
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import writer_bridge
+
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "charts/obsidian-mcp"
 VALUES = ROOT / "values.local.yaml"
@@ -186,6 +189,7 @@ def main():
     deployment, = documents(manifest, "the rendered Deployment")
     pod = deployment["spec"]["template"]["spec"]
     sync_secrets(pod["volumes"])
+    writer = None
     extra = []
     if pod.get("initContainers"):
         worker = build("obsidian-mcp-headless", ROOT / "tools/headless")
@@ -201,6 +205,7 @@ def main():
         "-f", VALUES, "--set-string", f"image={image}", *extra,
         "--wait", "--timeout", "10m", "--rollback-on-failure",
     ], check=True)
+    writer_bridge.install(pod["containers"], writer)
     if not args.no_forward:
         subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
 

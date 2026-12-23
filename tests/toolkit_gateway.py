@@ -81,7 +81,8 @@ class ToolkitTest(unittest.TestCase):
 import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import event_probe, toolkit_gateway, note_events
+import event_probe, toolkit_gateway, note_events, writer_bridge
+writer_bridge.ROUTES = Path(sys.argv[2]) / 'empty.json'
 note_events.DATABASE = Path(sys.argv[2]) / 'notes.sqlite'
 event_probe.DATABASE = Path(sys.argv[2]) / "test.sqlite"
 if sys.argv[3] == "True":

@@ -141,6 +141,26 @@ class DeployTest(unittest.TestCase):
         self.assertNotIn("private details", str(stopped.exception))
         self.assertFalse(any(args[0] == "apply" for args, _ in self.calls))
 
+    def test_routes_follow_successful_upgrades_only(self):
+        pod = {"volumes": [], "containers": [{"name": "author-0"}, {"name": "planner-0"}],
+               "initContainers": [{"name": "prepare-0"}]}
+        deployment = {"spec": {"template": {"spec": pod}}}
+        with (patch.object(deploy, "VALUES", self.path),
+              patch.object(deploy, "helm", return_value="helm"),
+              patch.object(sys, "argv", ["deploy.py", "--no-forward"]),
+              patch.object(subprocess, "run") as run,
+              patch.object(subprocess, "check_output", return_value=b"rendered"),
+              patch.object(deploy, "documents", return_value=[deployment]),
+              patch.object(deploy, "sync_secrets"),
+              patch.object(deploy, "build", side_effect=lambda name, *_: name + ":fixture"),
+              patch.object(deploy.writer_bridge, "install") as install):
+            run.side_effect = [None, subprocess.CalledProcessError(1, "helm"), None, None]
+            with self.assertRaises(subprocess.CalledProcessError):
+                deploy.main()
+            install.assert_not_called()
+            deploy.main()
+            install.assert_called_once_with(pod["containers"], "obsidian-mcp-writer:fixture")
+
     def test_failed_sync_prevents_build_and_upgrade(self):
         deployment = {"spec": {"template": {"spec": {"volumes": [PROVIDER]}}}}
         with (patch.object(deploy, "VALUES", self.path),

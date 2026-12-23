@@ -49,11 +49,13 @@ def main():
             "docker", "mcp", "gateway", "run", "--profile", "chatgpt-tunnel",
             "--watch=false", "--log-calls=false", "--tools", allowed,
         ]
-        # Handle event subscriptions before frames reach Docker or its logs.
+        # The relay intercepts subscriptions and opted-in writer calls before Docker.
         sys.path.insert(0, str(Path(__file__).resolve().parent))
         import event_relay
-        if event_relay.active():
-            return event_relay.relay(command, env)
+        import writer_bridge
+        writer = writer_bridge.Bridge()
+        if writer.routes or event_relay.active():
+            return event_relay.relay(command, env, writer if writer.routes else None)
         return subprocess.call(command, env=env)
 
 

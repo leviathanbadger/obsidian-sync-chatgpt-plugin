@@ -7,8 +7,11 @@ from pathlib import Path
 import re
 import subprocess
 import uuid
+from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from helm_sidecars import KUBE, deploy, start_origin, fixture_png
+import writer_bridge
 
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
@@ -65,7 +68,7 @@ def main():
                   "videoMetadata": ["youtube"],
                   "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
                   "headless": {"secretName": release, "claimName": release + "-reader"},
-                  "writes": {"enabled": True, "claimName": release + "-author",
+                  "writes": {"enabled": True, "tunnel": True, "claimName": release + "-author",
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
@@ -140,7 +143,36 @@ def main():
                           "/dev/null", data="DENY\n")
         assert "WARNING" in warning and "video_unavailable" in warning
         print("Unavailable video surfaced in queue and human review.")
-        proposal = execute("planner", writer, "queue", policy, data=json.dumps(request))
+        # Run the actual private stdio transport against this fixture only.
+        folder = Path(cleanup.enter_context(TemporaryDirectory()))
+        cleanup.enter_context(patch.object(writer_bridge, "ROUTES", folder / "routes.json"))
+        cleanup.enter_context(patch.object(writer_bridge, "DEPLOYMENT", "deployment/" + release))
+        deployment = json.loads(subprocess.check_output([*KUBE, "get", "deployment", release, "-o", "json"]))
+        writer_bridge.install(deployment["spec"]["template"]["spec"]["containers"], author)
+        bridge = writer_bridge.Bridge()
+        binding = bridge.routes["planner-0"]
+        execute("planner", writer, "serve-tunnel", policy, binding.replace(":manual", ":automatic"),
+                data="", fail=True)
+        execute("author", writer, "serve-tunnel", policy, binding, data="", fail=True)
+        page = {"tools": [{"name": "list_blocks"}]}
+        bridge.augment(page)
+        assert {t["name"] for t in page["tools"]} == writer_bridge.NAMES | {"list_blocks"}
+
+        def call(tool, **kwargs):
+            response = bridge.call(tool, {"vault": "First", **kwargs})
+            assert "result" in response and not response["result"].get("isError"), response
+            return response["result"]["structuredContent"]
+
+        assert call("get_edit_policy")["approval_mode"] == "manual"
+        assert call("list_edit_blocks", path="Plan.md")["revision"] == revision
+        assert call("get_note_properties", path="Plan.md")["properties"] == {}
+        assert not call("check_edit_conflicts", **request)["conflicts"]
+        proposal = call("preview_edits", **request)["proposal_id"]
+        assert call("apply_edits", proposal_id=proposal)["status"] == "awaiting_approval"
+        assert call("list_edit_queue")["pending"][0]["proposal_id"] == proposal
+        assert call("get_edit_status", proposal_id=proposal)["status"] == "awaiting_approval"
+        assert execute("author", "cat", "/tmp/remote") == "## Tasks"
+        print("Verified bound planner discovery, preview and manual submission via the tunnel adapter.")
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
         execute("author", writer, "refresh", policy)
         assert json.loads(execute("author", writer, "pending", policy))["pending"][0]["proposal_id"] == proposal

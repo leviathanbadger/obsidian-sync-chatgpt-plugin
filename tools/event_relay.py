@@ -61,7 +61,7 @@ def encode(message):
     return json.dumps(message, separators=(",", ":")).encode() + b"\n"
 
 
-def relay(command, env):
+def relay(command, env, writer=None):
     # Keep Docker's duplex protocol, including notifications, concurrent tool
     # calls and errors. Never log frames or send subscription secrets to Docker.
     pending = {}
@@ -81,6 +81,8 @@ def relay(command, env):
             reader = open(sys.stdin.fileno(), "rb", closefd=False)
             for raw in reader:
                 message = json.loads(raw)
+                if writer and writer.dispatch(message, lambda reply: send(encode(reply))):
+                    continue
                 handled = local(message)
                 if handled is not None:
                     if "id" in message:
@@ -112,9 +114,11 @@ def relay(command, env):
                     if request:
                         method, continued = request
                         augment(method, response)
-                        raw = encode(response)
                         if method == "tools/list":
                             discovery = response.get("result")
+                            if writer and discovery:
+                                writer.augment(discovery)
+                        raw = encode(response)
             send(raw)
             if trace and trace.pending:
                 trace.response(raw)
