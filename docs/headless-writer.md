@@ -241,6 +241,9 @@ Supply the same `vault` on all nine calls, including lookups by proposal ID.
 
 ### Copy a task between existing notes
 
+For a ChatGPT test session, name two disposable notes and their expected
+approval rules, then paste the [writer QA instructions](writer-qa.md).
+
 Both `preview_edits` and `check_edit_conflicts` include a complete JSON example
 in their descriptions. Use `list_edit_blocks` on each note first. Fill the
 outer `destination` with the receiving note's `path` and `revision`.
