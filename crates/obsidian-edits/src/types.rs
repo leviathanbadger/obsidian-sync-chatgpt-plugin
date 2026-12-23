@@ -15,6 +15,8 @@ pub struct Batch {
     #[serde(default)]
     pub sources: BTreeMap<String, Note>,
     /// 1–64 explicit operations. All lines refer to the original pinned revisions.
+    /// Prefer task and section operations whenever possible.
+    /// A patch has no semantic conflict resolution. Reread and replan on conflict.
     pub operations: Vec<Operation>,
 }
 
@@ -37,6 +39,21 @@ pub enum Policy {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    /// Last resort for plain Markdown body text. Prefer task and section operations
+    /// whenever possible. Requires allow_patches. Exact match only, with no fuzzy
+    /// search, relocation or merge on conflict. Reread and replan if stale.
+    Patch {
+        id: String,
+        /// One-based first line in the original destination revision.
+        #[schemars(range(min = 1))]
+        start_line: usize,
+        /// Exact consecutive whole lines, including spaces, without line endings or BOM.
+        #[schemars(length(min = 1, max = 128))]
+        old_lines: Vec<String>,
+        /// Replacement lines. Use [] to delete or repeat an anchor line to insert beside it.
+        #[schemars(length(max = 128))]
+        new_lines: Vec<String>,
+    },
     /// Select a unique direct child or append a new heading. Use parent_heading_line 0 for root.
     EnsureSection {
         id: String,
@@ -116,7 +133,8 @@ pub enum Position {
 impl Operation {
     pub fn id(&self) -> &str {
         match self {
-            Self::CreateTask { id, .. }
+            Self::Patch { id, .. }
+            | Self::CreateTask { id, .. }
             | Self::CopyTask { id, .. }
             | Self::UpdateTask { id, .. }
             | Self::EnsureSection { id, .. }

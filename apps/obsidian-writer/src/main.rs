@@ -29,7 +29,7 @@ struct Proposal {
 #[tool_router]
 impl Config {
     #[tool(
-        description = "Plan explicit edits to one allowlisted, existing offline note. Use original revision and 1-based task/heading lines. Copy preserves descendants and status. Review the byte diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
+        description = "Plan explicit edits to one allowlisted, existing offline note. Prefer task and section operations whenever possible. Use patch only for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and 1-based lines. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(

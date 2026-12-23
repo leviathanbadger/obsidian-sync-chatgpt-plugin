@@ -1309,6 +1309,7 @@ version = "0.1.0"
 dependencies = [
  "obsidian-markdown",
  "obsidian-vaults",
+ "pulldown-cmark",
  "schemars",
  "serde",
  "serde_json",

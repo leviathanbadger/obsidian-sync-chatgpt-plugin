@@ -137,7 +137,7 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
 
-The offline planner implements W0 through W3. Live execution, Sync and
+The offline planner implements W0 through W4. Live execution, Sync and
 remote approval remain future work.
 
 | Stage | Scope | Required evidence |
@@ -146,7 +146,8 @@ remote approval remain future work.
 | W1 | Approved `create_task`, `copy_task` and `update_task` batches in existing sections, including empty ones. Include checkbox changes and sibling reordering. | One destination, all-or-nothing validation, durable retries and conflict recovery. |
 | W2 | Explicit `ensure_section` and independent best-effort edits. | Confirm inferred heading levels, dependency handling and the exact accepted subset. |
 | W3 | Move between parents or sections and remove task trees. | Verify full affected spans, indentation, descendants and unaffected neighbors. |
-| Later | Evaluate restricted patches and multi-destination batches separately. | Reuse the review protocol. Require separate capabilities, validation and recovery for each new operation. |
+| W4 | Opt-in [exact body patches](#exact-body-patches) alongside task operations. | Require exact original lines, reject overlapping ranges and protect structured content. |
+| Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
 
@@ -179,6 +180,48 @@ an existing task to the front of its own list. The revisions are placeholders.
   ]
 }
 ```
+
+### Exact body patches
+
+**Prefer task and section operations whenever possible.** Use `patch` as a
+last resort for prose that those operations cannot express. A patch cannot
+resolve a conflict by task identity, heading or surrounding meaning. It
+never searches for a similar passage or retries at a different location.
+
+To opt in, add `"allow_patches": true` to the offline writer policy and use
+a fresh private state directory for that policy. It defaults to false even
+when `allow_offline_writes` is enabled. A policy denial blocks the entire
+batch, including under `best_effort`. Patches follow the same preview,
+terminal approval, backup and replay rules as task edits.
+
+For example, this operation replaces one line of prose with two. Put it
+in the `operations` array alongside any independent task edits.
+
+```json
+{
+  "id": "clarify",
+  "op": "patch",
+  "start_line": 7,
+  "old_lines": ["Meet at the station."],
+  "new_lines": ["Meet at the station's east entrance.", "Bring the printed tickets."]
+}
+```
+
+- Count lines from 1 in the original destination revision. Supply 1–128
+  consecutive whole lines in `old_lines`, including indentation and trailing
+  spaces. Omit line endings and the file's UTF-8 signature. Use `""` for a
+  blank line. Each line is limited to 4 KiB.
+- Supply up to 128 replacement lines. Use `[]` to delete the selection.
+  To insert, repeat an existing anchor line in the replacement and add
+  the new lines beside it. The writer preserves LF or CRLF and reports
+  the first resulting line, or null for deletion.
+- Keep patches clear of frontmatter, headings, task trees, block IDs,
+  executable markup, comments, embeds and code. The writer reparses the
+  result to check that surrounding structure stays intact.
+- On a mismatch, reread the note and prepare a new preview with a fresh
+  key. A stale revision blocks the whole batch. With `best_effort`, an
+  exact-text mismatch skips that operation and overlapping edits skip
+  both sides. Check the returned outcomes before requesting approval.
 
 ### Task placement and priority
 

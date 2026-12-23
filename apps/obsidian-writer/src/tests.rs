@@ -28,6 +28,46 @@ fn request(cfg: &Config) -> Batch {
 }
 
 #[test]
+fn patch_requires_permission_and_fresh_approval_even_for_best_effort() {
+    let (_base, mut cfg) = fixture();
+    let path = cfg.root.join("List.md");
+    fs::write(&path, "Draft\n").unwrap();
+    let make_batch = |key: &str| -> Batch {
+        serde_json::from_value(json!({
+            "vault":"sample","idempotency_key":key,"failure_policy":"best_effort",
+            "destination":{"path":"List.md","revision":obsidian_vaults::content_revision("Draft\n")},
+            "operations":[{"id":"edit","op":"patch","start_line":1,"old_lines":["Draft"],"new_lines":["Reviewed"]}]
+        })).unwrap()
+    };
+    assert!(matches!(cfg.preview(make_batch("one")),Err(e) if e.contains("allow_patches")));
+    cfg.allow_patches = true;
+    let id = cfg.preview(make_batch("one")).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    fs::write(&path, "Draft\nAdded elsewhere\n").unwrap();
+    assert!(matches!(
+        cfg.review(&id, |_, _| true),
+        Err("Stale destination revision")
+    ));
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        "Draft\nAdded elsewhere\n"
+    );
+    cfg.review(&id, |_, _| false).unwrap();
+    fs::write(&path, "Draft\n").unwrap();
+    let id = cfg.preview(make_batch("two")).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    assert_eq!(
+        cfg.review(&id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    assert_eq!(fs::read_to_string(&path).unwrap(), "Reviewed\n");
+    assert_eq!(
+        cfg.preview(make_batch("two")).unwrap().status,
+        Status::SavedLocally
+    );
+}
+
+#[test]
 fn approval_is_separate_and_repeat_delivery_is_historical() {
     let (base, cfg) = fixture();
     let retry = request(&cfg);

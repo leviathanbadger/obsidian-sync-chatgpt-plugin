@@ -132,6 +132,24 @@ pub fn apply(
     let mut owners = input.owners.clone();
     let mut removed = false;
     let id = match op {
+        Patch {
+            start_line,
+            old_lines,
+            new_lines,
+            ..
+        } => {
+            let first = crate::patch::replace(
+                &mut doc,
+                note,
+                &mut owners,
+                targets.original_len,
+                *start_line,
+                old_lines,
+                new_lines,
+            )?;
+            removed = first.is_none();
+            first.unwrap_or(*start_line)
+        }
         EnsureSection {
             parent_heading_line,
             section_ref,
@@ -308,6 +326,9 @@ pub fn apply(
         return Err("Edited note exceeds size limit");
     }
     let parsed = Structure::parse(&text);
+    if matches!(op, Patch { .. }) {
+        crate::patch::verify(&input.doc, note, &doc, &parsed, &text)?;
+    }
     if parsed.body_start != note.body_start || doc.owners(&parsed)? != owners {
         return Err("Edit would change Markdown structure or unrelated ownership");
     }

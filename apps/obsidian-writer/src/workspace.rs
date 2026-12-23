@@ -2,7 +2,7 @@
 //! Markdown files but cannot supply a filesystem root or state path.
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
-use obsidian_edits::{Batch, Preview, Result};
+use obsidian_edits::{Batch, Operation, Preview, Result};
 use obsidian_fs::{open_child, open_file, open_root, regular_file, visible_path};
 use obsidian_vaults::{content_revision, is_markdown};
 use serde::{Deserialize, Serialize};
@@ -26,6 +26,9 @@ pub struct Config {
     pub heading_levels: Vec<u8>,
     #[serde(default)]
     pub allow_offline_writes: bool,
+    // Keep existing policy fingerprints valid while the new capability is off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub allow_patches: bool,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -147,6 +150,14 @@ impl Config {
     pub fn plan(&self, batch: &Batch) -> Result<Plan> {
         self.check_offline()?;
         batch.validate()?;
+        if !self.allow_patches
+            && batch
+                .operations
+                .iter()
+                .any(|op| matches!(op, Operation::Patch { .. }))
+        {
+            return Err("Patches disabled by writer policy (allow_patches)");
+        }
         let path = &batch.destination.path;
         if batch.vault != self.vault || !self.destinations.contains(path) {
             return Err("Destination outside operator policy");

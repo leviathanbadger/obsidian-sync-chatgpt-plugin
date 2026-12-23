@@ -1,6 +1,7 @@
-//! Pure, revision-pinned task batches. No filesystem access or scheduling.
+//! Pure, revision-pinned edit batches. No filesystem access or scheduling.
 mod document;
 mod edit;
+mod patch;
 mod placement;
 mod sections;
 mod types;
@@ -186,15 +187,36 @@ impl Batch {
     fn conflicts(&self, input: &Input) -> BTreeSet<&str> {
         use Operation::*;
         let mut conflicts = BTreeSet::new();
-        for op in &self.operations {
-            let Some(t) = op.edited_line().and_then(|n| task(&input.note, n).ok()) else {
-                continue;
-            };
-            // A first-line edit can coexist with another update to a child.
-            // Moving/removing a subtree owns its complete span.
+        // Compute all ranges on the original revision so both participants
+        // in a conflict are skipped under best_effort, regardless of order.
+        let span_for = |op: &Operation| {
+            if let Patch {
+                start_line,
+                old_lines,
+                ..
+            } = op
+            {
+                let end = start_line.checked_add(old_lines.len().checked_sub(1)?)?;
+                return (*start_line > 0 && end <= input.doc.rows.len())
+                    .then_some(*start_line..=end);
+            }
+            let t = task(&input.note, op.edited_line()?).ok()?;
             let stationary = matches!(op, UpdateTask { position: None, .. });
-            let span = t.line..=if stationary { t.line } else { t.end_line };
-            for other in &self.operations {
+            Some(t.line..=if stationary { t.line } else { t.end_line })
+        };
+        let spans = self.operations.iter().map(span_for).collect::<Vec<_>>();
+        for (op, span) in self.operations.iter().zip(&spans) {
+            let Some(span) = span else { continue };
+            let moving = matches!(
+                op,
+                MoveTask { .. }
+                    | RemoveTask { .. }
+                    | UpdateTask {
+                        position: Some(_),
+                        ..
+                    }
+            );
+            for (other, other_span) in self.operations.iter().zip(&spans) {
                 let (parent, position) = match other {
                     CreateTask {
                         parent_line,
@@ -221,8 +243,10 @@ impl Batch {
                     _ => None,
                 };
                 if (op.id() != other.id()
-                    && other.edited_line().is_some_and(|line| span.contains(&line)))
-                    || (!stationary
+                    && other_span
+                        .as_ref()
+                        .is_some_and(|range| span.contains(range.start())))
+                    || (moving
                         && [anchor, parent]
                             .into_iter()
                             .flatten()

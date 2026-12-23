@@ -13,10 +13,10 @@ fn stdio_client_can_queue_but_cannot_approve() {
     let state = base.path().join("private");
     fs::create_dir(&root).unwrap();
     fs::create_dir(&state).unwrap();
-    let text = "## Tasks\n- [ ] Original\n";
+    let text = "Earlier plan\n\n## Tasks\n- [ ] Original\n";
     fs::write(root.join("List.md"), text).unwrap();
     let policy = base.path().join("policy.json");
-    fs::write(&policy,json!({"vault":"fixture","root":root,"state":state,"destinations":["List.md"],"allow_offline_writes":true}).to_string()).unwrap();
+    fs::write(&policy,json!({"vault":"fixture","root":root,"state":state,"destinations":["List.md"],"allow_offline_writes":true,"allow_patches":true}).to_string()).unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))
         .arg("serve")
         .arg(&policy)
@@ -54,8 +54,14 @@ fn stdio_client_can_queue_but_cannot_approve() {
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
     assert_eq!(list.len(), 3);
-    let schema =
-        list.iter().find(|t| t["name"] == "preview_edits").unwrap()["inputSchema"].to_string();
+    let tool = list.iter().find(|t| t["name"] == "preview_edits").unwrap();
+    assert!(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .contains("Prefer task and section operations")
+    );
+    let schema = tool["inputSchema"].to_string();
     for field in [
         "operations",
         "copy_task",
@@ -64,16 +70,33 @@ fn stdio_client_can_queue_but_cannot_approve() {
         "expected_marker",
         "task_ref",
         "best_effort",
+        "patch",
+        "old_lines",
+        "new_lines",
+        "Prefer task and section operations",
+        "no semantic conflict resolution",
     ] {
         assert!(schema.contains(field), "{field}")
     }
     let preview = call(
         3,
         "tools/call",
-        json!({"name":"preview_edits","arguments":{"vault":"fixture","idempotency_key":"stdio","destination":{"path":"List.md","revision":content_revision(text)},"operations":[{"id":"add","op":"create_task","text":"Priority","heading_line":1,"position":{"kind":"first"}}]}}),
+        json!({"name":"preview_edits","arguments":{
+            "vault":"fixture","idempotency_key":"stdio",
+            "destination":{"path":"List.md","revision":content_revision(text)},
+            "operations":[
+                {"id":"edit","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["New plan","Further details"]},
+                {"id":"add","op":"create_task","text":"Priority","heading_line":3,"position":{"kind":"first"}}
+            ]
+        }}),
     );
     let receipt = &preview["structuredContent"];
     assert_eq!(receipt["status"], "preview");
+    assert_eq!(receipt["preview"]["outcomes"][1]["line"], 5);
+    assert_eq!(
+        receipt["preview"]["inserted"],
+        "New plan\nFurther details\n\n## Tasks\n- [ ] Priority\n"
+    );
     let args = json!({"proposal_id":receipt["proposal_id"]});
     for (id, name) in [(4, "apply_edits"), (5, "get_edit_status")] {
         let response = call(id, "tools/call", json!({"name":name,"arguments":args}));
