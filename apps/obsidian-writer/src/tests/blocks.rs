@@ -61,6 +61,20 @@ fn rebase_last_list_across_unrelated_paragraphs_and_growing_list() {
 }
 
 #[test]
+fn disappearing_prose_cannot_silently_merge_two_list_destinations() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    let merged = PLAN.replace("\n\nSomeday\n\n", "\n");
+    fs::write(cfg.root.join("List.md"), merged).unwrap();
+    assert!(matches!(cfg.preview(insert(&p)),Err(e) if e.contains("merge")));
+    let edit = batch(
+        &p,
+        json!([{"id":"first","op":"update_task","target":{"block_ref":located(&p,Kind::Task,13)},"position":{"kind":"first"}}]),
+    );
+    assert!(matches!(cfg.preview(edit),Err(e) if e.contains("merge")));
+}
+
+#[test]
 fn edits_after_rebase_require_fresh_review() {
     let (_base, cfg) = fixture();
     let p = prepare(&cfg, PLAN);

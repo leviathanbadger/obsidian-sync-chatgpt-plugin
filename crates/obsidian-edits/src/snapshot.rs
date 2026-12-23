@@ -29,6 +29,13 @@ pub(crate) struct Node {
     context: String,
 }
 
+impl Node {
+    fn retains_members(&self, old: &Self) -> bool {
+        let mut members = self.members.iter();
+        old.members.iter().all(|m| members.any(|v| v == m))
+    }
+}
+
 impl Snapshot {
     pub fn capture(vault: &str, path: &str, text: &str, doc: &Structure) -> Result<Self> {
         if doc.line_count() > 16384 {
@@ -165,8 +172,7 @@ impl Snapshot {
             }
             // Allow additional siblings only if all original members still
             // occur in order under the same heading and parent task.
-            let mut members = n.members.iter();
-            old.members.iter().all(|m| members.any(|v| v == m))
+            n.retains_members(old)
         });
         let found = candidates
             .next()
@@ -209,18 +215,39 @@ impl InputPair {
         if (whole || selector.content_hash.is_some()) && old.content != new.content {
             return Err("Block subtree changed. Refresh list_blocks");
         }
-        if kind == Kind::Task {
-            let list = base.node(old.parent.ok_or("Missing task list")?)?;
-            let current_list = self.current.node(new.parent.ok_or("Missing task list")?)?;
-            let mut members = current_list.members.iter();
+        if matches!(kind, Kind::Task | Kind::List) {
+            let (list, current_list) = if kind == Kind::Task {
+                (
+                    base.node(old.parent.ok_or("Missing task list")?)?,
+                    self.current.node(new.parent.ok_or("Missing task list")?)?,
+                )
+            } else {
+                (old, new)
+            };
             if list.native != current_list.native
                 || list.context != current_list.context
-                || !list
-                    .members
-                    .iter()
-                    .all(|m| members.any(|candidate| candidate == m))
+                || !current_list.retains_members(list)
             {
                 return Err("Task list changed. Refresh list_blocks");
+            }
+            // A deleted paragraph can merge two lists while retaining every
+            // original member in order. First/last would then target a new gap.
+            if current_list.members.len() > list.members.len() {
+                let other_members: std::collections::BTreeSet<_> = base
+                    .nodes
+                    .iter()
+                    .filter(|n| {
+                        n.kind == Kind::List && n.line != list.line && n.context == list.context
+                    })
+                    .flat_map(|n| &n.members)
+                    .collect();
+                if current_list
+                    .members
+                    .iter()
+                    .any(|m| other_members.contains(m))
+                {
+                    return Err("Possible list merge. Refresh list_blocks");
+                }
             }
         }
         Ok((old, new))
