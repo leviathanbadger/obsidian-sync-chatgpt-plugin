@@ -23,15 +23,6 @@ pub struct Rule {
     pub destinations: Option<BTreeSet<String>>,
     pub properties: Option<BTreeSet<String>>,
     pub heading_path: Option<Vec<String>>,
-    pub moderation: Option<ModerationFilter>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct ModerationFilter {
-    pub flagged: Option<bool>,
-    pub unavailable: Option<bool>,
-    pub categories: Option<BTreeSet<String>>,
 }
 
 pub const OPERATIONS: &[&str] = &[
@@ -66,7 +57,7 @@ pub const OPERATIONS: &[&str] = &[
 ];
 
 impl Conditional {
-    pub fn valid(&self, config: &Moderation) -> bool {
+    pub fn valid(&self) -> bool {
         self.rules.len() <= 128
             && self.rules.iter().all(|r| {
                 r.name.as_ref().is_none_or(|n| {
@@ -86,24 +77,6 @@ impl Conditional {
                             && parts.len() <= 6
                             && parts.iter().all(|s| !s.trim().is_empty() && s.len() <= 512)
                     })
-                    && r.moderation.as_ref().is_none_or(|m| {
-                        config.enabled
-                            && (m.flagged.is_some()
-                                || m.unavailable.is_some()
-                                || m.categories.is_some())
-                            && m.categories.as_ref().is_none_or(|c| {
-                                !c.is_empty()
-                                    && m.flagged != Some(false)
-                                    && c.iter().all(|k| {
-                                        if k == "custom" {
-                                            return config.classifier.is_some();
-                                        }
-                                        CATEGORIES.contains(&k.as_str())
-                                            && (config.categories.is_empty()
-                                                || config.categories.contains(k))
-                                    })
-                            })
-                    })
             })
     }
 }
@@ -112,23 +85,14 @@ impl Conditional {
 mod tests {
     use super::*;
     #[test]
-    fn rule_filters_require_active_categories() {
-        let mut screening = Moderation::default();
-        let rule = |key: &str| {
-            serde_json::from_value::<Approval>(serde_json::json!({
-                "mode":"conditional", "conditional":{"default":"automatic","rules":[
-                    {"moderation":{"categories":[key]}, "action":"manual"}
-                ]}
+    fn rules_allow_unnamed_actions_but_reject_obsolete_moderation_filters() {
+        let rule = serde_json::json!({"action":"manual","operations":["remove_block"]});
+        assert!(serde_json::from_value::<Rule>(rule).is_ok());
+        assert!(
+            serde_json::from_value::<Rule>(serde_json::json!({
+                "action":"automatic","moderation":{"flagged":false}
             }))
-            .unwrap()
-        };
-        assert!(!rule("violence").valid(&screening));
-        screening.enabled = true;
-        screening.images = true;
-        screening.categories.insert("violence".into());
-        assert!(rule("violence").valid(&screening));
-        for unknown in ["violance/graphic", "typo", "custom"] {
-            assert!(!rule(unknown).valid(&screening));
-        }
+            .is_err()
+        );
     }
 }

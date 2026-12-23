@@ -280,7 +280,7 @@ fn rules_use_the_fallback_only_for_unmatched_effects_and_manual_wins() {
         {"properties":["manual"],"name":"special","action":"manual"}
     ]}}))
     .unwrap();
-    assert!(cfg.approval.valid(&cfg.moderation));
+    assert!(cfg.approval.valid());
     let manual = queued(&cfg, "manual");
     let r = cfg.status(&manual).unwrap();
     assert_eq!(r.status, Status::AwaitingApproval);

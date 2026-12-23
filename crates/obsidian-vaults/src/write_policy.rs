@@ -102,12 +102,9 @@ impl Default for Approval {
 }
 
 impl Approval {
-    pub fn valid(&self, moderation: &Moderation) -> bool {
+    pub fn valid(&self) -> bool {
         (self.mode != ApprovalMode::Conditional || self.conditional.is_some())
-            && self
-                .conditional
-                .as_ref()
-                .is_none_or(|c| c.valid(moderation))
+            && self.conditional.as_ref().is_none_or(Conditional::valid)
             && self.expiration_hours <= 87600
             && (1..=1000).contains(&self.max_pending)
             && (1..=3650).contains(&self.history_retention_days)
@@ -200,7 +197,7 @@ pub fn validate(
                 "Invalid moderation settings. Video descriptions require mediaReview.videos",
             );
         }
-        if !policy.approval.valid(&policy.moderation) {
+        if !policy.approval.valid() {
             return Err("Invalid approval queue settings");
         }
         if policy.enabled && policy.destinations.is_empty()

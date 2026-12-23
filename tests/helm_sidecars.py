@@ -170,6 +170,8 @@ def validate_chart(cli, vaults):
         assert "OBSIDIAN_WRITER_TUNNEL" in planner and f"sha256:{digest}:{mode}" in planner
     conditional = {"mode":"conditional", "simulate":True, "reapproveAfterRebase":False,
                    "conditional":{"default":"automatic","rules":[{"operations":["remove_task"],"action":"manual"}]}}
+    obsolete = {"default": "manual", "rules": [{"action": "automatic", "moderation": {"flagged": False}}]}
+    assert render([dict(first, writes=dict(writes, approval=dict(conditional, conditional=obsolete)))]) != 0
     moderated = writer_manifest(dict(writes,approval=conditional,
                                 moderation={"enabled":True,"images":True,"insertedText":True}))
     assert f"sha256:{digest}:conditional" in moderated

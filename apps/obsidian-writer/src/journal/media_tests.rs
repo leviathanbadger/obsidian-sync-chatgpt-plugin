@@ -437,9 +437,9 @@ fn failed_moderation_and_midflight_cancellation_never_autopublish() {
 }
 
 #[test]
-fn a_clean_moderation_rule_requires_an_actual_check_and_never_overrides_warnings() {
+fn automatic_rules_never_override_moderation_warnings() {
     for (checked, flagged, expected) in [
-        (false, false, Status::AwaitingApproval),
+        (false, false, Status::Approved),
         (true, false, Status::Approved),
         (true, true, Status::AwaitingApproval),
     ] {
@@ -447,9 +447,10 @@ fn a_clean_moderation_rule_requires_an_actual_check_and_never_overrides_warnings
         cfg.moderation.enabled = true;
         cfg.moderation.images = true;
         cfg.moderation.inserted_text = checked;
-        cfg.approval=serde_json::from_value(json!({"mode":"conditional","conditional":{
-            "default":"manual","rules":[{"action":"automatic","moderation":{"flagged":false,"unavailable":false}}]
-        }})).unwrap();
+        cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+            "default":"manual","rules":[{"action":"automatic"}]
+        }}))
+        .unwrap();
         let id = cfg.preview(edit(&cfg, "Review text")).unwrap().proposal_id;
         let r = cfg
             .submit_with(&id, |job| {

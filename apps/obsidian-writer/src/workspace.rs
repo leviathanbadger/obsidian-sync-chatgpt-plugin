@@ -184,7 +184,7 @@ impl Config {
             return Err("allowRemoteImages requires image review and remoteImages");
         }
         if !config.moderation.valid(config.media_review)
-            || !config.approval.valid(&config.moderation)
+            || !config.approval.valid()
             || !write_policy::valid_properties(&config.allowed_properties)
             || config.root.starts_with(&config.state)
             || config.state.starts_with(&config.root)

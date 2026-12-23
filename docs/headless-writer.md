@@ -366,11 +366,11 @@ same batch requires a person with the example fallback.
   use the original and resulting locations where available, so moving
   across categories must qualify at both ends. Use separate rules for raw
   patches, metadata and undo, which have no semantic heading scope.
-- `moderation` filters use the **whole batch** screening result. `flagged`
-  tests for selected labels, `categories` matches any of the listed labels
-  and `unavailable` tests for failed checks. A clean match requires an actual
-  check. Pair these filters with operation and destination restrictions.
-  Warnings and selected flags always require human review.
+- Screening is independent of approval rules. Remove obsolete per-rule
+  `moderation` filters. Configure `writes.moderation` separately. Selected
+  flags, unavailable checks and media warnings always require human review,
+  including under automatic rules. If an old automatic rule depended on a
+  clean check, remove the rule or narrow its scope before upgrading.
 
 ### Optional content screening
 

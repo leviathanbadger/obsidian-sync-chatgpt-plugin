@@ -61,7 +61,7 @@ impl Config {
                 .as_ref()
                 .expect("validated conditional mode");
             // These predicates apply to the entire batch. Evaluate each glob
-            // and screening filter once, even for a many-operation request.
+            // once, even for a many-operation request.
             let rules: Vec<_> = policy
                 .rules
                 .iter()
@@ -70,10 +70,6 @@ impl Config {
                     rule.destinations
                         .as_ref()
                         .is_none_or(|d| matches_any(d, &record.batch.destination.path, false))
-                        && rule
-                            .moderation
-                            .as_ref()
-                            .is_none_or(|filter| r.screening.matches(filter))
                 })
                 .collect();
             let headings = if rules.iter().any(|(_, rule)| rule.heading_path.is_some()) {
@@ -230,20 +226,6 @@ impl Config {
 }
 
 impl Screening {
-    fn matches(&self, filter: &obsidian_vaults::write_policy::ModerationFilter) -> bool {
-        let flagged = !self.categories.is_empty();
-        filter
-            .flagged
-            .is_none_or(|v| self.checked > 0 && v == flagged)
-            && filter
-                .unavailable
-                .is_none_or(|v| v == self.unavailable && (v || self.checked > 0))
-            && filter
-                .categories
-                .as_ref()
-                .is_none_or(|c| !c.is_disjoint(&self.categories))
-    }
-
     fn add(&mut self, outcome: &obsidian_review::Outcome) {
         match outcome {
             obsidian_review::Outcome::Ready {
