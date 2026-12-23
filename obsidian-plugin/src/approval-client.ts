@@ -28,6 +28,7 @@ interface Media {
   analysis: {
     status: string;
     description?: string;
+    moderation?: string[];
     reason?: string;
     metadata?: {
       format: string;
@@ -54,6 +55,14 @@ export interface Detail {
       }[];
     };
     media_review: Media[];
+    screening?: { checked: number; unavailable: boolean; categories: string[] };
+    approval_history?: {
+      preview_version: number;
+      mode: string;
+      simulation: boolean;
+      would_auto_approve: boolean;
+      reasons: string[];
+    }[];
     preview: {
       offset: number;
       removed: string;

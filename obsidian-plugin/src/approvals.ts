@@ -131,10 +131,40 @@ function notes(el: HTMLElement, detail: Detail) {
           loc.resolved_line,
       );
   }
+  const decisions = r.approval_history ?? [];
+  if (decisions.length) {
+    el.createEl("h4", { text: "Approval policy" });
+    const earlier = decisions.length > 1 ? el.createEl("details") : null;
+    earlier?.createEl("summary", { text: "Earlier assessments" });
+    for (const d of decisions) {
+      const target =
+        d === decisions[decisions.length - 1] ? el : (earlier ?? el);
+      meta(
+        target,
+        "Preview " +
+          d.preview_version +
+          " \u00b7 " +
+          d.mode +
+          (d.simulation ? " (simulation)" : "") +
+          " \u00b7 " +
+          (d.would_auto_approve
+            ? "Would approve automatically"
+            : "Human review required"),
+      );
+      for (const reason of d.reasons) meta(target, reason);
+    }
+  }
+  if (r.screening) {
+    const s = r.screening;
+    if (s.checked) meta(el, "Moderation checks completed: " + s.checked);
+    if (s.categories.length) warn(el, "Flagged: " + s.categories.join(", "));
+    if (s.unavailable)
+      warn(el, "Moderation incomplete. Inspect the content before approving.");
+  }
   if (detail.media_warning)
     warn(
       el,
-      "Media requires inspection. Analysis failed or a private network address is involved.",
+      "Content requires inspection. Check the warnings and the exact changes below.",
     );
   for (const c of r.conflicts)
     warn(el, [c.operation_id, c.reason].filter(Boolean).join(" · "));
@@ -176,6 +206,8 @@ function notes(el: HTMLElement, detail: Detail) {
         ),
       });
       if (s.private_network) warn(card, "Private network image");
+      if (a.moderation?.length)
+        warn(card, "Flagged: " + a.moderation.join(", "));
       const m = a.metadata;
       if (m)
         meta(
@@ -299,7 +331,7 @@ class Inbox extends Modal {
           .join(" · "),
       );
       if (row.status === "conflicted") warn(item, "Conflict · dismissal only");
-      if (row.media_warning) warn(item, "Media warning");
+      if (row.media_warning) warn(item, "Content warning");
     }
   }
   private async inspect(row: Pending) {
@@ -356,7 +388,7 @@ class Inbox extends Modal {
     if (approve && detail.media_warning)
       warn(
         el,
-        "You are accepting a media warning. Confirm only after inspecting the media.",
+        "You are accepting a content warning. Confirm only after inspecting the affected content.",
       );
     const actions = new Setting(el);
     actions.addButton((b) =>

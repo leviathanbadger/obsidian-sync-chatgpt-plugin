@@ -198,6 +198,14 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
     conflicts: [],
     resolution: { rebased: false },
     media_review: [],
+    screening: { checked: 1, unavailable: true, categories: ["custom"] },
+    approval_history: [2, 3].map((preview_version) => ({
+      preview_version,
+      mode: "conditional",
+      simulation: true,
+      would_auto_approve: false,
+      reasons: ["Rule 2 sensitive"],
+    })),
     preview: {
       offset: 4,
       removed: "old",
@@ -223,7 +231,18 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
   await buttons.get("Review")();
   await tick();
   assert.ok(text.includes("<img src=remote>"));
-  assert.ok(text.some((v) => v?.includes("Media requires inspection")));
+  for (const msg of [
+    "Content requires inspection",
+    "Earlier assessments",
+    "conditional (simulation)",
+    "Rule 2 sensitive",
+    "Moderation incomplete",
+    "Flagged: custom",
+  ])
+    assert.ok(
+      text.some((v) => v?.includes(msg)),
+      msg,
+    );
   buttons.get("Approve\u2026")();
   buttons.get("Cancel")();
   await tick();

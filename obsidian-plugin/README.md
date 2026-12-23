@@ -25,7 +25,7 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
 
 ## Review queued edits on Windows
 
-Vault Companion 0.2.0 adds an optional approval inbox. Upgrade the
+Vault Companion 0.3.0 includes an optional approval inbox. Upgrade the
 [Headless author](../docs/headless-writer.md#configure-one-vault) first.
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
@@ -43,12 +43,15 @@ namespace `mcp`. Keep that privilege away from MCP clients. No tunnel or
    Automatic submissions that already have approval are excluded. Media
    warnings still require a decision in automatic mode.
 3. Select **Review**. Read the destination, version, operation results,
-   conflicts, media warnings and exact changes. Expand the proposal details
+   conflicts, moderation and media warnings and exact changes. The policy
+   panel shows matching rules, simulation results and earlier assessments. Expand the proposal details
    for escaped text and the original revision. Returned content is plain
    text. Links, images, Markdown and plugin code stay inert.
 4. **Approve** followed by **Approve and publish** authorizes the reviewed
-   version for publication to Obsidian Sync. **Deny** also requires
-   confirmation. A conflict can only be dismissed. Cancel or close before
+   operations for publication to Obsidian Sync. The author may relocate
+   them after an independent change. Set `writes.approval.reapproveAfterRebase`
+   to `true` to require the latest preview. **Deny** always requires the
+   current version and confirmation. A conflict can only be dismissed. Cancel or close before
    confirmation to leave the proposal untouched. After confirmation the
    author can finish even if you close the window.
 5. If the author reports a change, inspect the latest preview. If a decision
