@@ -33,7 +33,7 @@ work around a tool limitation. These edits can sync to my real devices.
    - `list_edit_queue`, `get_edit_status`, `cancel_edits`
 2. Inspect the schemas of both batch tools before using the hints below.
    Can you see the fields inside `destination`, the values of `sources`, the
-   individual `operations` variants and their selectors? Can you find a
+   `operations[].op` choices and their selector fields? Can you find a
    usable `copy_task` example? Record any untyped objects or unresolved
    references, even if a direct call succeeds.
 3. Call `get_edit_policy` with each exact path. Check source and destination
@@ -42,6 +42,10 @@ work around a tool limitation. These edits can sync to my real devices.
    conditional, simulation off, manual by default, with automatic approval
    for the sandbox folder and a manual exception for the restricted file.
    A matching manual rule wins. The preview is how you test the path rules.
+   Check whether `operation_guide` tells you the required and optional fields
+   for each operation, even if ChatGPT hides the input descriptions. Compare
+   this per-vault list with the shared schema. Only the latter should include
+   `patch` when another vault permits it and this one does not.
 
 **If simulation is on**, you can still test forecasts. Every submission
 will require a person and approving it still publishes a real edit. Tell me

@@ -160,10 +160,21 @@ raise SystemExit(toolkit_gateway.main())
                             fields = tool["inputSchema"]["properties"]
                             for note in (fields["destination"], fields["sources"]["additionalProperties"]):
                                 self.assertEqual(set(note["required"]), {"path", "revision"})
-                            variants = fields["operations"]["items"]["oneOf"]
-                            copy, = [v for v in variants if v["properties"]["op"]["const"] == "copy_task"]
-                            self.assertEqual(set(copy["required"]), {"op", "id", "source", "target", "destination"})
-                            self.assertIn("block_ref", copy["properties"]["target"]["properties"])
+                            item = fields["operations"]["items"]
+                            self.assertEqual(item["type"], "object")
+                            self.assertEqual(set(item["required"]), {"op", "id"})
+                            for keyword in ("oneOf", "anyOf", "$ref"):
+                                self.assertNotIn(keyword, json.dumps(item))
+                            props = item["properties"]
+                            self.assertIn("copy_task", props["op"]["enum"])
+                            self.assertIn("copy_task(", props["op"]["description"])
+                            self.assertEqual(props["source"]["type"], "string")
+                            self.assertEqual(props["target"]["properties"]["block_ref"]["type"], "string")
+                            self.assertIn("list", props["destination"]["properties"]["kind"]["enum"])
+                            self.assertIn("after", props["position"]["properties"]["kind"]["enum"])
+                            self.assertEqual(props["block"]["properties"]["tasks"]["items"]["type"], "object")
+                        guide = gateway["get_edit_policy"]["outputSchema"]["properties"]["operation_guide"]
+                        self.assertEqual(guide["items"]["type"], "string")
                     for name, tool in reader.items():
                         for field in ("description", "inputSchema", "outputSchema"):
                             with self.subTest(tool=name, field=field):

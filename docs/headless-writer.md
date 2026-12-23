@@ -222,6 +222,19 @@ for their conflict checks.
 
 Supply the same `vault` on all nine calls, including lookups by proposal ID.
 
+ChatGPT may show an array of `unknown` when each item is a union of
+operation types. The Gateway planner advertises a single object with an
+`op` enum and inline fields for selectors, destinations, positions and
+blocks. Supply only the fields for the chosen operation. The server still
+validates each variant separately. Local stdio retains the full union.
+
+Read `get_edit_policy.operation_guide` for the selected vault's signatures
+even if the client hides input descriptions. Every operation needs `op`
+and a unique `id`. A question mark marks an optional field. For example,
+`copy_task(destination, source, target, position?)` requires three more
+fields and accepts an optional placement. The question mark is omitted
+from the JSON field name.
+
 1. Check `get_edit_policy`, then use `list_edit_blocks` or `get_note_properties`
    on the writer replica for revision and conflict detection. The reader's
    `list_blocks` works on a different replica.

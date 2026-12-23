@@ -57,7 +57,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Check writer permissions before planning edits. Supply a concrete note path to check source and destination grants after exclusions. Reports approval mode, queue limits, template setting coverage and approval requirements without reading the note or listing private paths. Use check_edit_conflicts for an actual batch.",
+        description = "Check writer permissions before planning edits. See operation_guide for each operation's required and optional fields, selectors and placement. Supply a concrete note path to check source and destination grants after exclusions. Reports approval mode, queue limits and template coverage without reading the note. Use check_edit_conflicts for an actual batch.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_policy(
@@ -88,7 +88,7 @@ impl Config {
         self.discover(query).map(Json).map_err(Into::into)
     }
     #[tool(
-        description = "Preview edits to one existing note without saving. Prefer task and section operations. Check get_edit_policy. Use a fresh idempotency_key unless retrying the identical batch. Review the diff, skipped operations, resolution and approval_preview before apply_edits. Simulation requires human approval even if would_auto_approve is true. Screening can require review. Rediscover and replan on conflict.",
+        description = "Preview edits to one existing note without saving. Prefer task and section operations. See get_edit_policy.operation_guide for fields per op. Use a fresh idempotency_key unless retrying the identical batch. Review the diff, skipped operations, resolution and approval_preview before apply_edits. Simulation requires human approval even if would_auto_approve is true. Screening can require review. Rediscover and replan on conflict.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(
@@ -99,7 +99,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Diagnose a proposed batch without queueing it. Check every operation with best-effort isolation. Returns conflicts, operation IDs when available and suggested next steps. Does not reserve an idempotency key or guarantee future approval.",
+        description = "Diagnose a batch without queueing. See get_edit_policy.operation_guide for fields per op. Check every operation with best-effort isolation. Returns conflicts, operation IDs when available and suggested next steps. Does not reserve an idempotency key or guarantee future approval.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn check_edit_conflicts(&self, Parameters(batch): Parameters<Request>) -> Json<ConflictReport> {

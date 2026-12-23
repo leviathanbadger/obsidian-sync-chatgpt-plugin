@@ -1,0 +1,213 @@
+//! ChatGPT can display an array of unknowns for a tagged oneOf. Advertise a
+//! concrete object at the Gateway boundary only. The strict Rust request type
+//! still validates every call and supplies both the fields and the usage guide.
+use rmcp::model::JsonObject;
+use serde_json::{Value, json};
+
+fn operations(schema: &JsonObject) -> &[Value] {
+    schema["properties"]["operations"]["items"]["oneOf"]
+        .as_array()
+        .expect("tagged edit variants")
+}
+
+fn signature(variant: &Value) -> String {
+    let op = variant["properties"]["op"]["const"].as_str().unwrap();
+    let required = variant["required"].as_array().unwrap();
+    let mut fields = Vec::new();
+    let mut optional = Vec::new();
+    for name in variant["properties"].as_object().unwrap().keys() {
+        if matches!(name.as_str(), "op" | "id") {
+            continue;
+        }
+        if required.iter().any(|v| v == name) {
+            fields.push(name.clone());
+        } else {
+            optional.push(format!("{name}?"));
+        }
+    }
+    fields.extend(optional);
+    format!("{op}({})", fields.join(", "))
+}
+
+pub(super) fn guide(schema: &JsonObject) -> Vec<String> {
+    let mut lines = vec![
+        "Each operation is a flat object with op, unique id and the fields below. ? marks optional fields. Omit unrelated fields.".into(),
+        "Use a selector for target, before, second and separator. Choose block_ref, block_id or content_hash. Add content_hash to pin a subtree. Use operation_ref alone for an earlier result where supported.".into(),
+        r#"For destination use {"kind":"root"} or kind section, list or task with selector fields alongside kind. Use root or section for headings and blocks. copy_task.source is a sources alias."#.into(),
+        r#"For position use {"kind":"first"} or {"kind":"last"}, or kind before or after with sibling selector fields alongside kind."#.into(),
+        r#"For block use {"kind":"paragraph","text":"Example"} or {"kind":"list","tasks":[{"text":"Example","marker":" "}]}. Use one character per checkbox marker."#.into(),
+    ];
+    for variant in operations(schema) {
+        let mut line = signature(variant);
+        if let Some(help) = variant["description"].as_str() {
+            line.push_str(" — ");
+            line.push_str(help);
+        }
+        lines.push(line);
+    }
+    lines
+}
+
+pub(super) fn for_gateway(schema: &mut JsonObject) {
+    let items = tagged(operations(schema), "op", &schema["$defs"]);
+    schema["properties"]["operations"]["items"] = items;
+    schema.remove("$defs");
+}
+
+// All variants of a given tag use the same type for a shared field. Only
+// their requiredness and documentation vary. Keep shared required fields
+// on the object, and document the others in the generated signatures.
+fn tagged(variants: &[Value], tag: &str, defs: &Value) -> Value {
+    let mut fields = JsonObject::new();
+    let mut names = Vec::new();
+    for variant in variants {
+        let properties = variant["properties"].as_object().unwrap();
+        names.push(properties[tag]["const"].clone());
+        for (key, value) in properties {
+            if key != tag {
+                fields
+                    .entry(key.clone())
+                    .or_insert_with(|| field(value, defs));
+            }
+        }
+    }
+    let mut discriminator = json!({"type":"string","enum":names});
+    if tag == "op" {
+        let signatures = variants
+            .iter()
+            .map(signature)
+            .collect::<Vec<_>>()
+            .join("; ");
+        discriminator["description"] = json!(format!(
+            "Include id and these fields (? optional). {signatures}"
+        ));
+    }
+    fields.insert(tag.to_owned(), discriminator);
+    let required = if tag == "op" {
+        vec!["op", "id"]
+    } else {
+        vec!["kind"]
+    };
+    json!({"type":"object","properties":fields,"required":required,"additionalProperties":false})
+}
+
+fn field(input: &Value, defs: &Value) -> Value {
+    // serde_json::Value deliberately accepts any JSON value, including null.
+    if input == true {
+        return json!({"description":"Typed JSON property value. Null is distinct from removal."});
+    }
+    let mut node = input;
+    if let Some(options) = node["anyOf"].as_array() {
+        node = options.iter().find(|o| o["type"] != "null").unwrap();
+    }
+    if let Some(name) = node["$ref"]
+        .as_str()
+        .and_then(|r| r.strip_prefix("#/$defs/"))
+    {
+        node = &defs[name];
+    }
+    let mut result = if let Some(variants) = node["oneOf"].as_array() {
+        tagged(variants, "kind", defs)
+    } else {
+        let mut object = node.clone();
+        if let Some(types) = node["type"].as_array() {
+            object["type"] = types.iter().find(|t| **t != "null").unwrap().clone();
+        }
+        if let Some(fields) = object["properties"].as_object_mut() {
+            for value in fields.values_mut() {
+                *value = field(value, defs);
+            }
+        }
+        if let Some(items) = object.get_mut("items") {
+            *items = field(items, defs);
+        }
+        object
+    };
+    if let Some(description) = node.get("description") {
+        result["description"] = description.clone();
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{PolicyQuery, Request, tests::fixture};
+
+    #[test]
+    fn gateway_has_concrete_fields_and_a_per_vault_guide_for_every_op() {
+        let (_dir, mut cfg) = fixture();
+        cfg.tunnel_session = true;
+        for patches in [false, true] {
+            cfg.allow_patches = patches;
+            let policy = cfg
+                .edit_policy(PolicyQuery {
+                    vault: cfg.vault.clone(),
+                    path: None,
+                })
+                .unwrap();
+            let help = policy.operation_guide.join("\n");
+            assert_eq!(help.contains("patch("), patches);
+            assert!(help.contains("create_task(destination, text, marker?, position?)"));
+            let router = cfg.exposed_tools();
+            for name in ["preview_edits", "check_edit_conflicts"] {
+                let route = router.get(name).unwrap();
+                let strict = &route.input_schema;
+                let mut gateway = (**strict).clone();
+                for_gateway(&mut gateway);
+                let serialized = serde_json::to_string(&gateway).unwrap();
+                for unsupported in ["$ref", "$defs", "oneOf", "anyOf", "allOf"] {
+                    assert!(!serialized.contains(unsupported), "{unsupported}");
+                }
+                let item = &gateway["properties"]["operations"]["items"];
+                assert_eq!(item["type"], "object");
+                assert_eq!(item["required"], json!(["op", "id"]));
+                let fields = &item["properties"];
+                let ops = fields["op"]["enum"].as_array().unwrap();
+                assert_eq!(ops.len(), operations(strict).len());
+                assert_eq!(ops.contains(&json!("patch")), patches);
+                assert_eq!(fields.get("old_lines").is_some(), patches);
+                for v in operations(strict) {
+                    assert!(ops.contains(&v["properties"]["op"]["const"]));
+                    assert!(help.contains(&signature(v)));
+                    for key in v["properties"].as_object().unwrap().keys() {
+                        assert!(fields.get(key).is_some(), "{key}");
+                    }
+                }
+                assert_eq!(
+                    fields["target"]["properties"]["block_ref"]["type"],
+                    "string"
+                );
+                assert_eq!(
+                    fields["destination"]["properties"]["kind"]["enum"],
+                    json!(["root", "section", "list", "task"])
+                );
+                assert_eq!(
+                    fields["position"]["properties"]["kind"]["enum"],
+                    json!(["first", "last", "before", "after"])
+                );
+                assert_eq!(
+                    fields["block"]["properties"]["tasks"]["items"]["properties"]["text"]["type"],
+                    "string"
+                );
+                let example = route
+                    .description
+                    .as_deref()
+                    .unwrap()
+                    .split_once("Example ")
+                    .unwrap()
+                    .1;
+                let mut batch: Value = serde_json::from_str(example).unwrap();
+                assert!(serde_json::from_value::<Request>(batch.clone()).is_ok());
+                // The transport lists fields across all variants. The handler still
+                // rejects unrelated fields and missing per-variant requirements.
+                batch["operations"][0]["text"] = json!("invalid for copy_task");
+                assert!(serde_json::from_value::<Request>(batch.clone()).is_err());
+                let copy = batch["operations"][0].as_object_mut().unwrap();
+                copy.remove("text");
+                copy.remove("source");
+                assert!(serde_json::from_value::<Request>(batch).is_err());
+            }
+        }
+    }
+}

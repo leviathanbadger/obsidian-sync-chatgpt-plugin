@@ -1,5 +1,7 @@
 //! Authenticated loopback transport for Docker Gateway. Resolve an exact
 //! vault on every request, including proposal lookups. No author methods.
+mod schema;
+
 use super::Config;
 use axum::{
     body::Body,
@@ -41,6 +43,9 @@ impl ServerHandler for Planner {
             .expect("nonempty planners");
         let mut list = config.list_tools(params, ctx).await?;
         for tool in &mut list.tools {
+            if matches!(tool.name.as_ref(), "preview_edits" | "check_edit_conflicts") {
+                schema::for_gateway(Arc::make_mut(&mut tool.input_schema));
+            }
             if tool.name == "list_blocks" {
                 tool.name = "list_edit_blocks".into();
             }
@@ -93,6 +98,14 @@ impl ServerHandler for Planner {
         })
         .await
         .map_err(|_| ErrorData::internal_error("Planner unavailable", None))?
+    }
+}
+
+impl Config {
+    pub(crate) fn operation_guide(&self) -> Vec<String> {
+        let router = self.exposed_tools();
+        let preview = router.get("preview_edits").expect("writer preview tool");
+        schema::guide(&preview.input_schema)
     }
 }
 

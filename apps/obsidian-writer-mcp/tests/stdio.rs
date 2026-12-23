@@ -86,6 +86,17 @@ fn stdio_client_can_queue_but_cannot_approve() {
         assert_eq!(info["access"]["destination"], granted);
         assert_eq!(info["access"]["source"], granted);
         assert_eq!(info["allow_patches"], true);
+        let guide = info["operation_guide"].as_array().unwrap();
+        assert!(guide.iter().any(|s| {
+            s.as_str()
+                .unwrap()
+                .starts_with("copy_task(destination, source, target, position?)")
+        }));
+        assert!(
+            guide
+                .iter()
+                .any(|s| s.as_str().unwrap().starts_with("patch("))
+        );
         let keys = info["allowed_properties"].as_array().unwrap();
         assert!(keys.contains(&json!("tags")) && !keys.contains(&json!("publish")));
         assert_eq!(info["exclude_templates"], true);

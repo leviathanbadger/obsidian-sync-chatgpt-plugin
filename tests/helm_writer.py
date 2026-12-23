@@ -271,7 +271,10 @@ def main():
             assert "result" in response and not response["result"].get("isError"), response
             return response["result"]["structuredContent"]
 
-        assert call("get_edit_policy")["approval_mode"] == "conditional"
+        policy_info = call("get_edit_policy")
+        assert policy_info["approval_mode"] == "conditional"
+        assert any(line.startswith("copy_task(") for line in policy_info["operation_guide"])
+        assert not any(line.startswith("patch(") for line in policy_info["operation_guide"])
         assert call("list_edit_blocks", path="Plan.md")["revision"] == revision
         assert call("get_note_properties", path="Plan.md")["properties"] == {}
         assert not call("check_edit_conflicts", **request)["conflicts"]
@@ -291,6 +294,10 @@ def main():
         for tool in page["tools"]:
             if tool["name"] in ("preview_edits", "check_edit_conflicts"):
                 assert "patch" not in json.dumps(tool["inputSchema"])
+                item = tool["inputSchema"]["properties"]["operations"]["items"]
+                assert item["type"] == "object" and "oneOf" not in item
+                assert "copy_task" in item["properties"]["op"]["enum"]
+                assert item["properties"]["target"]["properties"]["block_ref"]["type"] == "string"
         proposal = preview["proposal_id"]
         queued = call("apply_edits", proposal_id=proposal)
         assert queued["status"] == "awaiting_approval"
