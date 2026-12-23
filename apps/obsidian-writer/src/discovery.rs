@@ -127,17 +127,28 @@ impl Config {
         let snapshot = Snapshot::capture(&self.vault, note_path, &text, &doc)?;
         let path = self.snapshot_path(note_path, &snapshot.revision, &identity);
         let page = project(doc, &text, snapshot.revision.clone())?;
+        self.store_snapshot(&snapshot, path)?;
+        self.prune()?;
+        Ok(page)
+    }
+
+    fn store_snapshot(&self, snapshot: &Snapshot, path: PathBuf) -> Result<()> {
         let mut temp = NamedTempFile::new_in(&self.state).map_err(|_| "Snapshot unavailable")?;
         serde_json::to_writer(&mut temp, &snapshot).map_err(|_| "Cannot cache snapshot")?;
         temp.persist(path).map_err(|_| "Cannot persist snapshot")?;
-        self.prune()?;
-        Ok(page)
+        Ok(())
     }
 
     fn pair(&self, note: &Note, policy: ConflictPolicy) -> Result<InputPair> {
         let (text, id) = self.snapshot(&note.path)?;
         let current = Snapshot::capture(&self.vault, &note.path, &text, &Structure::parse(&text))?;
         let original = if current.revision == note.revision {
+            // Even revision-only previews need a baseline for a later rebase.
+            let path = self.snapshot_path(&note.path, &current.revision, &id);
+            if !path.try_exists().map_err(|_| "Cannot check snapshot")? {
+                self.store_snapshot(&current, path)?;
+                self.prune()?;
+            }
             None
         } else if policy == ConflictPolicy::Strict {
             return Err("Strict revision mismatch");

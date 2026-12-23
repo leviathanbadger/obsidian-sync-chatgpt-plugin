@@ -1,6 +1,8 @@
 //! Private offline journal. Only terminal review can transition a queued
-//! proposal to a saved edit. Treat any interrupted save as requiring human review.
+//! proposal to a saved edit. Preserve the semantic request for fresh previews.
+mod conflict;
 use crate::workspace::{Config, Identity, read};
+pub use conflict::Conflict;
 use obsidian_edits::{
     Batch, Preview, Result,
     request::{ConflictPolicy, Request, Resolution},
@@ -35,12 +37,23 @@ pub enum Status {
     AwaitingApproval,
     Denied,
     Expired,
+    Superseded,
     RecoveryRequired,
     SavedLocally,
 }
 
+#[derive(Serialize, Deserialize, JsonSchema, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    Rebase { proposal_id: String },
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Receipt {
+    #[serde(default)]
+    pub origin: Option<Origin>,
+    #[serde(default)]
+    pub conflicts: Vec<Conflict>,
     pub proposal_id: String,
     pub expires_at_unix: u64,
     pub status: Status,
@@ -53,6 +66,8 @@ pub struct Receipt {
 struct Record {
     policy: String,
     digest: String,
+    #[serde(default)]
+    request: Option<Request>,
     batch: Batch,
     identities: BTreeMap<String, Identity>,
     receipt: Receipt,
@@ -128,26 +143,74 @@ impl Config {
 
     pub fn preview(&self, batch: Request) -> Result<Receipt> {
         let _guard = self.lock()?;
-        batch.validate()?;
-        let hash = content_revision(&batch.idempotency_key);
-        let key = &hash[7..];
-        let digest =
-            content_revision(&serde_json::to_string(&batch).map_err(|_| "Invalid request")?);
-        if self
+        self.propose(batch, None)
+    }
+
+    pub fn rebase(&self, id: &str, new_key: String) -> Result<Receipt> {
+        let _guard = self.lock()?;
+        let mut original = self.lookup(id)?;
+        let mut request = original
+            .request
+            .clone()
+            .ok_or("Original semantic request unavailable. Rediscover and preview")?;
+        request.idempotency_key = new_key;
+        let next = self.propose(request, Some(&original))?;
+        if original.receipt.status != Status::Superseded {
+            original.receipt.status = Status::Superseded;
+            self.save(&original)?;
+        }
+        Ok(next)
+    }
+
+    fn replay(&self, key: &str, digest: &str) -> Result<Option<Receipt>> {
+        if !self
             .record_path(key)
             .try_exists()
             .map_err(|_| "Journal unavailable")?
         {
-            let existing = self.load_record(key)?;
-            if existing.digest != digest {
-                return Err("Idempotency key already used for another batch");
+            return Ok(None);
+        }
+        let existing = self.load_record(key)?;
+        if existing.digest != digest {
+            return Err("Idempotency key already used for another batch");
+        }
+        Ok(Some(existing.receipt))
+    }
+
+    fn propose(&self, request: Request, original: Option<&Record>) -> Result<Receipt> {
+        request.validate()?;
+        let hash = content_revision(&request.idempotency_key);
+        let key = &hash[7..];
+        let origin = original.map(|r| Origin::Rebase {
+            proposal_id: r.receipt.proposal_id.clone(),
+        });
+        let json = serde_json::to_string(&request).map_err(|_| "Invalid request")?;
+        let digest = match original {
+            None => content_revision(&json),
+            Some(record) => {
+                content_revision(&format!("rebase/{}/{json}", record.receipt.proposal_id))
             }
-            return Ok(existing.receipt);
+        };
+        if let Some(receipt) = self.replay(key, &digest)? {
+            return Ok(receipt);
+        }
+        if let Some(old) = original
+            && !matches!(
+                old.receipt.status,
+                Status::Preview | Status::AwaitingApproval | Status::Expired
+            )
+        {
+            return Err("Only an unsaved, active or expired proposal can be rebased");
         }
         self.check_capacity()?;
-        let (batch, resolution) = self.compile(batch)?;
+        let (batch, resolution) = self.compile(request.clone())?;
         let plan = self.plan(&batch)?;
+        if original.is_some_and(|old| old.identities != plan.identities) {
+            return Err("Input identity changed. Rediscover before editing");
+        }
         let receipt = Receipt {
+            conflicts: Conflict::skipped(&plan.preview),
+            origin,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             status: if plan.before == plan.after {
                 Status::Unchanged
@@ -161,6 +224,7 @@ impl Config {
         let record = Record {
             policy: self.policy(),
             digest,
+            request: Some(request),
             batch,
             identities: plan.identities,
             receipt,

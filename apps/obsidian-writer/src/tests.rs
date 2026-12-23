@@ -1,5 +1,6 @@
 mod blocks;
 mod metadata;
+mod recovery;
 use super::*;
 use crate::journal::Status;
 use serde_json::json;

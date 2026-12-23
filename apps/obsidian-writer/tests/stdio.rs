@@ -53,7 +53,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 5);
+    assert_eq!(list.len(), 7);
     let tool = list.iter().find(|t| t["name"] == "preview_edits").unwrap();
     assert!(
         tool["description"]

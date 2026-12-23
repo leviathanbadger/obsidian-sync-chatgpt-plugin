@@ -5,7 +5,7 @@ mod journal;
 mod tests;
 mod workspace;
 use discovery::{Properties, ReadProperties};
-use journal::Receipt;
+use journal::{Conflict, Receipt};
 use obsidian_edits::{Batch, request::Request};
 use obsidian_markdown::catalog::{BlockPage, ListBlocks};
 use rmcp::{
@@ -27,6 +27,19 @@ use workspace::Config;
 #[serde(deny_unknown_fields)]
 struct Proposal {
     proposal_id: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct NewProposal {
+    proposal_id: String,
+    /// Fresh key for this new preview. Reuse it only to retry the same request.
+    idempotency_key: String,
+}
+
+#[derive(serde::Serialize, JsonSchema)]
+struct ConflictReport {
+    conflicts: Vec<Conflict>,
 }
 
 #[tool_router]
@@ -52,14 +65,41 @@ impl Config {
         self.discover(query).map(Json).map_err(Into::into)
     }
     #[tool(
-        description = "Plan explicit edits to one allowlisted, existing offline note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Use get_note_properties before editing YAML fields, tags or aliases. Tag edits affect frontmatter only. Reserve patch for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
+        description = "Plan explicit edits to one allowlisted, existing offline note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Use get_note_properties before editing YAML fields, tags or aliases. Tag edits affect frontmatter only. Reserve patch for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Use check_edit_conflicts to diagnose failures. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(
         &self,
         Parameters(batch): Parameters<Request>,
-    ) -> std::result::Result<Json<Receipt>, String> {
-        self.preview(batch).map(Json).map_err(Into::into)
+    ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
+        self.preview(batch).map(Json).map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "Diagnose a proposed batch without queueing it. Check every operation with best-effort isolation. Returns conflicts, operation IDs when available and suggested next steps. Does not reserve an idempotency key or guarantee future approval.",
+        annotations(destructive_hint = false, open_world_hint = false)
+    )]
+    fn check_edit_conflicts(&self, Parameters(batch): Parameters<Request>) -> Json<ConflictReport> {
+        Json(ConflictReport {
+            conflicts: self.conflicts(batch),
+        })
+    }
+
+    #[tool(
+        description = "Recompile an unsaved or expired proposal against current files using its original semantic targets and conflict policy. On success supersedes the old proposal including queued review. Verify the new diff and skipped operations, then queue separately for new approval. Never use to retry a save.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn rebase_edits(
+        &self,
+        Parameters(p): Parameters<NewProposal>,
+    ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
+        self.rebase(&p.proposal_id, p.idempotency_key)
+            .map(Json)
+            .map_err(Conflict::error)
     }
     #[tool(
         description = "Queue this exact preview for separate local human review. Awaiting approval does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
@@ -72,8 +112,10 @@ impl Config {
     fn apply_edits(
         &self,
         Parameters(p): Parameters<Proposal>,
-    ) -> std::result::Result<Json<Receipt>, String> {
-        self.submit(&p.proposal_id).map(Json).map_err(Into::into)
+    ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
+        self.submit(&p.proposal_id)
+            .map(Json)
+            .map_err(Conflict::error)
     }
     #[tool(
         description = "Get the historical proposal and local save status. No Sync or reader index confirmation is implied.",

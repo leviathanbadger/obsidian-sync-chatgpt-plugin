@@ -20,7 +20,7 @@ pub struct Batch {
     pub operations: Vec<Operation>,
 }
 
-#[derive(Deserialize, Serialize, JsonSchema)]
+#[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Note {
     pub path: String,
@@ -28,7 +28,7 @@ pub struct Note {
     pub revision: String,
 }
 
-#[derive(Default, Deserialize, Serialize, JsonSchema, PartialEq)]
+#[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Policy {
     #[default]

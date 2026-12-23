@@ -4,7 +4,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub vault: String,
@@ -37,7 +37,7 @@ pub enum ConflictPolicy {
 /// A content_hash alongside an ID or reference also requires an unchanged subtree.
 /// operation_ref alone names an earlier operation result for parents, sibling
 /// anchors, new list destinations and section targets. Task targets must exist in the pinned note.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     pub block_ref: Option<String>,
@@ -48,7 +48,7 @@ pub struct Selector {
 
 /// Root or section for a heading. Tasks can also select an existing list
 /// or a parent task. Prefer list when prose separates groups of checkboxes.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Destination {
     Root {},
@@ -58,7 +58,7 @@ pub enum Destination {
 }
 
 /// Position among direct siblings. After follows the anchor's whole subtree.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Placement {
     First {},
@@ -68,7 +68,7 @@ pub enum Placement {
 }
 
 /// One plain paragraph or an unordered checkbox list. Use create_task for individual tasks.
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum BlockContent {
     Paragraph {
@@ -80,14 +80,14 @@ pub enum BlockContent {
     },
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct NewTask {
     pub text: String,
     pub marker: Option<char>,
 }
 
-#[derive(Serialize, Deserialize, JsonSchema)]
+#[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
     /// Set a top-level YAML property to a typed JSON value. Null is distinct from removal.
