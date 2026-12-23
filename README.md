@@ -16,7 +16,9 @@ It does not run Sync or modify notes. With Redis, callers can also write
 
 The [Vault Companion desktop plugin](obsidian-plugin/README.md) adds a note
 details button, image shortcuts and optional MCP matches to Obsidian Search.
-It can review and delete agent comments without editing notes.
+It can review and delete agent comments without editing notes. On Windows,
+the optional [approval inbox](obsidian-plugin/README.md#review-queued-edits-on-windows)
+alerts you to pending edits and can approve or deny them through the private author.
 
 ## Local access
 

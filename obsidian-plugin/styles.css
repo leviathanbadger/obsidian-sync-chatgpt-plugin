@@ -154,3 +154,59 @@
   color: var(--text-accent);
   margin-right: 6px;
 }
+
+.vc-pending {
+  color: var(--text-accent);
+  font-weight: var(--font-semibold);
+}
+.modal.vc-inbox {
+  width: min(780px, 92vw);
+}
+.vc-inbox .modal-content {
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  max-height: 72vh;
+}
+.vc-inbox .vc-meta {
+  color: var(--text-muted);
+  font-size: var(--font-ui-small);
+  margin: 4px 0;
+}
+.vc-inbox .vc-caution,
+.vc-inbox .vc-result {
+  padding: 8px 12px;
+  background: var(--background-secondary);
+  border-left: 3px solid var(--text-warning);
+  margin: 8px 0;
+}
+.vc-inbox .vc-result {
+  border-color: var(--interactive-accent);
+}
+.vc-inbox .vc-diff > div {
+  margin-bottom: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-s);
+}
+.vc-inbox .vc-minus {
+  background: rgba(var(--color-red-rgb), 0.13);
+}
+.vc-inbox .vc-plus {
+  background: rgba(var(--color-green-rgb), 0.13);
+}
+.vc-inbox pre {
+  background: transparent;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 0;
+  margin: 6px 0;
+  user-select: text;
+  font-family: var(--font-monospace);
+  font-variant-ligatures: none;
+}
+.vc-inbox .vc-row button:hover {
+  color: var(--text-normal);
+}
+.vc-inbox summary {
+  cursor: pointer;
+  margin: 14px 0;
+}

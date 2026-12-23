@@ -12,6 +12,10 @@ import { Reader, validPort, errorText } from "./client";
 import { imageActions } from "./images";
 import { Review, type Destination } from "./review";
 import { SearchPane } from "./search";
+import { Author } from "./approval-client";
+import { Approvals } from "./approvals";
+
+const APPROVAL_VAULT = "vault-companion:approval-vault";
 
 interface Options {
   port: number;
@@ -31,6 +35,8 @@ export default class Companion extends Plugin {
   private searches = new Map<HTMLElement, SearchPane>();
   private reviews = new Set<Review>();
   private active = false;
+  private approvalBar!: HTMLElement;
+  approvals?: Approvals;
 
   async onload() {
     const saved = await this.loadData();
@@ -38,6 +44,21 @@ export default class Companion extends Plugin {
     if (typeof saved?.vault === "string")
       this.options.vault = saved.vault.trim();
     this.options.search = saved?.search === true;
+    this.approvalBar = this.addStatusBarItem();
+    this.approvalBar.addClass("mod-clickable");
+    this.approvalBar.hide();
+    this.approvalBar.setAttribute("aria-label", "Review pending edits");
+    this.addCommand({
+      id: "approve-edits",
+      name: "Review pending edits",
+      callback: () => {
+        if (this.approvals) this.approvals.open();
+        else
+          new Notice(
+            "Enable local edit approvals in Vault Companion settings first.",
+          );
+      },
+    });
     this.connect();
     this.addSettingTab(new Preferences(this));
     this.registerEditorExtension(
@@ -77,6 +98,8 @@ export default class Companion extends Plugin {
     this.disconnect();
   }
   private disconnect() {
+    this.approvals?.close();
+    this.approvals = undefined;
     for (const modal of this.reviews) modal.close();
     this.reader?.close();
     for (const pane of this.searches.values()) pane.destroy();
@@ -90,7 +113,29 @@ export default class Companion extends Plugin {
       this.options.port,
       this.options.vault || this.app.vault.getName(),
     );
+    this.startApprovals();
     if (this.active) this.sync();
+  }
+  private startApprovals() {
+    this.approvals?.close();
+    this.approvals = undefined;
+    if (
+      process.platform === "win32" &&
+      this.app.loadLocalStorage(APPROVAL_VAULT) === this.reader.vault
+    )
+      this.approvals = new Approvals(
+        this.app,
+        new Author(this.reader.vault),
+        this.approvalBar,
+      );
+  }
+  enableApprovals(enabled: boolean) {
+    this.app.saveLocalStorage(
+      APPROVAL_VAULT,
+      enabled ? this.reader.vault : null,
+    );
+    this.startApprovals();
+    this.approvals?.open();
   }
   enableSearch(value: boolean) {
     this.options.search = value;
@@ -231,6 +276,7 @@ class Preferences extends PluginSettingTab {
         options.port = Number(port);
         options.vault = vault.trim();
         plugin.connect();
+        this.display();
         try {
           await plugin.saveData(options);
           await plugin.reader.check();
@@ -240,6 +286,27 @@ class Preferences extends PluginSettingTab {
         }
       }),
     );
+    if (process.platform === "win32") {
+      new Setting(el)
+        .setName("Review edits on this computer")
+        .setDesc(
+          "Use Docker Desktop kubectl to review and publish edits for " +
+            plugin.reader.vault +
+            ". Checks every 30 seconds and alerts you in the background. Requires a trusted vault and the updated author.",
+        )
+        .addToggle((t) =>
+          t.setValue(!!plugin.approvals).onChange((enabled) => {
+            if (enabled && vault.trim() !== options.vault) {
+              new Notice(
+                "Save the server vault name before enabling approvals.",
+              );
+              t.setValue(false);
+              return;
+            }
+            plugin.enableApprovals(enabled);
+          }),
+        );
+    }
     new Setting(el)
       .setName("Search MCP notes and media")
       .setDesc(

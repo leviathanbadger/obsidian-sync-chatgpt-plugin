@@ -179,7 +179,7 @@ authenticated operator access through Kubernetes exec starts the planner.
 The optional [tunnel bridge](headless-writer.md#tunnel-access) offers eight
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.
 The dedicated author owns the isolated writable replica, serializes Sync
-and edits, and defaults to terminal approval of the exact diff. Never grant
+and edits, and defaults to human approval of the exact diff. Never grant
 agents general exec access. A paired desktop companion using Obsidian's
 [Vault API](https://docs.obsidian.md/Plugins/Vault) remains a future option.
 Never run Headless against the desktop directory.
@@ -424,7 +424,7 @@ To opt in, add `"allow_patches": true` to the offline writer policy and use
 a fresh private state directory for that policy. It defaults to false even
 when `allow_offline_writes` is enabled. A policy denial blocks the entire
 batch, including under `best_effort`. Patches follow the same preview,
-terminal approval, backup and replay rules as task edits.
+human approval, backup and replay rules as task edits.
 
 For example, this operation replaces one line of prose with two. Put it
 in the `operations` array alongside any independent task edits.

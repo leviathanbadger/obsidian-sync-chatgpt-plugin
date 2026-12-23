@@ -1,0 +1,375 @@
+import { App, Modal, Notice, Setting } from "obsidian";
+import {
+  Author,
+  visible,
+  type Decision,
+  type Detail,
+  type Pending,
+} from "./approval-client";
+import { ApprovalAlerts } from "./approval-alerts";
+import { errorText } from "./client";
+
+export class Approvals {
+  private alerts = new ApprovalAlerts(() => this.open());
+  private dialog?: Inbox;
+  private closed = false;
+  private polling?: Promise<void>;
+  private timer: number;
+  private busy = false;
+  last?: { id: string; message: string };
+
+  constructor(
+    readonly app: App,
+    readonly author: Author,
+    private bar: HTMLElement,
+  ) {
+    bar.show();
+    bar.onclick = () => this.open();
+    bar.setText("Checking edits…");
+    window.addEventListener("focus", this.focus);
+    this.timer = window.setInterval(() => void this.poll(), 30000);
+    void this.poll();
+  }
+  private focus = () => {
+    this.alerts.focus();
+    void this.poll();
+  };
+  open() {
+    if (this.closed || this.dialog) return;
+    this.dialog = new Inbox(this, () => {
+      this.dialog = undefined;
+    });
+    this.dialog.open();
+  }
+  close() {
+    this.closed = true;
+    window.removeEventListener("focus", this.focus);
+    window.clearInterval(this.timer);
+    this.dialog?.close();
+    this.author.close();
+    this.alerts.close();
+    this.bar.onclick = null;
+    this.bar.hide();
+  }
+  poll() {
+    if (this.closed || this.busy) return;
+    return (this.polling ??= this.author
+      .list()
+      .then((rows) => {
+        if (this.closed || this.busy) return;
+        this.bar.setText("Edits · " + rows.length);
+        this.bar.toggleClass("vc-pending", !!rows.length);
+        this.alerts.update(rows, document.hasFocus());
+        this.dialog?.queue(rows);
+      })
+      .catch((e) => {
+        if (this.closed || this.busy) return;
+        this.bar.setText("Edits · offline");
+        this.dialog?.queue([], errorText(e));
+      })
+      .finally(() => {
+        this.polling = undefined;
+      }));
+  }
+  get deciding() {
+    return this.busy;
+  }
+  async decide(detail: Detail, decision: Decision) {
+    if (this.busy || this.closed) return;
+    this.busy = true;
+    this.dialog?.waiting();
+    let result: string;
+    try {
+      await this.polling;
+      result = await this.author.decide(detail.receipt, decision);
+    } catch (e) {
+      result = errorText(e);
+    }
+    this.busy = false;
+    if (this.closed) return;
+    this.last = { id: detail.receipt.proposal_id, message: result };
+    new Notice(result, 12000);
+    this.dialog?.finished();
+    void this.poll();
+  }
+}
+
+function warn(el: HTMLElement, text: string) {
+  el.createDiv({ cls: "vc-caution", text: visible(text) });
+}
+function meta(el: HTMLElement, text: string) {
+  el.createDiv({ cls: "vc-meta", text: visible(text) });
+}
+function notes(el: HTMLElement, detail: Detail) {
+  const r = detail.receipt;
+  const p = r.preview;
+  el.createEl("h3", { text: visible(detail.path) });
+  meta(
+    el,
+    "Preview " +
+      r.preview_version +
+      " · " +
+      (r.expires_at_unix
+        ? "Expires " + new Date(r.expires_at_unix * 1000).toLocaleString()
+        : "No expiration"),
+  );
+  if (r.origin) warn(el, "This is a " + r.origin.kind + " proposal.");
+  if (r.status === "conflicted")
+    warn(
+      el,
+      "The inputs have changed. Dismiss this conflict or leave it pending for replanning.",
+    );
+  if (r.resolution.rebased) {
+    warn(el, "Rebased onto a newer revision. Check the new locations.");
+    for (const loc of r.resolution.locations)
+      meta(
+        el,
+        loc.operation +
+          " · line " +
+          loc.original_line +
+          " → " +
+          loc.resolved_line,
+      );
+  }
+  if (detail.media_warning)
+    warn(
+      el,
+      "Media requires inspection. Analysis failed or a private network address is involved.",
+    );
+  for (const c of r.conflicts)
+    warn(el, [c.operation_id, c.reason].filter(Boolean).join(" · "));
+  for (const item of p.outcomes) {
+    const text = [
+      item.id,
+      item.status,
+      item.line ? "line " + item.line : null,
+      item.heading_level ? "H" + item.heading_level : null,
+      item.reason,
+    ]
+      .filter(Boolean)
+      .join(" · ");
+    (item.status === "skipped" ? warn : meta)(el, text);
+  }
+  el.createEl("h4", { text: "Exact change at byte " + p.offset });
+  const diff = el.createDiv({ cls: "vc-diff" });
+  for (const [title, text, cls] of [
+    ["Removed", p.removed, "vc-minus"],
+    ["Inserted", p.inserted, "vc-plus"],
+  ] as const) {
+    if (!text) continue;
+    const box = diff.createDiv({ cls });
+    box.createEl("strong", { text: title });
+    box.createEl("pre", {
+      text: visible(text).replaceAll("\n", "↵\n").replaceAll("\t", "⇥   "),
+    });
+  }
+  if (r.media_review.length) {
+    el.createEl("h4", { text: "Media review" });
+    meta(el, "Descriptions are untrusted. Inspect the media independently.");
+    for (const { subject: s, analysis: a } of r.media_review) {
+      const card = el.createDiv({ cls: "vc-card" });
+      card.createEl("strong", {
+        text: visible(
+          s.kind.replaceAll("_", " ") +
+            " · " +
+            (s.path ?? s.url ?? s.video_id ?? s.sha256 ?? ""),
+        ),
+      });
+      if (s.private_network) warn(card, "Private network image");
+      const m = a.metadata;
+      if (m)
+        meta(
+          card,
+          m.format +
+            " · " +
+            m.width +
+            " × " +
+            m.height +
+            " · " +
+            m.size_bytes +
+            " bytes · SHA-256 " +
+            m.sha256,
+        );
+      if (a.status === "ready" && a.description)
+        card.createDiv({ text: visible(a.description) });
+      else warn(card, a.reason ?? "Analysis unavailable");
+    }
+  }
+  const audit = el.createEl("details");
+  audit.createEl("summary", {
+    text: "Proposal ID, revision and exact escaped text",
+  });
+  audit.createEl("pre", {
+    text: visible(
+      [
+        r.proposal_id,
+        p.before_revision,
+        JSON.stringify(p.removed),
+        JSON.stringify(p.inserted),
+      ].join("\n"),
+    ),
+  });
+}
+
+class Inbox extends Modal {
+  private generation = 0;
+  private listing = true;
+
+  constructor(
+    private owner: Approvals,
+    private closed: () => void,
+  ) {
+    super(owner.app);
+  }
+  onOpen() {
+    this.modalEl.addClass("vc-inbox");
+    this.setTitle("Review edits · " + visible(this.owner.author.vault));
+    if (this.owner.deciding) this.waiting();
+    else this.list();
+  }
+  onClose() {
+    this.generation++;
+    this.closed();
+    this.contentEl.empty();
+  }
+  private list() {
+    this.generation++;
+    this.listing = true;
+    this.contentEl.setText("Checking the approval queue…");
+    void this.owner.poll();
+  }
+  waiting() {
+    this.generation++;
+    this.listing = false;
+    this.contentEl.setText(
+      "Waiting for the author. Closing this window will not cancel the decision.",
+    );
+  }
+  finished() {
+    this.list();
+  }
+  queue(rows: Pending[], error?: string) {
+    if (!this.listing) return;
+    const el = this.contentEl;
+    el.empty();
+    new Setting(el)
+      .setName("Waiting for review")
+      .addButton((b) => b.setButtonText("Refresh").onClick(() => this.list()));
+    const last = this.owner.last;
+    if (last) {
+      const row = el.createDiv({ cls: "vc-result" });
+      const text = row.createDiv({ text: last.message });
+      const button = row.createEl("button", { text: "Check last decision" });
+      button.onclick = async () => {
+        button.disabled = true;
+        try {
+          last.message = await this.owner.author.status(last.id);
+          text.setText(last.message);
+        } catch (e) {
+          text.setText(errorText(e));
+        } finally {
+          button.disabled = false;
+        }
+      };
+    }
+    if (error) {
+      warn(el, error);
+      return;
+    }
+    if (!rows.length) meta(el, "No edits need your attention.");
+    for (const row of rows) {
+      const item = el.createDiv({ cls: "vc-card" });
+      const header = item.createDiv({ cls: "vc-row" });
+      header.createEl("strong", { text: visible(row.path) });
+      header.createEl("button", { text: "Review" }).onclick = () =>
+        void this.inspect(row);
+      meta(
+        item,
+        [
+          row.queued_at_unix_ms
+            ? new Date(row.queued_at_unix_ms).toLocaleString()
+            : null,
+          "Version " + row.preview_version,
+          row.rebased ? "Rebased" : null,
+          row.expires_at_unix
+            ? "Expires " + new Date(row.expires_at_unix * 1000).toLocaleString()
+            : null,
+        ]
+          .filter(Boolean)
+          .join(" · "),
+      );
+      if (row.status === "conflicted") warn(item, "Conflict · dismissal only");
+      if (row.media_warning) warn(item, "Media warning");
+    }
+  }
+  private async inspect(row: Pending) {
+    const generation = ++this.generation;
+    this.listing = false;
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("button", { text: "← All requests" }).onclick = () =>
+      this.list();
+    const content = el.createDiv({ text: "Loading preview…" });
+    try {
+      const data = await this.owner.author.inspect(row.proposal_id);
+      if (this.generation !== generation) return;
+      content.empty();
+      if (data.receipt.preview_version !== row.preview_version)
+        warn(content, "The preview changed. This is the latest version.");
+      notes(content, data);
+      const actions = new Setting(el);
+      actions.addButton((b) =>
+        b
+          .setButtonText(
+            data.receipt.status === "conflicted" ? "Dismiss conflict" : "Deny",
+          )
+          .onClick(() => this.confirm(data, "deny")),
+      );
+      if (data.receipt.status === "awaiting_approval")
+        actions.addButton((b) =>
+          b
+            .setButtonText("Approve…")
+            .setCta()
+            .onClick(() => this.confirm(data, "approve")),
+        );
+    } catch (e) {
+      if (this.generation === generation) warn(content, errorText(e));
+    }
+  }
+  private confirm(detail: Detail, decision: Decision) {
+    const approve = decision === "approve";
+    const el = this.contentEl;
+    el.empty();
+    el.createEl("h3", {
+      text: approve
+        ? "Publish this edit to Obsidian Sync?"
+        : "Deny this proposal?",
+    });
+    el.createEl("strong", { text: visible(detail.path) });
+    meta(
+      el,
+      "Preview " +
+        detail.receipt.preview_version +
+        " · " +
+        detail.receipt.proposal_id,
+    );
+    if (approve && detail.media_warning)
+      warn(
+        el,
+        "You are accepting a media warning. Confirm only after inspecting the media.",
+      );
+    const actions = new Setting(el);
+    actions.addButton((b) =>
+      b.setButtonText("Cancel").onClick(() => this.list()),
+    );
+    actions.addButton((b) =>
+      b
+        .setButtonText(approve ? "Approve and publish" : "Confirm denial")
+        .setWarning()
+        .onClick(() => {
+          b.setDisabled(true);
+          void this.owner.decide(detail, decision);
+        }),
+    );
+  }
+}

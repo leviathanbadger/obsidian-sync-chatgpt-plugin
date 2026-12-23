@@ -23,6 +23,57 @@ maintains the forward, so deployments can keep `--no-forward` while it is runnin
 For a standalone forward, run `python tools/forward.py start` from the repository
 root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s request path.
 
+## Review queued edits on Windows
+
+Vault Companion 0.2.0 adds an optional approval inbox. Upgrade the
+[Headless author](../docs/headless-writer.md#configure-one-vault) first.
+Use a trusted vault, plugin installation, Windows account and Docker Desktop
+cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
+`%ProgramFiles%` with your normal user kubeconfig. It needs permission to get
+the `obsidian-mcp` Deployment and exec into its author in `docker-desktop`,
+namespace `mcp`. Keep that privilege away from MCP clients. No tunnel or
+`writes.tunnel` setting is required for desktop review.
+
+1. Save the correct **Server vault name**. Enable **Review edits on this
+   computer** in Vault Companion settings. This choice defaults off and is
+   stored in local storage for this vault and server name. It is independent
+   of the reader's connection test.
+2. Click **Edits** in the status bar or run **Vault Companion: Review pending
+   edits**. The count covers requests awaiting a person and conflicts.
+   Automatic submissions that already have approval are excluded. Media
+   warnings still require a decision in automatic mode.
+3. Select **Review**. Read the destination, version, operation results,
+   conflicts, media warnings and exact changes. Expand the proposal details
+   for escaped text and the original revision. Returned content is plain
+   text. Links, images, Markdown and plugin code stay inert.
+4. **Approve** followed by **Approve and publish** authorizes the reviewed
+   version for publication to Obsidian Sync. **Deny** also requires
+   confirmation. A conflict can only be dismissed. Cancel or close before
+   confirmation to leave the proposal untouched. After confirmation the
+   author can finish even if you close the window.
+5. If the author reports a change, inspect the latest preview. If a decision
+   times out, use **Check last decision** during the current session or
+   check `get_edit_status` with the proposal ID. Never resubmit to resolve
+   an uncertain upload. [Verify or recover](../docs/headless-writer.md#verify-and-recover)
+   before proceeding. A published upload can still await independent verification.
+
+The plugin checks on startup, on focus and every 30 seconds while Obsidian
+is running. Background timers can be delayed. On Windows it requests a
+numbered taskbar overlay and flashes the window button for new or revised
+requests while unfocused. Focusing stops the flash. The count clears when
+the queue empties or you disable the feature. Availability depends on
+Obsidian's Electron integration and Windows taskbar settings. When flashing
+is unavailable, the plugin attempts a desktop notification with the count,
+without vault names, paths or note text. Windows notification settings can
+suppress it. Click the notification to open the queue.
+
+The plugin opens a private author process with a fixed command and sends
+the vault and request over stdin. The author verifies the vault and the
+displayed proposal version, then uses the same preflight and publication
+checks as terminal review. Neither the HTTP reader nor the remote tunnel
+accepts approval decisions. The plugin never writes the local Markdown file
+directly. Sync delivers the approved edit to the desktop.
+
 ## Review a note
 
 - Click the notebook icon in the note header or run **Vault Companion: View
@@ -49,8 +100,8 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
   image list with a warning. Source mode has no rendered image toolbar.
 
 The reader receives vault names, note paths and identifiers for these lookups.
-The plugin hashes the local note on this device. It never uploads note bodies,
-loads external embeds from returned text or writes to Markdown files.
+The plugin hashes the local note on this device. Review lookups never
+upload note bodies, load external embeds or edit the note.
 
 ## Search
 

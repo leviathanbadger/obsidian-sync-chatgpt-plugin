@@ -174,7 +174,8 @@ including its shared queue, proposal diffs, note content and media review.
 There is no per-agent ownership. Keep the tunnel restricted to trusted users.
 
 The vault's `writes.approval.mode` applies unchanged. With `manual` the
-operator reviews and approves the exact diff in a [terminal](#operate).
+operator reviews and approves the exact diff in a [terminal](#operate) or
+[Vault Companion on Windows](../obsidian-plugin/README.md#review-queued-edits-on-windows).
 With `automatic`, submitting a proposal can publish to Sync without another
 confirmation. Required media review can incur charges in either mode. A
 review warning still requires human approval.
@@ -312,7 +313,7 @@ Each author keeps a separate durable queue on its claim. Configure
 
 | Field | Default | Effect |
 | --- | --- | --- |
-| `mode` | `manual` | Either `manual` for terminal review or `automatic` for unattended publication on submission. |
+| `mode` | `manual` | Either `manual` for desktop or terminal review or `automatic` for unattended publication on submission. |
 | `expirationHours` | 168 | 1 to 87,600 hours starting at submission. Zero keeps queued items indefinitely. |
 | `maxPending` | 100 | 1 to 1,000 per vault. Includes conflicts and queued automatic edits. |
 | `historyRetentionDays` | 30 | 1 to 3,650 days for completed receipts, idempotency records and associated backups. |
@@ -368,6 +369,14 @@ undo and replay protection for the expired record end. Never retry an
 old publication by submitting it again.
 
 ## Operate
+
+For Windows approval alerts and a review inbox, enable
+[Vault Companion desktop approvals](../obsidian-plugin/README.md#review-queued-edits-on-windows).
+The local plugin invokes `desktop-review` in the private author using the
+operator's Kubernetes access. A decision includes the vault, proposal ID,
+preview version and expected status. A changed preview needs fresh review.
+This command is unavailable to both the tunnel and the planner.
+The terminal workflow below remains available independently.
 
 Use a Bash or WSL terminal with the intended operator context. Container
 numbers are the zero-based positions in `vaults`. The example uses entry 0.
@@ -458,7 +467,8 @@ exercise automatic publication against a real remote.
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
 fake credentials, seeded Redis descriptions and simulated clients. It checks
 socket isolation, media descriptions, the bound tunnel transport, rejection of
-a stale approval mode and a manual proposal through terminal approval.
+a stale approval mode, terminal denial, stale desktop decision rejection and
+publication of the reviewed version through the desktop command.
 Run `cargo build --locked -p obsidian-writer` and then
 `python -B tests/test_writer_bridge.py` for isolated relay, manual and
 automatic submission tests with synthetic local files.

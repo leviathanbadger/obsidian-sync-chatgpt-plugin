@@ -1,0 +1,275 @@
+import { execFile } from "node:child_process";
+import { join } from "node:path";
+import { homedir } from "node:os";
+
+type Status = "awaiting_approval" | "conflicted";
+export type Decision = "approve" | "deny";
+export interface Version {
+  proposal_id: string;
+  status: Status;
+  preview_version: number;
+}
+export interface Pending extends Version {
+  path: string;
+  media_warning: boolean;
+  queued_at_unix_ms?: number;
+  expires_at_unix?: number;
+  rebased: boolean;
+}
+interface Media {
+  subject: {
+    kind: string;
+    private_network?: boolean;
+    path?: string;
+    url?: string;
+    video_id?: string;
+    sha256?: string;
+  };
+  analysis: {
+    status: string;
+    description?: string;
+    reason?: string;
+    metadata?: {
+      format: string;
+      width: number;
+      height: number;
+      size_bytes: number;
+      sha256: string;
+    };
+  };
+}
+export interface Detail {
+  path: string;
+  media_warning: boolean;
+  receipt: Version & {
+    origin?: { kind: string };
+    expires_at_unix?: number;
+    conflicts: { reason: string; operation_id?: string }[];
+    resolution: {
+      rebased: boolean;
+      locations: {
+        operation: string;
+        original_line: number;
+        resolved_line: number;
+      }[];
+    };
+    media_review: Media[];
+    preview: {
+      offset: number;
+      removed: string;
+      inserted: string;
+      before_revision: string;
+      outcomes: {
+        id: string;
+        status: string;
+        reason?: string;
+        line?: number;
+        heading_level?: number;
+      }[];
+    };
+  };
+}
+
+const selector = String.raw`jsonpath={range .spec.template.spec.containers[*]}{.name}{"\t"}{.env[?(@.name=="VAULT")].value}{"\n"}{end}`;
+const unavailable =
+  "Author unavailable. Check Docker Desktop, the writer deployment and vault name.";
+const uncertain =
+  "Decision outcome unknown. Check the proposal status before taking further action.";
+type Run = (
+  args: string[],
+  input?: string,
+  signal?: AbortSignal,
+) => Promise<string>;
+
+const run: Run = (args, input, signal) =>
+  new Promise((resolve, reject) => {
+    // Never search the vault for an executable or use a path from synced settings.
+    const exe = join(
+      process.env.ProgramFiles || "C:\\Program Files",
+      "Docker",
+      "Docker",
+      "resources",
+      "bin",
+      "kubectl.exe",
+    );
+    const child = execFile(
+      exe,
+      ["--context", "docker-desktop", "--namespace", "mcp", ...args],
+      {
+        cwd: homedir(),
+        windowsHide: true,
+        signal,
+        timeout: signal ? 15000 : 300000,
+        maxBuffer: 8 * 1024 * 1024,
+        env: {
+          SystemRoot: process.env.SystemRoot,
+          USERPROFILE: homedir(),
+          TEMP: process.env.TEMP,
+          TMP: process.env.TMP,
+          LOCALAPPDATA: process.env.LOCALAPPDATA,
+          APPDATA: process.env.APPDATA,
+        },
+        encoding: "utf8",
+      },
+      (err, stdout) => (err ? reject(new Error(unavailable)) : resolve(stdout)),
+    );
+    child.stdin?.on("error", () => reject(new Error(unavailable)));
+    child.stdin?.end(input);
+  });
+
+function isVersion(v: Version) {
+  return (
+    typeof v?.proposal_id === "string" &&
+    /^[0-9a-f]{64}\.[0-9a-f-]{36}$/.test(v.proposal_id) &&
+    Number.isSafeInteger(v.preview_version) &&
+    v.preview_version > 0 &&
+    (v.status === "awaiting_approval" || v.status === "conflicted")
+  );
+}
+
+// Render invisible control and bidi characters as literals in all review text.
+export function visible(value: string) {
+  return value.replace(
+    /[\u0000-\u0008\u000b-\u001f\u007f-\u009f\u061c\u200b-\u200f\u2028-\u202e\u2066-\u2069\ufeff]/gu,
+    (c) => "\\u{" + c.codePointAt(0)!.toString(16) + "}",
+  );
+}
+
+export function outcome(status: string, transfer?: string) {
+  switch (transfer) {
+    case "verified":
+    case "reconciled":
+      return "Published and verified by the reader.";
+    case "published":
+      return "Published. Independent verification is still pending. Do not resubmit.";
+    case "uncertain":
+      return "Sync outcome uncertain. Check the author before taking further action.";
+  }
+  if (status === "denied") return "Proposal denied.";
+  if (status === "recovery_required")
+    return "Operator recovery required. Do not resubmit.";
+  return (
+    "Current proposal status: " + visible(status.replaceAll("_", " ")) + "."
+  );
+}
+
+export class Author {
+  private container?: string;
+  private lifetime = new AbortController();
+  constructor(
+    readonly vault: string,
+    private execute: Run = run,
+  ) {}
+  close() {
+    this.lifetime.abort();
+  }
+
+  private async request(action: { kind: string; [key: string]: unknown }) {
+    const signal = this.lifetime.signal;
+    let sent = false;
+    try {
+      if (!this.container) {
+        const rows = await this.execute(
+          ["get", "deployment", "obsidian-mcp", "-o", selector],
+          undefined,
+          signal,
+        );
+        const candidates = rows
+          .split(/\r?\n/)
+          .map((row) => row.split("\t"))
+          .filter(
+            ([name, vault]) =>
+              /^author-(0|[1-9]\d{0,3})$/.test(name ?? "") &&
+              vault?.replaceAll("$$", () => "$") === this.vault,
+          );
+        if (candidates.length !== 1) throw new Error();
+        this.container = candidates[0]![0]!;
+      }
+      signal.throwIfAborted();
+      const decision = action.kind === "decide";
+      sent = decision;
+      // Once dispatched, let the author finish even if Obsidian closes the modal.
+      const raw = await this.execute(
+        [
+          "exec",
+          "-i",
+          "deployment/obsidian-mcp",
+          "-c",
+          this.container,
+          "--",
+          "obsidian-writer",
+          "desktop-review",
+          "/etc/obsidian-mcp/config.yaml",
+        ],
+        JSON.stringify({ vault: this.vault, action }),
+        decision ? undefined : signal,
+      );
+      const response = JSON.parse(raw);
+      if (
+        response.vault !== this.vault ||
+        (!response.result && typeof response.error !== "string")
+      )
+        throw new Error();
+      return response;
+    } catch {
+      this.container = undefined;
+      throw new Error(sent ? uncertain : unavailable);
+    }
+  }
+  async list(): Promise<Pending[]> {
+    const pending = (await this.request({ kind: "list" })).result?.pending;
+    if (
+      !Array.isArray(pending) ||
+      !pending.every((item) => isVersion(item) && typeof item.path === "string")
+    )
+      throw new Error(unavailable);
+    return pending;
+  }
+  async status(proposal_id: string) {
+    const r = (await this.request({ kind: "inspect", proposal_id })).result
+      ?.receipt;
+    if (r?.proposal_id !== proposal_id || typeof r.status !== "string")
+      throw new Error(unavailable);
+    return outcome(r.status, r.transfer?.state);
+  }
+  async inspect(proposal_id: string): Promise<Detail> {
+    const data = (await this.request({ kind: "inspect", proposal_id })).result;
+    const r = data?.receipt;
+    if (!isVersion(r) || r.proposal_id !== proposal_id)
+      throw new Error(
+        "Proposal is no longer awaiting review. Refresh the queue.",
+      );
+    if (
+      typeof data.path !== "string" ||
+      typeof data.media_warning !== "boolean" ||
+      typeof r.preview?.removed !== "string" ||
+      typeof r.preview?.inserted !== "string" ||
+      !Array.isArray(r.media_review) ||
+      !Array.isArray(r.preview.outcomes) ||
+      !Array.isArray(r.conflicts)
+    )
+      throw new Error(unavailable);
+    return data;
+  }
+  async decide(version: Version, decision: Decision) {
+    if (
+      !isVersion(version) ||
+      (decision === "approve" && version.status !== "awaiting_approval")
+    )
+      throw new Error("This proposal cannot be approved.");
+    const { proposal_id, status, preview_version } = version;
+    const response = await this.request({
+      kind: "decide",
+      proposal_id,
+      status,
+      preview_version,
+      decision,
+    });
+    if (response.error)
+      throw new Error(
+        visible(response.error) + ". Refresh and review the current state.",
+      );
+    if (typeof response.result?.status !== "string") throw new Error(uncertain);
+    return outcome(response.result.status, response.result.transfer?.state);
+  }
+}
