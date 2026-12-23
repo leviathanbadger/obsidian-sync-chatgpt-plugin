@@ -185,6 +185,7 @@ impl Structure {
                     let index = result.headings.len();
                     result.headings.push(Heading {
                         title: String::new(),
+                        title_end: result.line_at(span.end - 1),
                         level,
                         lines: Lines {
                             start,

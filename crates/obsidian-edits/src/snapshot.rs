@@ -197,6 +197,20 @@ pub struct InputPair {
     pub current: Snapshot,
 }
 impl InputPair {
+    pub(crate) fn block_kind(&self, selector: &Selector) -> Result<Kind> {
+        let base = self.original.as_ref().unwrap_or(&self.current);
+        let mut kinds = [Kind::Paragraph, Kind::List]
+            .into_iter()
+            .filter(|&k| base.select(selector, k).is_ok());
+        let kind = kinds
+            .next()
+            .ok_or("Choose a unique paragraph or task list from list_blocks")?;
+        if kinds.next().is_some() {
+            return Err("Ambiguous block. Use block_ref");
+        }
+        Ok(kind)
+    }
+
     pub(crate) fn resolve(
         &self,
         selector: &Selector,

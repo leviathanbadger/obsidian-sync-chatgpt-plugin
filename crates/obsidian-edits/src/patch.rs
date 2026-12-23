@@ -68,7 +68,12 @@ pub fn replace(
 
 // Compare stable row IDs on both sides. This also catches context changes
 // such as turning adjacent prose into code or activating a reference link.
-fn protected(doc: &Document, note: &Structure, text: &str) -> Result<BTreeSet<usize>> {
+pub(crate) fn protected(
+    doc: &Document,
+    note: &Structure,
+    text: &str,
+    include_tasks: bool,
+) -> Result<BTreeSet<usize>> {
     let body = note.body_start;
     if note.frontmatter.invalid_yaml && body <= 3 {
         return Err("Ambiguous frontmatter. Resolve it before patching");
@@ -119,7 +124,11 @@ fn protected(doc: &Document, note: &Structure, text: &str) -> Result<BTreeSet<us
         }
     }
     // Blank lines have no Owner entry. Protect them too inside task trees.
-    for task in note.tasks.iter().filter(|task| task.parent_line.is_none()) {
+    for task in note
+        .tasks
+        .iter()
+        .filter(|task| include_tasks && task.parent_line.is_none())
+    {
         ids.extend((task.line..=task.end_line).map(|line| doc.id(line)));
     }
     Ok(ids)
@@ -133,7 +142,7 @@ pub fn verify(
     text: &str,
 ) -> Result<()> {
     if old.body_start != new.body_start
-        || protected(before, old, &before.render())? != protected(after, new, text)?
+        || protected(before, old, &before.render(), true)? != protected(after, new, text, true)?
     {
         return Err("Patch would touch protected Markdown, frontmatter or executable content");
     }

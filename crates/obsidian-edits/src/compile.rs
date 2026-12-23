@@ -1,5 +1,6 @@
 //! Resolve all semantic addresses against the same input snapshots, before
 //! applying any operation. The journal stores only the resulting pinned plan.
+use crate::blocks::{Action, Anchor, Bound, Gap, Site};
 use crate::{
     Batch, Operation, Policy, Position, Result, SectionPosition,
     request::*,
@@ -24,6 +25,7 @@ struct Place {
     parent_line: Option<usize>,
     parent_ref: Option<String>,
     list_member_line: Option<usize>,
+    list_ref: Option<String>,
 }
 
 impl Request {
@@ -172,6 +174,9 @@ impl<'a> Compiler<'a> {
     fn task_place(&mut self, d: Destination) -> Result<Place> {
         let mut place = Place::default();
         match d {
+            Destination::List(s) if s.operation_ref.is_some() => {
+                place.list_ref = self.address(s, Kind::List, false, "destination")?.1;
+            }
             Destination::List(s) => {
                 let list = self
                     .resolve(self.dest, &s, Kind::List, false, "destination")?
@@ -246,9 +251,127 @@ impl<'a> Compiler<'a> {
         }))
     }
 
+    fn bound(&mut self, s: Selector, kind: Option<Kind>, role: &str) -> Result<Bound> {
+        let k = match kind {
+            Some(k) => k,
+            None => self.dest.block_kind(&s)?,
+        };
+        let node = self.resolve(self.dest, &s, k, true, role)?.1;
+        if k == Kind::List && matches!(node.parent, Some((Kind::Task, _))) {
+            return Err("Use task operations for nested lists");
+        }
+        Ok(Bound {
+            kind: k,
+            start: node.line,
+            end: node.end,
+        })
+    }
+
+    fn confirmed(&mut self, s: Selector, kind: Option<Kind>) -> Result<Bound> {
+        if s.content_hash.is_none() {
+            return Err("Confirm block deletion with content_hash");
+        }
+        self.bound(s, kind, "remove")
+    }
+
+    fn site(&mut self, destination: Destination, position: Option<Placement>) -> Result<Site> {
+        let (heading, section_ref) = self.section_parent(destination)?;
+        let mut anchor = |s: Selector| -> Result<Anchor> {
+            if s.operation_ref.is_some() {
+                let name = self
+                    .address(s, Kind::Paragraph, false, "anchor")?
+                    .1
+                    .ok_or("Invalid anchor")?;
+                Ok(Anchor::Result(name))
+            } else {
+                Ok(Anchor::Original(self.bound(s, None, "anchor")?))
+            }
+        };
+        let gap = match position {
+            None | Some(Placement::Last {}) => Gap::Last,
+            Some(Placement::First {}) => Gap::First,
+            Some(Placement::Before(s)) => Gap::Before(anchor(s)?),
+            Some(Placement::After(s)) => Gap::After(anchor(s)?),
+        };
+        Ok(Site {
+            heading,
+            section_ref,
+            gap,
+        })
+    }
+
     fn compile(&mut self, edit: Edit) -> Result<Operation> {
         use Edit::*;
+        let block = |id, action| Operation::Block {
+            id,
+            action: Box::new(action),
+        };
         Ok(match edit {
+            InsertBlock {
+                id,
+                block: content,
+                destination,
+                position,
+            } => block(
+                id,
+                Action::Insert {
+                    content,
+                    site: self.site(destination, position)?,
+                },
+            ),
+            UpdateBlock { id, target, text } => block(
+                id,
+                Action::Update {
+                    target: self.bound(target, Some(Kind::Paragraph), "target")?,
+                    text,
+                },
+            ),
+            RemoveBlock { id, target } => block(
+                id,
+                Action::Remove {
+                    target: self.confirmed(target, None)?,
+                },
+            ),
+            MoveBlock {
+                id,
+                target,
+                destination,
+                position,
+            } => block(
+                id,
+                Action::Move {
+                    target: self.bound(target, None, "target")?,
+                    site: self.site(destination, position)?,
+                },
+            ),
+            SplitList {
+                id,
+                target,
+                before,
+                text,
+            } => block(
+                id,
+                Action::Split {
+                    target: self.bound(target, Some(Kind::List), "target")?,
+                    before: self.bound(before, Some(Kind::Task), "before")?.start,
+                    text,
+                },
+            ),
+            MergeLists {
+                id,
+                target,
+                second,
+                separator,
+            } => block(
+                id,
+                Action::Merge {
+                    target: self.bound(target, Some(Kind::List), "target")?,
+                    second: self.bound(second, Some(Kind::List), "second")?,
+                    separator: separator
+                        .map(|s| self.confirmed(s, Some(Kind::Paragraph)))
+                        .transpose()?,
+                },
+            ),
             CreateTask {
                 id,
                 text,
@@ -262,6 +385,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                 } = self.task_place(destination)?;
                 Operation::CreateTask {
                     id,
@@ -272,6 +396,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                     position: self.position(position)?,
                 }
             }
@@ -293,6 +418,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                 } = self.task_place(destination)?;
                 Operation::CopyTask {
                     id,
@@ -303,6 +429,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                     position: self.position(position)?,
                 }
             }
@@ -322,6 +449,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                 } = self.task_place(destination)?;
                 Operation::MoveTask {
                     id,
@@ -331,6 +459,7 @@ impl<'a> Compiler<'a> {
                     parent_line,
                     parent_ref,
                     list_member_line,
+                    list_ref,
                     position: self.position(position)?,
                 }
             }

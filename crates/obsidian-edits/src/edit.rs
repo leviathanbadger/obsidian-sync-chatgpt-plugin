@@ -148,6 +148,7 @@ pub fn apply(
     };
     let mut removed = false;
     let id = match op {
+        Block { id, action } => return crate::blocks::apply(input, targets, id, action),
         Skipped { .. } => return Err("Unresolved operation"),
         Patch {
             start_line,
@@ -241,6 +242,7 @@ pub fn apply(
             parent_line,
             parent_ref,
             list_member_line,
+            list_ref,
             position,
             ..
         }
@@ -250,6 +252,7 @@ pub fn apply(
             parent_line,
             parent_ref,
             list_member_line,
+            list_ref,
             position,
             ..
         }
@@ -259,6 +262,7 @@ pub fn apply(
             parent_line,
             parent_ref,
             list_member_line,
+            list_ref,
             position,
             ..
         } => {
@@ -268,6 +272,7 @@ pub fn apply(
                 parent_line: *parent_line,
                 parent_ref: parent_ref.as_deref(),
                 member: *list_member_line,
+                list_ref: list_ref.as_deref(),
                 position: position.as_ref(),
             };
             let id = op.edited_line().unwrap_or_else(|| doc.next_id());
@@ -357,6 +362,7 @@ pub fn apply(
                     parent_line,
                     parent_ref: None,
                     member: Some(*line),
+                    list_ref: None,
                     position: Some(position),
                 };
                 Some((selector.locate(&doc, note, targets, *line)?, t.end_line))

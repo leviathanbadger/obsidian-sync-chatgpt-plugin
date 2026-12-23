@@ -7,6 +7,8 @@ use std::collections::BTreeMap;
 
 #[derive(Default, Clone)]
 pub struct Targets {
+    pub blocks: BTreeMap<String, obsidian_markdown::catalog::Kind>,
+    pub block_tails: BTreeMap<(usize, usize), usize>,
     pub refs: BTreeMap<String, usize>,
     // Remember the last insertion at a stable gap for repeated first/after.
     pub tails: BTreeMap<(Option<usize>, Option<usize>, usize), usize>,
@@ -25,6 +27,9 @@ impl Targets {
         match (line, reference) {
             (Some(0), None) => Ok(0),
             (Some(id), None) if id <= self.original_len => doc.original(id),
+            (None, Some(name)) if self.blocks.contains_key(name) => {
+                Err("Use a block result as a block anchor or list destination")
+            }
             (None, Some(name)) => doc.original(
                 *self
                     .refs
@@ -51,6 +56,7 @@ pub struct Selector<'a> {
     pub parent_line: Option<usize>,
     pub parent_ref: Option<&'a str>,
     pub member: Option<usize>,
+    pub list_ref: Option<&'a str>,
     pub position: Option<&'a Position>,
 }
 
@@ -62,6 +68,14 @@ impl Selector<'_> {
         targets: &mut Targets,
         id: usize,
     ) -> Result<Place> {
+        let result_member = if let Some(name) = self.list_ref {
+            if targets.blocks.get(name) != Some(&obsidian_markdown::catalog::Kind::List) {
+                return Err("Expected an earlier list result");
+            }
+            Some(doc.original(*targets.refs.get(name).ok_or("Missing list result")?)?)
+        } else {
+            None
+        };
         let parent = if self.parent_line.is_some() || self.parent_ref.is_some() {
             if self.heading_line.is_some() || self.section_ref.is_some() {
                 return Err("Choose a task parent or a section");
@@ -73,6 +87,8 @@ impl Selector<'_> {
         };
         let section = if let Some(parent) = parent {
             note.heading_index(parent.line)
+        } else if let Some(line) = result_member {
+            note.heading_index(line)
         } else {
             let line = targets.line(doc, self.heading_line, self.section_ref)?;
             if line == 0 {
@@ -98,7 +114,8 @@ impl Selector<'_> {
         let member = self
             .member
             .map(|n| targets.line(doc, Some(n), None))
-            .transpose()?;
+            .transpose()?
+            .or(result_member);
         let lists = note.task_lists(&doc.render());
         let mut possible = lists.iter().filter(|l| {
             if l[0].parent_line != parent.map(|p| p.line)

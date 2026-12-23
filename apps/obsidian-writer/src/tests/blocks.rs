@@ -1,3 +1,4 @@
+mod operations;
 use super::*;
 use obsidian_markdown::catalog::Kind;
 use serde_json::Value;

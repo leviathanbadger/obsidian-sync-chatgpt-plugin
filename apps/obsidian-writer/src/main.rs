@@ -41,7 +41,7 @@ impl Config {
         self.discover(query).map(Json).map_err(Into::into)
     }
     #[tool(
-        description = "Plan explicit edits to one allowlisted, existing offline note. Prefer task and section operations whenever possible. Use patch only for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
+        description = "Plan explicit edits to one allowlisted, existing offline note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Reserve patch for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(

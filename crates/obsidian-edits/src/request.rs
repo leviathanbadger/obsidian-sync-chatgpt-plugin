@@ -36,7 +36,7 @@ pub enum ConflictPolicy {
 /// Select one original block by block_ref, native block_id or unique content_hash.
 /// A content_hash alongside an ID or reference also requires an unchanged subtree.
 /// operation_ref alone names an earlier operation result for parents, sibling
-/// anchors and section targets. Task targets must exist in the pinned note.
+/// anchors, new list destinations and section targets. Task targets must exist in the pinned note.
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
@@ -67,9 +67,65 @@ pub enum Placement {
     After(Selector),
 }
 
+/// One plain paragraph or an unordered checkbox list. Use create_task for individual tasks.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum BlockContent {
+    Paragraph {
+        text: String,
+    },
+    List {
+        #[schemars(length(min = 1, max = 64))]
+        tasks: Vec<NewTask>,
+    },
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct NewTask {
+    pub text: String,
+    pub marker: Option<char>,
+}
+
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
+    /// Insert a paragraph or task list in the root or a section. Position is relative to a direct paragraph or list. Defaults to last.
+    InsertBlock {
+        id: String,
+        block: BlockContent,
+        destination: Destination,
+        position: Option<Placement>,
+    },
+    /// Replace one plain paragraph. Its inline native ID is preserved.
+    UpdateBlock {
+        id: String,
+        target: Selector,
+        text: String,
+    },
+    /// Move an entire paragraph or top-level task list and all descendants to the root or a section.
+    MoveBlock {
+        id: String,
+        target: Selector,
+        destination: Destination,
+        position: Option<Placement>,
+    },
+    /// Delete one paragraph or full task list. Requires target.content_hash.
+    RemoveBlock { id: String, target: Selector },
+    /// Split a top-level task list before a direct member. Optional text becomes a separating paragraph. Otherwise the second list uses another bullet. Returns the second list.
+    SplitList {
+        id: String,
+        target: Selector,
+        before: Selector,
+        text: Option<String>,
+    },
+    /// Merge adjacent top-level task lists into the first list's bullet style. Only whitespace may separate them unless separator explicitly identifies and confirms the intervening paragraph with its content_hash.
+    MergeLists {
+        id: String,
+        target: Selector,
+        second: Selector,
+        separator: Option<Selector>,
+    },
     /// Insert in the specified list, section, root or parent task. Defaults to last.
     CreateTask {
         id: String,
@@ -143,7 +199,13 @@ pub enum Edit {
 impl Edit {
     pub fn id(&self) -> &str {
         match self {
-            Self::CreateTask { id, .. }
+            Self::InsertBlock { id, .. }
+            | Self::UpdateBlock { id, .. }
+            | Self::MoveBlock { id, .. }
+            | Self::RemoveBlock { id, .. }
+            | Self::SplitList { id, .. }
+            | Self::MergeLists { id, .. }
+            | Self::CreateTask { id, .. }
             | Self::CopyTask { id, .. }
             | Self::UpdateTask { id, .. }
             | Self::MoveTask { id, .. }
@@ -156,7 +218,15 @@ impl Edit {
     }
     pub(crate) fn destination_ref(&self) -> Option<&str> {
         match self {
-            Self::CreateTask {
+            Self::InsertBlock {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::MoveBlock {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::CreateTask {
                 destination: Destination::Section(s),
                 ..
             }

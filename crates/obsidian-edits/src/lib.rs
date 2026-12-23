@@ -1,4 +1,5 @@
 //! Pure, revision-pinned edit batches. No filesystem access or scheduling.
+mod blocks;
 mod compile;
 mod document;
 mod edit;
@@ -220,6 +221,9 @@ impl Batch {
         // Compute all ranges on the original revision so both participants
         // in a conflict are skipped under best_effort, regardless of order.
         let span_for = |op: &Operation| {
+            if let Block { action, .. } = op {
+                return action.span();
+            }
             if let MoveSection {
                 heading_line: Some(line),
                 ..
@@ -265,7 +269,9 @@ impl Batch {
             );
             for (other, other_span) in self.operations.iter().zip(&spans) {
                 // Use a result reference to target a heading after its move.
-                if matches!(op, MoveSection { .. })
+                if (matches!(op, MoveSection { .. } | Block { .. })
+                    || matches!(other, Block { .. }))
+                    && op.id() != other.id()
                     && other
                         .section_anchors()
                         .into_iter()
@@ -307,6 +313,11 @@ impl Batch {
                     && other_span
                         .as_ref()
                         .is_some_and(|range| span.contains(range.start())))
+                    || (matches!(op, Block { .. })
+                        && [anchor, parent, member]
+                            .into_iter()
+                            .flatten()
+                            .any(|line| span.contains(&line)))
                     || (moving
                         && [
                             anchor,

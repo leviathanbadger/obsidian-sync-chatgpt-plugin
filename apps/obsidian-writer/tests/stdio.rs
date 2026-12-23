@@ -64,6 +64,12 @@ fn stdio_client_can_queue_but_cannot_approve() {
     let schema = tool["inputSchema"].to_string();
     for field in [
         "operations",
+        "insert_block",
+        "update_block",
+        "move_block",
+        "remove_block",
+        "split_list",
+        "merge_lists",
         "copy_task",
         "ensure_section",
         "move_section",
@@ -100,6 +106,22 @@ fn stdio_client_can_queue_but_cannot_approve() {
         json!({"name":"list_blocks","arguments":{"vault":"fixture","path":"List.md"}}),
     );
     let blocks = &discovery["structuredContent"]["blocks"];
+    let added = call(
+        8,
+        "tools/call",
+        json!({"name":"preview_edits","arguments":{
+            "vault":"fixture","idempotency_key":"add-group",
+            "destination":{"path":"List.md","revision":content_revision(text)},
+            "operations":[
+                {"op":"insert_block","id":"later","block":{"kind":"paragraph","text":"Later"},"destination":{"kind":"section","block_ref":blocks[1]["block_ref"]}},
+                {"op":"insert_block","id":"group","block":{"kind":"list","tasks":[{"text":"New"}]},"destination":{"kind":"section","block_ref":blocks[1]["block_ref"]},"position":{"kind":"after","operation_ref":"later"}}
+            ]
+        }}),
+    );
+    assert_eq!(
+        added["structuredContent"]["preview"]["inserted"],
+        "\nLater\n\n- [ ] New\n"
+    );
     let preview = call(
         3,
         "tools/call",

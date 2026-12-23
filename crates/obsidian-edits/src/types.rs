@@ -39,6 +39,10 @@ pub enum Policy {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Block {
+        id: String,
+        action: Box<crate::blocks::Action>,
+    },
     /// A failed selector in a compiled best-effort request.
     Skipped {
         id: String,
@@ -102,6 +106,8 @@ pub enum Operation {
         parent_line: Option<usize>,
         parent_ref: Option<String>,
         list_member_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        list_ref: Option<String>,
         position: Option<Position>,
     },
     /// Copy the full source subtree unchanged, including completed children.
@@ -114,6 +120,8 @@ pub enum Operation {
         parent_line: Option<usize>,
         parent_ref: Option<String>,
         list_member_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        list_ref: Option<String>,
         position: Option<Position>,
     },
     /// Omit fields to preserve them. Text replaces the entire first-line body including tags and dates.
@@ -135,6 +143,8 @@ pub enum Operation {
         parent_line: Option<usize>,
         parent_ref: Option<String>,
         list_member_line: Option<usize>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        list_ref: Option<String>,
         position: Option<Position>,
     },
     /// Remove exactly this task and all descendants. Confirm the inclusive end line.
@@ -180,6 +190,9 @@ pub enum Position {
 impl Operation {
     pub(crate) fn section_anchors(&self) -> [Option<usize>; 2] {
         let (parent, position) = match self {
+            Self::Block { action, .. } => {
+                return action.site().map_or([None, None], |s| s.anchors());
+            }
             Self::EnsureSection {
                 parent_heading_line,
                 position,
@@ -219,6 +232,7 @@ impl Operation {
 
     pub(crate) fn destination_ref(&self) -> Option<&str> {
         match self {
+            Self::Block { action, .. } => action.site().and_then(|s| s.section_ref.as_deref()),
             Self::Skipped {
                 destination_ref, ..
             } => destination_ref.as_deref(),
@@ -235,7 +249,8 @@ impl Operation {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Skipped { id, .. }
+            Self::Block { id, .. }
+            | Self::Skipped { id, .. }
             | Self::Patch { id, .. }
             | Self::CreateTask { id, .. }
             | Self::CopyTask { id, .. }

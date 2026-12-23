@@ -1,0 +1,304 @@
+use super::*;
+
+fn saved(cfg: &Config, r: Request) -> String {
+    let id = cfg.preview(r).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    cfg.review(&id, |_, _| true).unwrap();
+    fs::read_to_string(cfg.root.join("List.md")).unwrap()
+}
+fn selected(p: &BlockPage, k: Kind, line: usize) -> Value {
+    let b = p
+        .blocks
+        .iter()
+        .find(|b| b.kind == k && b.start_line == line)
+        .unwrap();
+    json!({"block_ref":b.block_ref,"content_hash":b.content_hash})
+}
+
+#[test]
+fn build_three_priority_groups_in_one_review() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, "## Tasks\n### Other\n");
+    let section = json!({"kind":"section","block_ref":located(&p,Kind::Section,1)});
+    let mut operations = vec![];
+    for (name, task) in [
+        ("Urgent", "Today"),
+        ("Later", "Tomorrow"),
+        ("Optional", "Eventually"),
+    ] {
+        operations.push(json!({"op":"insert_block","id":name,"destination":section,"block":{"kind":"paragraph","text":name}}));
+        operations.push(json!({"op":"insert_block","id":task,"destination":section,"position":{"kind":"after","operation_ref":name},
+            "block":{"kind":"list","tasks":[{"text":task}]}}));
+    }
+    operations.push(json!({"op":"create_task","id":"extra","text":"Too","destination":{"kind":"list","operation_ref":"Tomorrow"}}));
+    let after = saved(&cfg, batch(&p, json!(operations)));
+    assert_eq!(
+        after,
+        "## Tasks\n\nUrgent\n\n- [ ] Today\n\nLater\n\n- [ ] Tomorrow\n- [ ] Too\n\nOptional\n\n- [ ] Eventually\n\n### Other\n"
+    );
+    assert_eq!(
+        blocks(&cfg, "List.md")
+            .blocks
+            .iter()
+            .filter(|b| b.kind == Kind::List)
+            .count(),
+        3
+    );
+}
+
+#[test]
+fn paragraph_update_preserves_id_bom_crlf_and_rebases() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, "\u{feff}Title\r\n=====\r\n\r\nBefore ^intro\r\n");
+    let r = batch(
+        &p,
+        json!([{"op":"update_block","id":"update","target":{"block_id":"intro"},"text":"First\nSecond"}]),
+    );
+    fs::write(
+        cfg.root.join("List.md"),
+        "\u{feff}Title\r\n=====\r\n\r\nNew\r\n\r\nBefore ^intro\r\n",
+    )
+    .unwrap();
+    assert_eq!(
+        saved(&cfg, r),
+        "\u{feff}Title\r\n=====\r\n\r\nNew\r\n\r\nFirst\r\nSecond ^intro\r\n"
+    );
+}
+
+#[test]
+fn move_list_across_sections_and_keep_the_whole_subtree() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, &format!("{PLAN}\n## Archive\n\nEnd\n"));
+    let r = batch(
+        &p,
+        json!([{"id":"move","op":"move_block","target":selected(&p,Kind::List,13),
+        "destination":{"kind":"section","block_ref":located(&p,Kind::Section,16)},
+        "position":{"kind":"before","block_ref":located(&p,Kind::Paragraph,18)}}]),
+    );
+    let after = saved(&cfg, r);
+    assert!(
+        after.ends_with("## Archive\n\n- [ ] Last\n\t- [ ] Child\n\nEnd\n"),
+        "{after:?}"
+    );
+    assert_eq!(after.matches("Last").count(), 1);
+}
+
+#[test]
+fn remove_requires_hash_and_refuses_changed_descendants() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    let remove = |target: Value| {
+        batch(
+            &p,
+            json!([{"id":"remove","op":"remove_block","target":target}]),
+        )
+    };
+    assert!(
+        cfg.preview(remove(json!({"block_ref":located(&p,Kind::List,13)})))
+            .is_err()
+    );
+    let target = selected(&p, Kind::List, 13);
+    fs::write(cfg.root.join("List.md"), PLAN.replace("Child", "Modified")).unwrap();
+    assert!(cfg.preview(remove(target.clone())).is_err());
+    fs::write(cfg.root.join("List.md"), PLAN).unwrap();
+    let after = saved(&cfg, remove(target));
+    assert!(!after.contains("Last") && !after.contains("Child"));
+}
+
+#[test]
+fn split_and_merge_preserve_children_and_protect_intervening_prose() {
+    for prose in [Some("Later"), None] {
+        let (_base, cfg) = fixture();
+        let original = "- [ ] One\n\t- [x] Sub\n- [/] Two\n\t- [ ] Another\n- [ ] Three\n";
+        let p = prepare(&cfg, original);
+        let split = |line| {
+            batch(
+                &p,
+                json!([{"id":"divide","op":"split_list","target":selected(&p,Kind::List,1),
+            "before":{"block_ref":located(&p,Kind::Task,line)},"text":prose}]),
+            )
+        };
+        for invalid in [1, 2] {
+            assert!(cfg.preview(split(invalid)).is_err());
+        }
+        let after = saved(&cfg, split(3));
+        let p = blocks(&cfg, "List.md");
+        let lists: Vec<_> = p
+            .blocks
+            .iter()
+            .filter(|b| b.kind == Kind::List && b.parent_ref.is_none())
+            .collect();
+        assert_eq!(lists.len(), 2, "{after}");
+        let merge = |separator: Value| {
+            let mut r = batch(
+                &p,
+                json!([{"id":"join","op":"merge_lists","target":{"block_ref":lists[0].block_ref},
+                "second":{"block_ref":lists[1].block_ref},"separator":separator}]),
+            );
+            r.idempotency_key = "merge".into();
+            r
+        };
+        let separator = if prose.is_some() {
+            assert!(cfg.preview(merge(Value::Null)).is_err());
+            assert!(
+                cfg.preview(merge(json!({"block_ref":located(&p,Kind::Paragraph,4)})))
+                    .is_err()
+            );
+            selected(&p, Kind::Paragraph, 4)
+        } else {
+            Value::Null
+        };
+        assert_eq!(saved(&cfg, merge(separator)), original);
+    }
+}
+
+#[test]
+fn no_silent_merges_structural_injection_or_cross_section_anchors() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    assert!(
+        cfg.preview(batch(
+            &p,
+            json!([{"id":"remove","op":"remove_block","target":selected(&p,Kind::Paragraph,7)}])
+        ))
+        .is_err()
+    );
+    for text in [
+        "# Heading",
+        "- [ ] New",
+        "New\n\nOther",
+        "<% command %>",
+        "---",
+        "New ^id",
+        "    code",
+        "%% hidden %%",
+        "[ref]: https://example.org",
+        "$math$",
+    ] {
+        let edit = json!([{"id":"change","op":"update_block","target":selected(&p,Kind::Paragraph,7),"text":text}]);
+        assert!(cfg.preview(batch(&p, edit)).is_err(), "{text}");
+    }
+    let r = batch(
+        &p,
+        json!([{"id":"bad","op":"insert_block","block":{"kind":"paragraph","text":"Other"},"destination":{"kind":"root"},
+        "position":{"kind":"after","block_ref":located(&p,Kind::List,4)}}]),
+    );
+    assert!(cfg.preview(r).is_err());
+}
+
+#[test]
+fn conflicting_operations_skip_both_sides_in_best_effort() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    let mut r = batch(
+        &p,
+        json!([
+            {"id":"remove","op":"remove_block","target":selected(&p,Kind::List,13)},
+            {"id":"change","op":"update_task","target":selected(&p,Kind::Task,14),"text":"New"},
+            {"id":"ok","op":"update_block","target":selected(&p,Kind::Paragraph,2),"text":"Updated"}
+        ]),
+    );
+    r.failure_policy = obsidian_edits::Policy::BestEffort;
+    assert_eq!(saved(&cfg, r), PLAN.replace("First", "Updated"));
+}
+
+#[test]
+fn moving_a_paragraph_preserves_spacing_and_inline_ids() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, "One\n\nTwo ^move\n\nThree\n");
+    let r = batch(
+        &p,
+        json!([{"id":"move","op":"move_block","target":{"block_id":"move"},
+        "destination":{"kind":"root"},"position":{"kind":"after","block_ref":located(&p,Kind::Paragraph,5)}}]),
+    );
+    assert_eq!(saved(&cfg, r), "One\n\nThree\n\nTwo ^move\n");
+}
+
+#[test]
+fn first_respects_yaml_and_setext_headers() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, "---\nkey: value\n---\nTitle\n=====\n\nText\n");
+    let r = batch(
+        &p,
+        json!([
+            {"id":"intro","op":"insert_block","block":{"kind":"paragraph","text":"Introduction"},"destination":{"kind":"root"},"position":{"kind":"first"}},
+            {"id":"first","op":"insert_block","block":{"kind":"paragraph","text":"First"},"destination":{"kind":"section","block_ref":located(&p,Kind::Section,4)},"position":{"kind":"first"}}
+        ]),
+    );
+    assert_eq!(
+        saved(&cfg, r),
+        "---\nkey: value\n---\n\nIntroduction\n\nTitle\n=====\n\nFirst\n\nText\n"
+    );
+}
+
+#[test]
+fn adjacent_insert_uses_the_parent_bullet_and_has_a_typed_result() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, "- [ ] One\n\t- [ ] Child\n");
+    let insert = json!({"id":"list","op":"insert_block","destination":{"kind":"root"},"block":{"kind":"list","tasks":[{"text":"Two"}]}});
+    let r = |kind| {
+        batch(
+            &p,
+            json!([insert,{"op":"create_task","id":"add","destination":{"kind":kind,"operation_ref":"list"},"text":"Three"}]),
+        )
+    };
+    assert!(cfg.preview(r("task")).is_err());
+    assert_eq!(
+        saved(&cfg, r("list")),
+        "- [ ] One\n\t- [ ] Child\n\n* [ ] Two\n* [ ] Three\n"
+    );
+}
+
+#[test]
+fn protected_content_and_standalone_ids_cannot_be_detached() {
+    for body in [
+        "\u{60}code\u{60}\n",
+        "%%\nHidden\n%%\n",
+        "Text\n\n^native\n",
+        "One ^first\nTwo ^second\n",
+    ] {
+        let (_base, cfg) = fixture();
+        let p = prepare(&cfg, body);
+        if let Some(b) = p.blocks.iter().find(|b| b.kind == Kind::Paragraph) {
+            let r = batch(
+                &p,
+                json!([{"op":"remove_block","id":"remove","target":{"block_ref":b.block_ref,"content_hash":b.content_hash}}]),
+            );
+            if !body.contains("^first") {
+                assert!(cfg.preview(r).is_err(), "{body}");
+            }
+            if body.contains("^first") {
+                let r = batch(
+                    &p,
+                    json!([{"op":"update_block","id":"update","target":{"block_ref":b.block_ref},"text":"Replacement"}]),
+                );
+                assert!(cfg.preview(r).is_err());
+            }
+        }
+    }
+}
+
+#[test]
+fn moving_a_group_next_to_another_list_keeps_both_lists_distinct() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    let r = batch(
+        &p,
+        json!([{"id":"move","op":"move_block","target":selected(&p,Kind::List,13),
+        "destination":{"kind":"section","block_ref":located(&p,Kind::Section,1)},
+        "position":{"kind":"before","block_ref":located(&p,Kind::List,4)}}]),
+    );
+    let after = saved(&cfg, r);
+    assert!(
+        after.contains("* [ ] Last\n\t- [ ] Child\n\n- [ ] Early"),
+        "{after}"
+    );
+    assert_eq!(
+        blocks(&cfg, "List.md")
+            .blocks
+            .iter()
+            .filter(|b| b.kind == Kind::List)
+            .count(),
+        4
+    );
+}

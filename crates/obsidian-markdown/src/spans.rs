@@ -19,6 +19,8 @@ pub struct Lines {
 pub struct Heading {
     pub title: String,
     pub level: u8,
+    /// Last source line of the heading itself, including a Setext underline.
+    pub title_end: usize,
     pub lines: Lines,
     /// Index in the same note. Avoid duplicating ancestor titles in every child.
     pub parent: Option<usize>,
