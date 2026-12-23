@@ -51,11 +51,14 @@ fn group(key: &str) -> Option<(&'static str, &'static str)> {
         _ => None,
     }
 }
+fn unsafe_character(c: char) -> bool {
+    matches!(c,'\u{2028}'|'\u{2029}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
+}
 fn validate_key(key: &str) -> Result<()> {
     if key.trim() != key
         || key.is_empty()
         || key.len() > 256
-        || key.chars().any(char::is_control)
+        || key.chars().any(|c| c.is_control() || unsafe_character(c))
         || matches!(key, "<<" | "__proto__" | "constructor" | "prototype")
     {
         return Err("Invalid YAML property key");
@@ -80,9 +83,11 @@ fn validate_value(value: &Value, depth: u8) -> Result<()> {
             }
         }
         Value::String(s) => {
-            if s.len()>4096 || s.chars().any(|c|c.is_control() && !matches!(c,'\n'|'\t') ||
-                matches!(c,'\u{2028}'|'\u{2029}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')){
-                return Err("Invalid or oversized property text")
+            if s.len() > 4096
+                || s.chars()
+                    .any(|c| unsafe_character(c) || (c.is_control() && !matches!(c, '\n' | '\t')))
+            {
+                return Err("Invalid or oversized property text");
             }
             inert(s)?;
         }

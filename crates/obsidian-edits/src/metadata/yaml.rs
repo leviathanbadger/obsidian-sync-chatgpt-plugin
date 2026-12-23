@@ -40,6 +40,14 @@ fn render(value: &Value, style: &str) -> String {
                 .collect::<Vec<_>>()
                 .join(", ")
         ),
+        Value::Object(entries) => format!(
+            "{{ {} }}",
+            entries
+                .iter()
+                .map(|(k, v)| format!("{}: {}", Value::String(k.clone()), render(v, "")))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
         _ => value.to_string(),
     }
 }
@@ -208,14 +216,62 @@ fn sequence(rows: &[Row], old: &[Value], new: &[Value]) -> Result<Option<Vec<Str
     Ok(Some(out))
 }
 
+// Preserve the spelling of surviving scalars, including numeric-looking
+// strings and dates. Fall back to typed rendering for complex collections.
+fn flow(old: &Value, new: &Value, style: &str) -> Option<String> {
+    let (old, new) = (old.as_array()?, new.as_array()?);
+    let body = style.strip_prefix('[')?.strip_suffix(']')?;
+    let tokens: Vec<_> = body.split(',').map(str::trim).collect();
+    if tokens.len() != old.len()
+        || old.iter().any(|v| v.is_object() || v.is_array())
+        || tokens
+            .iter()
+            .any(|s| s.is_empty() || s.starts_with(['*', '&', '!']))
+    {
+        return None;
+    }
+    let mut next = 0;
+    let mut parts = Vec::new();
+    for v in new {
+        if let Some(delta) = old[next..].iter().position(|prior| prior == v) {
+            next += delta;
+            parts.push(tokens[next].to_owned());
+            next += 1;
+        } else {
+            parts.push(render(v, ""))
+        }
+    }
+    let join = if old.len() > 1 && !body.contains(", ") {
+        ","
+    } else {
+        ", "
+    };
+    Some(format!("[{}]", parts.join(join)))
+}
+
 fn replace(rows: &[Row], colon: usize, old: &Value, next: Option<&Value>) -> Result<Vec<String>> {
     let head = &rows[0].text;
     let rest = &head[colon + 1..];
     let (content, tail) = comment(rest)?;
     let style = content.trim_start();
     let prefix = &head[..colon + 1 + content.len() - style.len()];
-    inert(style)?;
-    let body = &rows[1..];
+    let scalar = style.starts_with(['|', '>']);
+    if !scalar {
+        inert(style)?;
+    }
+    let mut body = &rows[1..];
+    if scalar {
+        // Hash-prefixed lines in a literal or folded value belong to the
+        // value itself. Never retain deleted content as a YAML comment.
+        let end = body
+            .iter()
+            .position(|r| !r.text.trim().is_empty() && !r.text.starts_with(' '))
+            .unwrap_or(body.len());
+        for row in &body[..end] {
+            inert(&row.text)?;
+        }
+        body = &body[end..];
+    }
     let mut out = Vec::new();
     if let Some(value) = next {
         if style.is_empty()
@@ -230,7 +286,8 @@ fn replace(rows: &[Row], colon: usize, old: &Value, next: Option<&Value>) -> Res
             out.extend(items);
             return Ok(out);
         }
-        out.push(line(prefix, &render(value, style), tail));
+        let rendered = flow(old, value, style).unwrap_or_else(|| render(value, style));
+        out.push(line(prefix, &rendered, tail));
     } else if !tail.trim().is_empty() {
         out.push(tail.trim_start().into())
     }

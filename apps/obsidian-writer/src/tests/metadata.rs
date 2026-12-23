@@ -74,7 +74,7 @@ fn field_splices_preserve_quotes_comments_order_and_unrelated_yaml() {
     );
     assert_eq!(
         approved(&cfg, r),
-        "---\n# Owner\n'lead':  'O''Brien #2'  # assigned\nnotes: |\n  A: B\n  Second\npriority: 4 # high\n# keep this comment\nrefs: [\"42\", false]\n...\n\n# Body\n"
+        "---\n# Owner\n'lead':  'O''Brien #2'  # assigned\nnotes: |\n  A: B\n  Second\npriority: 4 # high\n# keep this comment\nrefs: ['42', false]\n...\n\n# Body\n"
     );
 }
 
@@ -273,4 +273,23 @@ fn stale_rename_checks_both_ends_and_private_snapshots_only_store_fingerprints()
     )
     .unwrap();
     assert!(matches!(cfg.preview(r),Err(e) if e.contains("changed since discovery")));
+}
+
+#[test]
+fn retained_flow_items_keep_quotes_and_removed_scalar_lines_do_not_become_comments() {
+    let (_base, cfg) = fixture();
+    let before = "---\nnotes: | # title\n  # private line\n  content\n# unrelated\ntags: ['One',\"Two\",Three] # end\n---\n";
+    let r = plan(
+        &cfg,
+        before,
+        json!([
+            {"id":"remove","op":"remove_property","key":"notes"},
+            {"id":"rename","op":"rename_tag","tag":"three","new_tag":"Next"},
+            {"id":"add","op":"add_tag","tag":"Four"}
+        ]),
+    );
+    assert_eq!(
+        approved(&cfg, r),
+        "---\n# title\n# unrelated\ntags: ['One',\"Two\",Next,Four] # end\n---\n"
+    );
 }
