@@ -179,7 +179,7 @@ export class Author {
     try {
       if (!this.container) {
         const rows = await this.execute(
-          ["get", "deployment", "obsidian-mcp", "-o", selector],
+          ["get", "deployment", "obsidian-writer-mcp", "-o", selector],
           undefined,
           signal,
         );
@@ -202,7 +202,7 @@ export class Author {
         [
           "exec",
           "-i",
-          "deployment/obsidian-mcp",
+          "deployment/obsidian-writer-mcp",
           "-c",
           this.container,
           "--",

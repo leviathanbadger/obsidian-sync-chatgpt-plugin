@@ -30,7 +30,7 @@ Vault Companion 0.3.0 includes an optional approval inbox. Upgrade the
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
 `%ProgramFiles%` with your normal user kubeconfig. It needs permission to get
-the `obsidian-mcp` Deployment and exec into its author in `docker-desktop`,
+the `obsidian-writer-mcp` Deployment and exec into its author in `docker-desktop`,
 namespace `mcp`. Keep that privilege away from MCP clients. Desktop review connects directly to the author. Enabling writes also makes
 the planner available to the private tunnel when deployed.
 

@@ -21,7 +21,7 @@ test("Approval requests only use the selected author and send decisions over std
     assert.deepEqual(args, [
       "exec",
       "-i",
-      "deployment/obsidian-mcp",
+      "deployment/obsidian-writer-mcp",
       "-c",
       "author-12",
       "--",
