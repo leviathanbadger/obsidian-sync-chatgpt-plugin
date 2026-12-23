@@ -9,6 +9,8 @@ use std::collections::BTreeMap;
 pub struct Snapshot {
     pub revision: String,
     nodes: Vec<Node>,
+    #[serde(default)]
+    properties: Option<BTreeMap<String, String>>,
     duplicate_ids: std::collections::BTreeSet<String>,
 }
 
@@ -107,6 +109,13 @@ impl Snapshot {
             revision,
             nodes,
             duplicate_ids,
+            properties: (!doc.frontmatter.invalid_yaml).then(|| {
+                doc.frontmatter
+                    .properties
+                    .iter()
+                    .map(|(k, v)| (hash(k), hash(&v.to_string())))
+                    .collect()
+            }),
         })
     }
 
@@ -197,6 +206,20 @@ pub struct InputPair {
     pub current: Snapshot,
 }
 impl InputPair {
+    pub(crate) fn check_properties(&self, keys: Vec<&str>) -> Result<()> {
+        if let Some(old) = &self.original {
+            let (Some(before), Some(now)) = (&old.properties, &self.current.properties) else {
+                return Err("Missing property snapshot. Refresh get_note_properties");
+            };
+            for key in keys {
+                let fingerprint = hash(key);
+                if before.get(&fingerprint) != now.get(&fingerprint) {
+                    return Err("Property changed since discovery. Refresh get_note_properties");
+                }
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn block_kind(&self, selector: &Selector) -> Result<Kind> {
         let base = self.original.as_ref().unwrap_or(&self.current);
         let mut kinds = [Kind::Paragraph, Kind::List]

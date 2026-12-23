@@ -90,6 +90,52 @@ pub struct NewTask {
 #[derive(Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Edit {
+    /// Set a top-level YAML property to a typed JSON value. Null is distinct from removal.
+    SetProperty {
+        id: String,
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Remove a top-level YAML property. Missing keys are unchanged.
+    RemoveProperty { id: String, key: String },
+    /// Rename a top-level YAML key without overwriting another property.
+    RenameProperty {
+        id: String,
+        key: String,
+        new_key: String,
+    },
+    /// Append a unique typed item to a list. A missing field becomes a list. Use add_tag or add_alias for those fields.
+    AddPropertyValue {
+        id: String,
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Remove matching items by exact JSON equality. Use remove_tag or remove_alias for those fields.
+    RemovePropertyValue {
+        id: String,
+        key: String,
+        value: serde_json::Value,
+    },
+    /// Add one frontmatter tag with optional leading #. Inline hashtags stay unchanged.
+    AddTag { id: String, tag: String },
+    /// Remove one exact frontmatter tag ignoring case. Subtags and inline hashtags stay untouched.
+    RemoveTag { id: String, tag: String },
+    /// Rename one frontmatter tag. Excludes inline hashtags and descendant tags.
+    RenameTag {
+        id: String,
+        tag: String,
+        new_tag: String,
+    },
+    /// Add a unique note alias to frontmatter.
+    AddAlias { id: String, alias: String },
+    /// Remove a case-sensitive note alias from frontmatter.
+    RemoveAlias { id: String, alias: String },
+    /// Rename a note alias without rewriting links.
+    RenameAlias {
+        id: String,
+        alias: String,
+        new_alias: String,
+    },
     /// Insert a paragraph or task list in the root or a section. Position is relative to a direct paragraph or list. Defaults to last.
     InsertBlock {
         id: String,
@@ -199,7 +245,18 @@ pub enum Edit {
 impl Edit {
     pub fn id(&self) -> &str {
         match self {
-            Self::InsertBlock { id, .. }
+            Self::SetProperty { id, .. }
+            | Self::RemoveProperty { id, .. }
+            | Self::RenameProperty { id, .. }
+            | Self::AddPropertyValue { id, .. }
+            | Self::RemovePropertyValue { id, .. }
+            | Self::AddTag { id, .. }
+            | Self::RemoveTag { id, .. }
+            | Self::RenameTag { id, .. }
+            | Self::AddAlias { id, .. }
+            | Self::RemoveAlias { id, .. }
+            | Self::RenameAlias { id, .. }
+            | Self::InsertBlock { id, .. }
             | Self::UpdateBlock { id, .. }
             | Self::MoveBlock { id, .. }
             | Self::RemoveBlock { id, .. }

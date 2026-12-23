@@ -20,6 +20,26 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
+#[derive(serde::Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct ReadProperties {
+    pub vault: String,
+    pub path: String,
+    pub revision: Option<String>,
+}
+#[derive(serde::Serialize, schemars::JsonSchema)]
+pub(crate) struct Properties {
+    vault: String,
+    path: String,
+    revision: String,
+    properties: BTreeMap<String, serde_json::Value>,
+    /// Inline and frontmatter tags combined. Only frontmatter is editable here.
+    effective_tags: std::collections::BTreeSet<String>,
+    aliases: Vec<String>,
+    invalid_yaml: bool,
+    warning: Option<&'static str>,
+}
+
 const LIFETIME: Duration = Duration::from_secs(3600);
 const PREFIX: &str = "blocks-v1-";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
@@ -66,16 +86,47 @@ impl Config {
     }
 
     pub fn discover(&self, request: ListBlocks) -> Result<BlockPage> {
+        self.inspect(
+            &request.vault.clone(),
+            &request.path.clone(),
+            |doc, text, revision| request.page(&doc, text, revision),
+        )
+    }
+
+    pub fn properties(&self, request: ReadProperties) -> Result<Properties> {
+        self.inspect(&request.vault, &request.path, |doc, _, revision| {
+            if request.revision.is_some_and(|r| r != revision) {
+                return Err("Revision mismatch. Refresh get_note_properties");
+            }
+            Ok(Properties {
+                vault: request.vault.clone(),
+                path: request.path.clone(),
+                revision,
+                properties: doc.frontmatter.properties.into_iter().collect(),
+                effective_tags: doc.tags,
+                aliases: doc.frontmatter.aliases,
+                invalid_yaml: doc.frontmatter.invalid_yaml,
+                warning: doc.frontmatter.warning,
+            })
+        })
+    }
+
+    fn inspect<T>(
+        &self,
+        vault: &str,
+        note_path: &str,
+        project: impl FnOnce(Structure, &str, String) -> Result<T>,
+    ) -> Result<T> {
         self.check_offline()?;
-        if request.vault != self.vault {
+        if vault != self.vault {
             return Err("Wrong vault");
         }
         let _lock = self.lock()?;
-        let (text, identity) = self.snapshot(&request.path)?;
+        let (text, identity) = self.snapshot(note_path)?;
         let doc = Structure::parse(&text);
-        let snapshot = Snapshot::capture(&self.vault, &request.path, &text, &doc)?;
-        let path = self.snapshot_path(&request.path, &snapshot.revision, &identity);
-        let page = request.page(&doc, &text, snapshot.revision.clone())?;
+        let snapshot = Snapshot::capture(&self.vault, note_path, &text, &doc)?;
+        let path = self.snapshot_path(note_path, &snapshot.revision, &identity);
+        let page = project(doc, &text, snapshot.revision.clone())?;
         let mut temp = NamedTempFile::new_in(&self.state).map_err(|_| "Snapshot unavailable")?;
         serde_json::to_writer(&mut temp, &snapshot).map_err(|_| "Cannot cache snapshot")?;
         temp.persist(path).map_err(|_| "Cannot persist snapshot")?;

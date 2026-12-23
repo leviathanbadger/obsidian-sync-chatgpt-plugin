@@ -1,0 +1,276 @@
+use super::*;
+use obsidian_markdown::Structure;
+use serde_json::Value;
+
+fn plan(cfg: &Config, text: &str, ops: Value) -> Request {
+    fs::write(cfg.root.join("List.md"), text).unwrap();
+    let p = blocks(cfg, "List.md");
+    serde_json::from_value(json!({"vault":"sample","idempotency_key":"fields",
+        "destination":{"path":"List.md","revision":p.revision},"operations":ops}))
+    .unwrap()
+}
+fn approved(cfg: &Config, r: Request) -> String {
+    let path = cfg.root.join("List.md");
+    let before = fs::read_to_string(&path).unwrap();
+    let id = cfg.preview(r).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), before);
+    cfg.review(&id, |_, _| true).unwrap();
+    fs::read_to_string(&path).unwrap()
+}
+
+#[test]
+fn create_frontmatter_preserving_body_and_stable_task_anchors() {
+    let (_base, cfg) = fixture();
+    let body = "\u{feff}## Plan\r\n- [ ] First #inline\r\n\r\nText";
+    let p = plan(
+        &cfg,
+        body,
+        json!([
+            {"id":"state","op":"set_property","key":"state","value":"false"},
+            {"id":"nested","op":"set_property","key":"review","value":{"ready":false,"ids":[12,"12"]}},
+            {"id":"empty","op":"set_property","key":"empty","value":null},
+            {"id":"when","op":"set_property","key":"due","value":"2026-01-10"},
+            {"id":"tags","op":"add_tag","tag":"#Work/Plan"}
+        ]),
+    );
+    let page = blocks(&cfg, "List.md");
+    let task = page
+        .blocks
+        .iter()
+        .find(|b| b.kind == obsidian_markdown::catalog::Kind::Task)
+        .unwrap();
+    let mut v = serde_json::to_value(p).unwrap();
+    v["operations"].as_array_mut().unwrap().push(json!({"id":"done","op":"update_task","target":{"block_ref":task.block_ref},"expected_marker":" ","marker":"x"}));
+    let after = approved(&cfg, serde_json::from_value(v).unwrap());
+    assert!(after.starts_with("\u{feff}---\r\n"));
+    assert!(after.ends_with("---\r\n## Plan\r\n- [x] First #inline\r\n\r\nText"));
+    let doc = Structure::parse(&after);
+    assert_eq!(doc.frontmatter.properties["state"], "false");
+    assert_eq!(
+        doc.frontmatter.properties["review"],
+        json!({"ready":false,"ids":[12,"12"]})
+    );
+    assert!(doc.frontmatter.properties["empty"].is_null());
+    assert_eq!(doc.frontmatter.properties["due"], "2026-01-10");
+    assert!(doc.tags.contains("inline") && doc.tags.contains("work/plan"));
+}
+
+#[test]
+fn field_splices_preserve_quotes_comments_order_and_unrelated_yaml() {
+    let (_base, cfg) = fixture();
+    let before = "---\n# Owner\n'owner: name':  'Pat #1'  # assigned\nnotes: |\n  A: B\n  Second\npriority: 3 # high\nretired: true  # keep this comment\nrefs: [42, '42']\n...\n\n# Body\n";
+    let r = plan(
+        &cfg,
+        before,
+        json!([
+            {"id":"rename","op":"rename_property","key":"owner: name","new_key":"lead"},
+            {"id":"owner","op":"set_property","key":"lead","value":"O'Brien #2"},
+            {"id":"priority","op":"set_property","key":"priority","value":4},
+            {"id":"remove","op":"remove_property","key":"retired"},
+            {"id":"add","op":"add_property_value","key":"refs","value":false},
+            {"id":"drop","op":"remove_property_value","key":"refs","value":42}
+        ]),
+    );
+    assert_eq!(
+        approved(&cfg, r),
+        "---\n# Owner\n'lead':  'O''Brien #2'  # assigned\nnotes: |\n  A: B\n  Second\npriority: 4 # high\n# keep this comment\nrefs: [\"42\", false]\n...\n\n# Body\n"
+    );
+}
+
+#[test]
+fn exact_tags_aliases_and_block_list_comments() {
+    let (_base, cfg) = fixture();
+    let before = "---\ntags: # grouping\n  - 'Work' # team\n  - Work/Child\n  - More # retain\nalias: Old Name\n---\n\n#Work and #inline\n";
+    let r = plan(
+        &cfg,
+        before,
+        json!([
+            {"op":"add_tag","id":"dup","tag":"#work"},
+            {"op":"remove_tag","id":"remove","tag":"#WORK"},
+            {"op":"rename_tag","id":"rename","tag":"more","new_tag":"Idea"},
+            {"op":"add_tag","id":"add","tag":"#Home"},
+            {"op":"add_alias","id":"new","alias":"Second, Name"},
+            {"op":"rename_alias","id":"alias","alias":"Old Name","new_alias":"First"},
+            {"op":"remove_alias","id":"drop","alias":"Second, Name"}
+        ]),
+    );
+    let after = approved(&cfg, r);
+    assert_eq!(
+        after,
+        "---\ntags: # grouping\n  # team\n  - Work/Child\n  - Idea # retain\n  - Home\nalias: [First]\n---\n\n#Work and #inline\n"
+    );
+    let doc = Structure::parse(&after);
+    assert_eq!(doc.frontmatter.aliases, ["First"]);
+    assert!(
+        doc.tags.contains("work") && doc.tags.contains("work/child") && doc.tags.contains("idea")
+    );
+}
+
+#[test]
+fn duplicate_additions_or_absent_removals_preserve_the_original_bytes() {
+    let (_base, cfg) = fixture();
+    let r = plan(
+        &cfg,
+        "---\ntag: 'Café, Two'\nitems: [42, null]\n---\nBody",
+        json!([
+            {"op":"add_tag","id":"dup","tag":"#CAFE\u{301}"},
+            {"op":"remove_alias","id":"missing","alias":"Other"},
+            {"op":"remove_property","id":"no","key":"absent"},
+            {"op":"add_property_value","id":"exists","key":"items","value":42},
+            {"op":"remove_property_value","id":"wrongtype","key":"items","value":"42"}
+        ]),
+    );
+    assert_eq!(cfg.preview(r).unwrap().status, Status::Unchanged);
+}
+
+#[test]
+fn removing_final_property_preserves_comment_only_frontmatter() {
+    let (_base, cfg) = fixture();
+    let r = plan(
+        &cfg,
+        "---\n# details\none: 1 # keep\n---\ntext",
+        json!([{"id":"rm","op":"remove_property","key":"one"}]),
+    );
+    let after = approved(&cfg, r);
+    assert_eq!(after, "---\n# details\n# keep\n---\ntext");
+    assert!(!Structure::parse(&after).frontmatter.invalid_yaml);
+}
+
+#[test]
+fn stale_metadata_rebases_only_for_unchanged_target_fields() {
+    let (_base, cfg) = fixture();
+    let mut r = plan(
+        &cfg,
+        "---\npriority: 1\ntags: [A]\n---\nBody",
+        json!([
+            {"op":"set_property","id":"change","key":"priority","value":2},
+            {"op":"add_tag","id":"tag","tag":"B"},
+            {"op":"add_alias","id":"alias","alias":"New"}
+        ]),
+    );
+    fs::write(
+        cfg.root.join("List.md"),
+        "---\npriority: 3\ntags: [A]\nalias: Old\n---\nExtra\nBody",
+    )
+    .unwrap();
+    r.failure_policy = obsidian_edits::Policy::BestEffort;
+    let receipt = cfg.preview(r).unwrap();
+    assert!(receipt.resolution.rebased);
+    assert_eq!(
+        receipt
+            .preview
+            .outcomes
+            .iter()
+            .map(|s| s.status.as_str())
+            .collect::<Vec<_>>(),
+        ["skipped", "planned", "skipped"]
+    );
+    assert_eq!(receipt.preview.inserted, "tags: [A, B]\n");
+    cfg.submit(&receipt.proposal_id).unwrap();
+    fs::write(cfg.root.join("List.md"), "Later").unwrap();
+    assert!(cfg.review(&receipt.proposal_id, |_, _| true).is_err());
+}
+
+#[test]
+fn invalid_metadata_and_unsafe_edits_fail_without_touching_body() {
+    let (_base, cfg) = fixture();
+    let op = json!({"id":"set","op":"set_property","key":"a","value":true});
+    for text in [
+        "---\na: b\na: c\n---\nBody",
+        "---\na: 1\nBody",
+        "---\na: &anchor 1\nb: *anchor\n---\nBody",
+        "---\n{a: 1, b: 2}\n---\nBody",
+    ] {
+        assert!(
+            cfg.preview(plan(&cfg, text, json!([op]))).is_err(),
+            "{text}"
+        );
+        assert_eq!(fs::read_to_string(cfg.root.join("List.md")).unwrap(), text);
+    }
+    for bad in [
+        json!({"op":"rename_property","key":"a","new_key":"b"}),
+        json!({"op":"add_property_value","key":"a","value":1}),
+        json!({"op":"set_property","key":"a\n---","value":"abc"}),
+        json!({"op":"set_property","key":"a","value":{"template":"<% danger %>"}}),
+        json!({"op":"set_property","key":"a","value":"x".repeat(4097)}),
+        json!({"op":"set_property","key":"tags","value":[false]}),
+        json!({"op":"add_tag","tag":"123"}),
+        json!({"op":"add_tag","tag":"one//two"}),
+        json!({"op":"remove_tag","tag":"work"}),
+        json!({"op":"add_alias","alias":"  "}),
+    ] {
+        let mut edit = bad.clone();
+        edit["id"] = json!("bad");
+        assert!(
+            cfg.preview(plan(
+                &cfg,
+                "---\na: 1\nb: 2\ntag: work\ntags: [Work]\n---\n",
+                json!([edit])
+            ))
+            .is_err(),
+            "{bad}"
+        );
+    }
+}
+
+#[test]
+fn quoted_and_multiline_strings_cannot_inject_yaml_or_body() {
+    let (_base, cfg) = fixture();
+    let value = "first\n---\n# heading\nnew_key: value";
+    let r = plan(
+        &cfg,
+        "body",
+        json!([{"op":"set_property","id":"p","key":"field: a # b","value":value}]),
+    );
+    let after = approved(&cfg, r);
+    let doc = Structure::parse(&after);
+    assert_eq!(doc.frontmatter.properties.len(), 1);
+    assert_eq!(doc.frontmatter.properties["field: a # b"], value);
+    assert_eq!(&after[doc.body_start..], "body");
+}
+
+#[test]
+fn adding_yaml_does_not_include_a_large_body_in_the_preview() {
+    let (_base, cfg) = fixture();
+    let r = plan(
+        &cfg,
+        &"x".repeat(140_000),
+        json!([{"id":"a","op":"set_property","key":"status","value":"active"}]),
+    );
+    let preview = cfg.preview(r).unwrap().preview;
+    assert!(preview.removed.is_empty());
+    assert_eq!(preview.inserted, "---\nstatus: active\n---\n");
+}
+
+#[test]
+fn stale_rename_checks_both_ends_and_private_snapshots_only_store_fingerprints() {
+    let (_base, cfg) = fixture();
+    let r = plan(
+        &cfg,
+        "---\nstart_field: SensitiveExample\n---\nText",
+        json!([{"op":"rename_property","id":"move","key":"start_field","new_key":"finish_field"}]),
+    );
+    let request = || serde_json::from_value(json!({"vault":"sample","path":"List.md"})).unwrap();
+    let result = serde_json::to_value(cfg.properties(request()).unwrap()).unwrap();
+    assert_eq!(result["properties"]["start_field"], "SensitiveExample");
+    assert!(
+        cfg.properties(
+            serde_json::from_value(json!({"vault":"sample","path":"List.md","revision":"stale"}))
+                .unwrap()
+        )
+        .is_err()
+    );
+    for entry in fs::read_dir(&cfg.state).unwrap().flatten() {
+        if entry.file_name().to_string_lossy().starts_with("blocks-") {
+            let data = fs::read_to_string(entry.path()).unwrap();
+            assert!(!data.contains("start_field") && !data.contains("SensitiveExample"));
+        }
+    }
+    fs::write(
+        cfg.root.join("List.md"),
+        "---\nstart_field: SensitiveExample\nfinish_field: 0\n---\nText",
+    )
+    .unwrap();
+    assert!(matches!(cfg.preview(r),Err(e) if e.contains("changed since discovery")));
+}

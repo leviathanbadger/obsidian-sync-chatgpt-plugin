@@ -148,6 +148,7 @@ pub fn apply(
     };
     let mut removed = false;
     let id = match op {
+        Metadata { action, .. } => return crate::metadata::apply(input, action),
         Block { id, action } => return crate::blocks::apply(input, targets, id, action),
         Skipped { .. } => return Err("Unresolved operation"),
         Patch {

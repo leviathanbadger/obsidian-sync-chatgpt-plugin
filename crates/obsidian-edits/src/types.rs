@@ -39,6 +39,10 @@ pub enum Policy {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    Metadata {
+        id: String,
+        action: crate::metadata::Action,
+    },
     Block {
         id: String,
         action: Box<crate::blocks::Action>,
@@ -249,7 +253,8 @@ impl Operation {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Block { id, .. }
+            Self::Metadata { id, .. }
+            | Self::Block { id, .. }
             | Self::Skipped { id, .. }
             | Self::Patch { id, .. }
             | Self::CreateTask { id, .. }

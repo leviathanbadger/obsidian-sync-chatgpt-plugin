@@ -53,7 +53,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 4);
+    assert_eq!(list.len(), 5);
     let tool = list.iter().find(|t| t["name"] == "preview_edits").unwrap();
     assert!(
         tool["description"]
@@ -64,6 +64,17 @@ fn stdio_client_can_queue_but_cannot_approve() {
     let schema = tool["inputSchema"].to_string();
     for field in [
         "operations",
+        "set_property",
+        "remove_property",
+        "rename_property",
+        "add_property_value",
+        "remove_property_value",
+        "add_tag",
+        "remove_tag",
+        "rename_tag",
+        "add_alias",
+        "remove_alias",
+        "rename_alias",
         "insert_block",
         "update_block",
         "move_block",
@@ -100,6 +111,26 @@ fn stdio_client_can_queue_but_cannot_approve() {
     ] {
         assert!(!schema.contains(legacy), "{legacy}");
     }
+    let meta = call(
+        10,
+        "tools/call",
+        json!({"name":"get_note_properties","arguments":{"vault":"fixture","path":"List.md"}}),
+    );
+    assert_eq!(meta["structuredContent"]["properties"], json!({}));
+    let changed = call(
+        11,
+        "tools/call",
+        json!({"name":"preview_edits","arguments":{
+            "vault":"fixture","idempotency_key":"metadata",
+            "destination":{"path":"List.md","revision":meta["structuredContent"]["revision"]},
+            "operations":[{"id":"p","op":"set_property","key":"priority","value":2},{"id":"tag","op":"add_tag","tag":"Work"}]
+        }}),
+    );
+    assert_eq!(
+        changed["structuredContent"]["preview"]["inserted"],
+        "---\npriority: 2\ntags: [Work]\n---\n"
+    );
+    assert_eq!(changed["structuredContent"]["preview"]["removed"], "");
     let discovery = call(
         7,
         "tools/call",

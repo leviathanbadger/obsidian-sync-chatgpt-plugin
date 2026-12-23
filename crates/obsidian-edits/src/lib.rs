@@ -3,6 +3,7 @@ mod blocks;
 mod compile;
 mod document;
 mod edit;
+mod metadata;
 mod patch;
 mod placement;
 pub mod request;
@@ -187,9 +188,14 @@ impl Batch {
             .zip(after[offset..].bytes().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        let suffix = if before[..before.ceil_char_boundary(before.len() - suffix)].ends_with('\n')
-            && after[..after.ceil_char_boundary(after.len() - suffix)].ends_with('\n')
-        {
+        // A pure insertion or deletion at byte zero also ends on a line
+        // boundary. Do not include the first untouched body line in a
+        // frontmatter-only review, even when that line is very large.
+        let boundary = |text: &str| {
+            let start = text.len() - suffix;
+            start == 0 || text.as_bytes()[start - 1] == b'\n'
+        };
+        let suffix = if boundary(before) && boundary(&after) {
             suffix
         } else {
             before.as_bytes()[before.len() - suffix..]

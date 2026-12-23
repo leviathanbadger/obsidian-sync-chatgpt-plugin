@@ -95,7 +95,10 @@ impl Frontmatter {
                 let yaml = &text[first..start];
                 let fields = if yaml.len() > 16 * 1024 {
                     invalid()
-                } else if yaml.trim().is_empty() {
+                } else if yaml
+                    .lines()
+                    .all(|s| s.trim().is_empty() || s.trim_start().starts_with('#'))
+                {
                     Self::default()
                 } else {
                     Self::from_yaml(yaml).unwrap_or_else(invalid)

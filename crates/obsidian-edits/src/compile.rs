@@ -306,7 +306,77 @@ impl<'a> Compiler<'a> {
             id,
             action: Box::new(action),
         };
+        use crate::metadata::{Action as Field, Change};
+        let metadata = |id, action: Field| -> Result<Operation> {
+            self.dest.check_properties(action.keys())?;
+            Ok(Operation::Metadata { id, action })
+        };
         Ok(match edit {
+            SetProperty { id, key, value } => metadata(id, Field::Set { key, value })?,
+            RemoveProperty { id, key } => metadata(id, Field::Remove { key })?,
+            RenameProperty { id, key, new_key } => metadata(id, Field::Rename { key, new_key })?,
+            AddPropertyValue { id, key, value } => metadata(
+                id,
+                Field::List {
+                    key,
+                    value,
+                    add: true,
+                },
+            )?,
+            RemovePropertyValue { id, key, value } => metadata(
+                id,
+                Field::List {
+                    key,
+                    value,
+                    add: false,
+                },
+            )?,
+            AddTag { id, tag } => metadata(
+                id,
+                Field::Names {
+                    tags: true,
+                    edit: Change::Add(tag),
+                },
+            )?,
+            RemoveTag { id, tag } => metadata(
+                id,
+                Field::Names {
+                    tags: true,
+                    edit: Change::Remove(tag),
+                },
+            )?,
+            RenameTag { id, tag, new_tag } => metadata(
+                id,
+                Field::Names {
+                    tags: true,
+                    edit: Change::Rename(tag, new_tag),
+                },
+            )?,
+            AddAlias { id, alias } => metadata(
+                id,
+                Field::Names {
+                    tags: false,
+                    edit: Change::Add(alias),
+                },
+            )?,
+            RemoveAlias { id, alias } => metadata(
+                id,
+                Field::Names {
+                    tags: false,
+                    edit: Change::Remove(alias),
+                },
+            )?,
+            RenameAlias {
+                id,
+                alias,
+                new_alias,
+            } => metadata(
+                id,
+                Field::Names {
+                    tags: false,
+                    edit: Change::Rename(alias, new_alias),
+                },
+            )?,
             InsertBlock {
                 id,
                 block: content,
