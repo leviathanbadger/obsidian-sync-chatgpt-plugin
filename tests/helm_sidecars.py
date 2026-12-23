@@ -156,6 +156,12 @@ def validate_chart(cli, vaults):
             input=json.dumps({"vaults": [dict(first, writes=policy), second]}))
     assert "name: author-0" not in writer_manifest({"enabled": False})
     manifest = writer_manifest(writes)
+    assert '"allowedProperties"' not in manifest
+    for names in ([], ["tags", "status", "review"]):
+        expected = json.dumps(names, separators=(",", ":"))
+        assert '"allowedProperties":' + expected in writer_manifest({**writes, "allowedProperties": names})
+    for bad in (["*"], ["tag"], ["stat?s"], ["aliases", "aliases"], "status", [False]):
+        assert render([dict(first, writes={**writes, "allowedProperties": bad})]) != 0, bad
     auto = writer_manifest({**writes, "approval": {"mode": "automatic", "expirationHours": 0,
                            "maxPending": 3, "historyRetentionDays": 7, "refreshIntervalSeconds": 30}})
     assert '"mode":"automatic"' in auto and '"worker"' in auto

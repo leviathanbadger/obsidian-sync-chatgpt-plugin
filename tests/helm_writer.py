@@ -42,6 +42,7 @@ def main():
                   "redis": {"enabled": False}, "vaults": [{"name": "First",
                   "headless": {"secretName": release, "claimName": release + "-reader"},
                   "writes": {"enabled": True, "claimName": release + "-author",
+                             "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
                              "approval": {"refreshIntervalSeconds": 0, "maxPending": 2}}}]}
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
@@ -57,6 +58,9 @@ def main():
         request = {"vault": "First", "destination": {"path": "Plan.md", "revision": revision},
                    "idempotency_key": "test", "operations": [
                        {"op": "set_property", "id": "state", "key": "status", "value": "done"}]}
+        denied = dict(request, idempotency_key="blocked", operations=[
+            {"op": "add_tag", "id": "tag", "tag": "pending"}])
+        execute("planner", writer, "queue", policy, data=json.dumps(denied), fail=True)
         proposal = execute("planner", writer, "queue", policy, data=json.dumps(request))
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
         execute("author", writer, "refresh", policy)
