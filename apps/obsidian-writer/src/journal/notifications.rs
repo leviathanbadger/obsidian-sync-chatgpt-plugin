@@ -42,7 +42,7 @@ fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
 impl Config {
     pub(crate) fn exposed_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router();
-        if !(self.allow_patches || self.tunnel_session && self.other_planner_allows_patches) {
+        if !self.allow_patches {
             for name in ["preview_edits", "check_edit_conflicts"] {
                 if let Some(route) = router.map.get_mut(name) {
                     route.attr.input_schema = semantic_schema(&route.attr.input_schema);

@@ -53,6 +53,23 @@ class WriterTest(unittest.TestCase):
             self.assertFalse(bridge.Bridge().routes)
             rpc.assert_not_called()
 
+    def test_catalog_tracks_patch_permissions_without_changing_call_routing(self):
+        self.planners[1]["env"].append({"name": "OBSIDIAN_WRITER_PATCHES", "value": "true"})
+        bridge.install(self.planners, "test")
+        current = bridge.Bridge()
+        self.assertNotEqual(self.writer.version, current.version)
+        with patch.object(bridge, "exchange", return_value={"result": {"tools": []}}) as rpc, \
+                patch.object(bridge, "catalog", return_value=[]):
+            self.writer.augment({"tools": []})
+            rpc.assert_not_called()
+            current.augment({"tools": []})
+            self.assertEqual(rpc.call_args.args[0], "planner-2")
+            current.call("preview_edits", {"vault": "Fixture One"})
+            self.assertEqual(rpc.call_args.args[0], "planner-0")
+        self.planners[1]["env"].pop()
+        bridge.install(self.planners, "test")
+        self.assertEqual(self.writer.version, bridge.Bridge().version)
+
     def test_invalid_manifest(self):
         for bad in ("author-0", "planner-1 -- bash", "planner-../2", "-c"):
             with self.assertRaises(ValueError):

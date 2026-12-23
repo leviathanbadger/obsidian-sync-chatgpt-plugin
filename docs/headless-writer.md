@@ -329,7 +329,7 @@ still runs configured provider checks, but sends every submission to a
 person. Check the policy panel in Vault Companion or the `approval_history`
 on `apply_edits` and `get_edit_status`. Then disable simulation if the
 results match your intent. The journal retains the last 32 assessments
-for each proposal. Rule names are visible to callers, so use neutral names.
+for each proposal. Rule names are optional and visible to callers, so use neutral names.
 
 ```yaml
 approval:
@@ -355,8 +355,28 @@ approval:
 
 A completion under `Tasks / Finance` matches both heading rules and needs
 a person. A routine completion elsewhere under `Tasks` in a daily note can
-publish unattended once simulation is off. Adding an unrelated patch to the
-same batch requires a person with the example fallback.
+publish unattended once simulation is off. If the vault enables patches,
+adding a patch to the same batch requires a person with this fallback.
+
+To test an automatic fallback while reserving patches and block removal
+for a person, set these fields under `writes`. Preserve any other restrictions
+in your rules list. With simulation on, **manual approval still publishes**.
+
+```yaml
+allowPatches: true
+approval:
+  mode: conditional
+  simulate: true
+  conditional:
+    default: automatic
+    rules:
+      - operations: [patch, remove_block]
+        action: manual
+```
+
+This controls operations. An `update_block` can replace a paragraph's
+entire text. Include that operation in a manual rule for destinations or
+headings where replacing the original text needs review.
 
 - Each planned effect must independently qualify. With no matching rule,
   the explicit `default` applies, either `manual` or `automatic`. Among

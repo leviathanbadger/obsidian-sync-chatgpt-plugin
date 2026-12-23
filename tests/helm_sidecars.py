@@ -160,6 +160,8 @@ def validate_chart(cli, vaults):
     assert "name: author-0" not in disabled and "OBSIDIAN_WRITER_TUNNEL" not in disabled
     manifest = writer_manifest(writes)
     assert manifest.count("OBSIDIAN_WRITER_TUNNEL") == 1
+    assert "OBSIDIAN_WRITER_PATCHES" not in manifest
+    assert writer_manifest(dict(writes, allowPatches=True)).count("OBSIDIAN_WRITER_PATCHES") == 1
     for legacy in (True, False):
         assert render([dict(first, writes=dict(writes, tunnel=legacy))]) != 0
     digest = hashlib.sha256(first["name"].encode()).hexdigest()

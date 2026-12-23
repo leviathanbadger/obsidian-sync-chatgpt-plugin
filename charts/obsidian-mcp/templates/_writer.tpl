@@ -17,6 +17,10 @@ env:
     value: {{ .vault.name | replace "$" "$$" | quote }}
   {{- if not $author }}
   {{- $approval := default dict .vault.writes.approval }}
+  {{- if .vault.writes.allowPatches }}
+  - name: OBSIDIAN_WRITER_PATCHES
+    value: "true"
+  {{- end }}
   - name: OBSIDIAN_WRITER_TUNNEL
     value: {{ printf "sha256:%s:%s" (sha256sum .vault.name) (default "manual" $approval.mode) | quote }}
   {{- end }}

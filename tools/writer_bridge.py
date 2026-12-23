@@ -34,20 +34,26 @@ def validate(routes):
 
 
 def install(containers, image):
-    """Called after successful rollout. Keep only container indexes and bindings."""
+    """Called after successful rollout. Record planner indexes, bindings and schema capabilities."""
     routes = {}
+    patch_planners = []
     for container in containers:
         for entry in container.get("env", []):
             if entry["name"] == "OBSIDIAN_WRITER_TUNNEL":
                 if container["name"] in routes:
                     raise ValueError("Duplicate planner binding")
                 routes[container["name"]] = entry["value"]
+                if any(e["name"] == "OBSIDIAN_WRITER_PATCHES" and e.get("value") == "true"
+                       for e in container["env"]):
+                    patch_planners.append(container["name"])
     if not validate(routes):
         ROUTES.unlink(missing_ok=True)
         return
     ROUTES.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(dir=ROUTES.parent, delete=False) as temp:
-        temp.write(json.dumps({"routes": routes, "image": image}, sort_keys=True).encode())
+        # Changing only allowPatches must also invalidate cached discovery.
+        manifest = {"routes": routes, "image": image, "patch_planners": sorted(patch_planners)}
+        temp.write(json.dumps(manifest, sort_keys=True).encode())
     os.replace(temp.name, ROUTES)
     print(f"Enabled {len(routes)} tunnel planner(s), "
           f"{sum(b.endswith(':automatic') for b in routes.values())} automatic, {sum(b.endswith(':conditional') for b in routes.values())} conditional.")
@@ -56,8 +62,13 @@ def install(containers, image):
 def manifest():
     try:
         data = ROUTES.read_bytes()
-        routes = validate(json.loads(data)["routes"])
-        return routes, hashlib.sha256(data).hexdigest()
+        saved = json.loads(data)
+        routes = validate(saved["routes"])
+        # tools/list is shared. Discover from a planner with the full schema
+        # when available. Calls still require an exact vault binding.
+        patches = saved.get("patch_planners", [])
+        ordered = sorted(routes, key=lambda name: name not in patches)
+        return {name: routes[name] for name in ordered}, hashlib.sha256(data).hexdigest()
     except (OSError, ValueError, KeyError, TypeError):
         return {}, ""
 

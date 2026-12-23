@@ -315,11 +315,7 @@ fn patch_discovery_tracks_permissions_and_previews_conditional_decisions() {
         }
     };
     advertised(&cfg, false);
-    cfg.other_planner_allows_patches = true;
-    advertised(&cfg, false);
     cfg.tunnel_session = true;
-    advertised(&cfg, true);
-    cfg.other_planner_allows_patches = false;
     advertised(&cfg, false);
     cfg.allow_patches = true;
     advertised(&cfg, true);

@@ -187,7 +187,12 @@ def main():
         execute("planner", writer, "desktop-review", policy, data="{}", fail=True)
         execute("author", writer, "desktop-review", policy,
                 data='{"vault":"Wrong","action":{"kind":"list"}}', fail=True)
-        proposal = call("preview_edits", **request)["proposal_id"]
+        preview = call("preview_edits", **request)
+        assert preview["approval_preview"]["simulation"] and preview["approval_preview"]["would_auto_approve"]
+        for tool in page["tools"]:
+            if tool["name"] in ("preview_edits", "check_edit_conflicts"):
+                assert "patch" not in json.dumps(tool["inputSchema"])
+        proposal = preview["proposal_id"]
         queued = call("apply_edits", proposal_id=proposal)
         assert queued["status"] == "awaiting_approval"
         assert queued["approval_history"][-1]["simulation"] and queued["approval_history"][-1]["would_auto_approve"]
@@ -206,7 +211,9 @@ def main():
         decision = dict(proposal_id=proposal, status="awaiting_approval", decision="approve")
         assert "error" in desktop("decide", **decision, preview_version=version + 1)
         assert execute("author", "cat", "/tmp/remote") == "## Tasks"
-        result = desktop("decide", **decision, preview_version=version)["result"]
+        response = desktop("decide", **decision, preview_version=version)
+        assert "result" in response, response.get("error")
+        result = response["result"]
         assert result["transfer"]["state"] == "published"
         assert not desktop("list")["result"]["pending"]
         print("Desktop approval rejected stale versions and published the exact reviewed change.")

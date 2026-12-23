@@ -34,10 +34,6 @@ pub struct Config {
     // Transport settings never change a proposal's policy fingerprint.
     #[serde(skip)]
     pub tunnel_session: bool,
-    // The tunnel shares a single tools/list across all enabled vaults.
-    // Discovery only. Never use another vault's capabilities for authorization.
-    #[serde(skip)]
-    pub other_planner_allows_patches: bool,
     #[serde(skip)]
     pub verification_wait_seconds: u8,
     // Queue tuning is not a path grant. Existing receipts retain their
@@ -144,10 +140,6 @@ impl Deployment {
             allow_offline_writes: false,
             headless: true,
             tunnel_session: false,
-            other_planner_allows_patches: self
-                .writes
-                .values()
-                .any(|p| p.enabled && p.allow_patches),
             verification_wait_seconds: policy.verification_wait_seconds.unwrap_or(60),
         })
     }
