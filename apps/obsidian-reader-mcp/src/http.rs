@@ -94,6 +94,15 @@ pub(super) async fn serve(
     } else {
         (server, None)
     };
+    let verifier = if std::env::var("VERIFY_EXPORT").as_deref() == Ok("1") {
+        let socket = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 9092)).await?;
+        Some(axum::serve(
+            socket,
+            super::verification::router(server.clone()),
+        ))
+    } else {
+        None
+    };
     let live = server.clone();
     let ready = server.clone();
     let http = StreamableHttpServerConfig::default()
@@ -113,19 +122,33 @@ pub(super) async fn serve(
     let listener = TcpListener::bind((ip, 8765)).await?;
     let (stop, mut stopped) = watch::channel(());
     let mut metrics_stop = stopped.clone();
+    let mut verify_stop = stopped.clone();
     let serving = async move {
         let main = axum::serve(listener, app).with_graceful_shutdown(async move {
             let _ = stopped.changed().await;
         });
-        if let Some(monitor) = monitor {
-            let metrics = monitor.with_graceful_shutdown(async move {
-                let _ = metrics_stop.changed().await;
-            });
-            tokio::try_join!(main.into_future(), metrics.into_future())?;
+        let metrics = async move {
+            if let Some(monitor) = monitor {
+                monitor
+                    .with_graceful_shutdown(async move {
+                        let _ = metrics_stop.changed().await;
+                    })
+                    .await?;
+            }
             Ok(())
-        } else {
-            main.await
-        }
+        };
+        let verify = async move {
+            if let Some(verifier) = verifier {
+                verifier
+                    .with_graceful_shutdown(async move {
+                        let _ = verify_stop.changed().await;
+                    })
+                    .await?;
+            }
+            Ok(())
+        };
+        tokio::try_join!(main.into_future(), metrics, verify)?;
+        Ok(())
     };
     tokio::pin!(serving);
     tokio::select! {

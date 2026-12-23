@@ -36,6 +36,10 @@ pub(super) enum Phase {
 }
 
 pub(super) fn run(phase: Phase, exclude_templates: bool) -> Result<()> {
+    execute(phase, exclude_templates, None)
+}
+
+fn execute(phase: Phase, exclude_templates: bool, proof: Option<(&str, &str)>) -> Result<()> {
     if std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("author") {
         return Err("Use the private author container for Sync and approval");
     }
@@ -65,13 +69,26 @@ pub(super) fn run(phase: Phase, exclude_templates: bool) -> Result<()> {
             "Waiting for an independent clean pull"
         }
     };
-    if cmd
-        .stdin(Stdio::null())
+    let mut child = cmd
+        .stdin(if proof.is_some() {
+            Stdio::piped()
+        } else {
+            Stdio::null()
+        })
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-    {
+        .spawn()
+        .map_err(|_| message)?;
+    if let Some((path, revision)) = proof {
+        let input = child.stdin.take().ok_or(message)?;
+        if serde_json::to_writer(input, &serde_json::json!({"path":path,"revision":revision}))
+            .is_err()
+        {
+            let _ = child.wait();
+            return Err(message);
+        }
+    }
+    if child.wait().is_ok_and(|s| s.success()) {
         Ok(())
     } else {
         Err(message)
@@ -128,16 +145,19 @@ impl Config {
             Transfer::Uncertain { since } | Transfer::Published { since } => since,
             _ => return Ok(record.receipt),
         };
-        run(Phase::Verify(since), self.exclude_templates)?;
         self.versions(&record)?;
         let (local, _) = self.checked_destination(&record)?;
-        let remote = self.observed(&record.batch.destination.path)?;
         let expected = accept.unwrap_or(&record.receipt.preview.after_revision);
-        if local != remote || content_revision(&local) != expected {
+        if content_revision(&local) != expected {
             return Err(
                 "Author and independently pulled revisions do not agree with the selected revision",
             );
         }
+        execute(
+            Phase::Verify(since),
+            self.exclude_templates,
+            Some((&record.batch.destination.path, expected)),
+        )?;
         record.receipt.transfer = Some(if accept.is_some() {
             Transfer::Reconciled { at: now()? }
         } else {

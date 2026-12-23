@@ -124,13 +124,23 @@ impl Deployment {
             .image_limits
             .get(&vault)
             .and_then(|settings| settings.max_images_per_note);
+        let workspace = if std::env::var_os("PLANNER_WORKSPACES").is_some() {
+            let i = self
+                .vaults
+                .iter()
+                .position(|name| name == &vault)
+                .ok_or("Missing vault binding")?;
+            PathBuf::from(format!("/workspaces/{i}"))
+        } else {
+            PathBuf::from("/private")
+        };
         Ok(Config {
             media_service: self.media_service,
             watches: Default::default(),
             remote_images: self.remote.remove(&vault).unwrap_or_default(),
             vault,
-            root: "/private/replica".into(),
-            state: "/private/journal".into(),
+            root: workspace.join("replica"),
+            state: workspace.join("journal"),
             approval: policy.approval,
             media_review: policy.media_review,
             moderation: policy.moderation,
@@ -168,13 +178,39 @@ impl Config {
             return Err("Use the mounted writer configuration");
         }
         let file = File::open(path).map_err(|_| "Configuration missing")?;
-        let mut config: Self = if live {
+        let config: Self = if live {
             let deployment: Deployment =
                 yaml_serde::from_reader(file).map_err(|_| "Invalid writer configuration")?;
             deployment.select(std::env::var("VAULT").map_err(|_| "Missing vault binding")?)?
         } else {
             serde_json::from_reader(file).map_err(|_| "Invalid writer configuration")?
         };
+        Self::validate(config)
+    }
+
+    pub fn planners() -> Result<BTreeMap<String, Self>> {
+        if std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("planner") {
+            return Err("Planner container required");
+        }
+        let text = std::fs::read_to_string(LIVE_POLICY).map_err(|_| "Configuration missing")?;
+        let parse = || {
+            yaml_serde::from_str::<Deployment>(&text).map_err(|_| "Invalid writer configuration")
+        };
+        let mut configs = BTreeMap::new();
+        for (vault, policy) in parse()?.writes {
+            if policy.enabled {
+                let mut config = parse()?.select(vault.clone())?;
+                config.tunnel_session = true;
+                configs.insert(vault, Self::validate(config)?);
+            }
+        }
+        if configs.is_empty() {
+            return Err("No planners enabled");
+        }
+        Ok(configs)
+    }
+
+    fn validate(mut config: Self) -> Result<Self> {
         config.root = config
             .root
             .canonicalize()
@@ -216,6 +252,19 @@ impl Config {
 
     pub fn check_workspace(&self) -> Result<()> {
         if self.headless {
+            if std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() == Ok("planner")
+                && std::env::var_os("PLANNER_WORKSPACES").is_some()
+                && let Some(parent) = self.root.parent()
+                && parent
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .is_some_and(|s| s.parse::<usize>().is_ok())
+                && parent.parent() == Some(Path::new("/workspaces"))
+                && self.root == parent.join("replica")
+                && self.state == parent.join("journal")
+            {
+                return Ok(());
+            }
             // Only this container's fixed isolated replica may belong to Sync.
             if self.root != Path::new("/private/replica")
                 || self.state != Path::new("/private/journal")
@@ -239,6 +288,13 @@ impl Config {
     }
 
     pub fn policy(&self) -> String {
+        // Planner and author share one journal under different mount paths.
+        if self.headless && self.root != Path::new("/private/replica") {
+            let mut author = self.clone();
+            author.root = "/private/replica".into();
+            author.state = "/private/journal".into();
+            return author.policy();
+        }
         content_revision(&serde_json::to_string(self).expect("validated paths"))
     }
 
@@ -257,11 +313,6 @@ impl Config {
             }
         }
         Ok(dir)
-    }
-
-    pub(crate) fn observed(&self, path: &str) -> Result<String> {
-        self.snapshot_at(Path::new("/observed"), path)
-            .map(|(text, _)| text)
     }
 
     pub(crate) fn snapshot(&self, path: &str) -> Result<(String, Identity)> {

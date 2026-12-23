@@ -1,3 +1,4 @@
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 // Fixed commands for an isolated author PVC. Never invoked by an MCP tool.
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, writeFileSync, lstatSync } from "node:fs";
@@ -40,7 +41,7 @@ function clean(dir) {
   return true;
 }
 
-function run(action) {
+async function run(action) {
   requireState(process.env.OBSIDIAN_WRITER_ROLE === "author" && visibleName(vault));
   const id = read("/credentials/remoteVaultId");
   requireState(id && id !== "REPLACE_ME" && !/[\s\0]/.test(id));
@@ -52,12 +53,18 @@ function run(action) {
   requireState(read("/private/author-v1") === JSON.stringify([vault, id]) &&
     read("/private/binding") === id && lstatSync(root).isDirectory());
   if (action === "verify") {
-    const status = JSON.parse(read("/sync-status/" + vault + ".json"));
-    const success = Date.parse(status.last_success_at);
-    requireState(status.version === 1 && /^[a-f0-9]{64}$/.test(status.export_revision) &&
-      status.vault === vault && status.source === "headless" && status.state === "synced" &&
-      Date.now() >= success && Date.now() - success < 120000 && success >= (Number(process.argv[3]) + 1) * 1000 &&
-      clean(root) && clean("/observed"));
+    const { path, revision } = JSON.parse(read(0));
+    const key = read("/run/verify/verification");
+    requireState(key.length === 64 && clean(root));
+    const body = JSON.stringify({ vault, path, revision, since: Number(process.argv[3]),
+      nonce: randomBytes(32).toString("hex") });
+    const sign = prefix => createHmac("sha256", key).update(prefix).update(body).digest("base64");
+    const response = await fetch(process.env.VERIFY_URL, {
+      method: "POST", body, redirect: "error", signal: AbortSignal.timeout(5000),
+      headers: { "Content-Type": "application/json", "X-Verification": sign("request:") },
+    });
+    requireState(response.status === 200 && response.headers.get("content-length") === "44" &&
+      timingSafeEqual(Buffer.from(await response.text()), Buffer.from(sign("confirmed:"))));
     return;
   }
   requireState(action === "pull" || action === "publish");
@@ -96,7 +103,7 @@ function run(action) {
 }
 
 try {
-  run(process.argv[2]);
+  await run(process.argv[2]);
 } catch {
   // Child errors can contain sensitive file names and command output.
   process.exitCode = 1;

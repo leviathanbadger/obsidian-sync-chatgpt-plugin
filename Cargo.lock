@@ -1450,6 +1450,7 @@ name = "obsidian-reader-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "media-client",
  "obsidian-cache",
  "obsidian-images",
@@ -1458,8 +1459,10 @@ dependencies = [
  "obsidian-sync",
  "obsidian-vaults",
  "obsidian-videos",
+ "ring",
  "rmcp",
  "serde",
+ "serde_json",
  "tokio",
  "yaml_serde",
 ]
@@ -1545,6 +1548,7 @@ dependencies = [
 name = "obsidian-writer-mcp"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
@@ -1562,6 +1566,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "subtle",
  "tempfile",
  "tokio",
  "uuid",

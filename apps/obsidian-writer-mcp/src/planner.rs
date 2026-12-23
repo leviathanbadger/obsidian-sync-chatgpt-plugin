@@ -1,0 +1,147 @@
+//! Authenticated loopback transport for Docker Gateway. Resolve an exact
+//! vault on every request, including proposal lookups. No author methods.
+use super::Config;
+use axum::{
+    body::Body,
+    http::{Request, StatusCode},
+    middleware::Next,
+    response::Response,
+};
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    model::*,
+    service::RequestContext,
+    transport::streamable_http_server::{
+        StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager,
+    },
+};
+use std::{collections::BTreeMap, sync::Arc};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone)]
+struct Planner(Arc<BTreeMap<String, Config>>);
+
+fn by_id(name: &str) -> bool {
+    matches!(name, "apply_edits" | "get_edit_status" | "cancel_edits")
+}
+
+impl ServerHandler for Planner {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
+    }
+    async fn list_tools(
+        &self,
+        params: Option<PaginatedRequestParams>,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<ListToolsResult, ErrorData> {
+        let config = self
+            .0
+            .values()
+            .max_by_key(|c| c.allow_patches)
+            .expect("nonempty planners");
+        let mut list = config.list_tools(params, ctx).await?;
+        for tool in &mut list.tools {
+            if tool.name == "list_blocks" {
+                tool.name = "list_edit_blocks".into();
+            }
+            if let Some(description) = &tool.description {
+                tool.description = Some(
+                    description
+                        .replace("list_blocks", "list_edit_blocks")
+                        .into(),
+                );
+            }
+            if by_id(&tool.name) {
+                let schema = Arc::make_mut(&mut tool.input_schema);
+                schema["properties"]["vault"] =
+                    serde_json::json!({"type":"string","description":"Original proposal vault."});
+                schema["required"]
+                    .as_array_mut()
+                    .expect("required proposal ID")
+                    .push("vault".into());
+            }
+            if tool.name == "get_edit_status" {
+                tool.description=Some("Poll with the original vault and proposal ID for the latest diff, conflicts, approval_history, screening and transfer status. Published still needs verification. Uncertain requires operator attention. Never retry a save.".into());
+            }
+        }
+        Ok(list)
+    }
+    async fn call_tool(
+        &self,
+        mut request: CallToolRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<CallToolResponse, ErrorData> {
+        let missing = || ErrorData::invalid_params("Enabled writer vault required", None);
+        let args = request.arguments.as_mut().ok_or_else(missing)?;
+        let config = args
+            .get("vault")
+            .and_then(|v| v.as_str())
+            .and_then(|v| self.0.get(v))
+            .ok_or_else(missing)?
+            .clone();
+        if by_id(&request.name) {
+            args.remove("vault");
+        }
+        match request.name.as_ref() {
+            "list_blocks" => return Err(ErrorData::invalid_params("Use list_edit_blocks", None)),
+            "list_edit_blocks" => request.name = "list_blocks".into(),
+            _ => {}
+        }
+        // Existing handlers may block on journal locks or media screening.
+        tokio::task::spawn_blocking(move || {
+            tokio::runtime::Handle::current().block_on(config.call_tool(request, ctx))
+        })
+        .await
+        .map_err(|_| ErrorData::internal_error("Planner unavailable", None))?
+    }
+}
+
+async fn authorize(request: Request<Body>, next: Next) -> Result<Response, StatusCode> {
+    let key = tokio::fs::read("/run/planner/token")
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let authorization = request
+        .headers()
+        .get("authorization")
+        .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
+    if key.len() != 64 || !authorization.is_some_and(|v| bool::from(v.ct_eq(&key))) {
+        return Err(StatusCode::UNAUTHORIZED);
+    }
+    static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
+    let _slot = SLOTS
+        .try_acquire()
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    Ok(next.run(request).await)
+}
+
+pub async fn serve() -> obsidian_edits::Result<()> {
+    let planner = Planner(Arc::new(Config::planners()?));
+    let http = StreamableHttpServerConfig::default()
+        .with_legacy_session_mode(false)
+        .with_json_response(true)
+        .with_max_request_body_bytes(512 * 1024)
+        .enforce_origin_validation();
+    let _sessions = http.cancellation_token.clone().drop_guard();
+    let mcp: StreamableHttpService<Planner, LocalSessionManager> =
+        StreamableHttpService::new(move || Ok(planner.clone()), Default::default(), http);
+    let app = axum::Router::new()
+        .route_service("/mcp", mcp)
+        .route_layer(axum::middleware::from_fn(authorize))
+        .route("/livez", axum::routing::get(|| async { StatusCode::OK }));
+    let socket = tokio::net::TcpListener::bind("127.0.0.1:8766")
+        .await
+        .map_err(|_| "Cannot bind planner")?;
+    axum::serve(socket, app)
+        .with_graceful_shutdown(async {
+            #[cfg(unix)]
+            if let Ok(mut signal) =
+                tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+            {
+                signal.recv().await;
+                return;
+            }
+            let _ = tokio::signal::ctrl_c().await;
+        })
+        .await
+        .map_err(|_| "Planner stopped")
+}

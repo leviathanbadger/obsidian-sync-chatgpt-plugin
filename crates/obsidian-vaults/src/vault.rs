@@ -56,6 +56,34 @@ pub struct Snapshot {
 }
 
 impl Vault {
+    /// Reject conflicted copies and irregular exports, even outside the note being verified.
+    pub fn export_clean(&self) -> bool {
+        use cap_fs_ext::DirExt;
+        fn check(dir: &Dir, depth: usize) -> std::io::Result<bool> {
+            if depth > 256 {
+                return Ok(false);
+            }
+            for entry in dir.entries()? {
+                let name = entry?.file_name();
+                let meta = dir.symlink_metadata(&name)?;
+                if meta.is_dir() {
+                    if !check(&dir.open_dir_nofollow(name)?, depth + 1)? {
+                        return Ok(false);
+                    }
+                } else if !regular_file(&meta)
+                    || name
+                        .to_string_lossy()
+                        .to_ascii_lowercase()
+                        .contains(" (conflicted copy")
+                {
+                    return Ok(false);
+                }
+            }
+            Ok(true)
+        }
+        check(&self.root, 0).unwrap_or(false)
+    }
+
     pub(crate) fn open(parent: &Dir, name: &str) -> Result<Self, VaultError> {
         let root = obsidian_fs::open_child(parent, name)?;
         obsidian_fs::open_settings(&root)?;

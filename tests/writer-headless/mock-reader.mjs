@@ -1,0 +1,20 @@
+import { createServer } from "node:http";
+import { createHash, createHmac } from "node:crypto";
+import { readFileSync, statSync } from "node:fs";
+
+createServer(async (request, response) => {
+  try {
+    let body = "";
+    for await (const chunk of request) body += chunk;
+    const sign = prefix => createHmac("sha256", "b".repeat(64)).update(prefix + body).digest("base64");
+    const { vault, path, revision, since } = JSON.parse(body);
+    if (request.headers["x-verification"] === sign("request:") &&
+        vault === "Fixture" && path === "Plan.md" &&
+        statSync("/tmp/pulled").mtimeMs >= (since + 1) * 1000 &&
+        revision === "sha256:" + createHash("sha256").update(readFileSync("/tmp/pulled")).digest("hex")) {
+      response.end(sign("confirmed:"));
+      return;
+    }
+  } catch { /* Pull missing */ }
+  response.writeHead(409).end();
+}).listen(9092, "127.0.0.1");

@@ -7,6 +7,38 @@ const UNAVAILABLE: &str =
     "Vault data temporarily unavailable. Check get_sync_status and get_index_status, then retry.";
 
 impl Server {
+    /// Confirm a specific independent pull. No note content leaves the reader.
+    pub fn confirm_pull(&self, vault: &str, path: &str, revision: &str, since: u64) -> bool {
+        let Some(mount) = self.vaults.get(vault) else {
+            return false;
+        };
+        if !self.headless.contains(vault) || !obsidian_vaults::is_markdown(path) {
+            return false;
+        }
+        let first = self.sync_status.observe(vault);
+        if first.state != "synced"
+            || first.export_revision.is_none()
+            || !first
+                .last_success_at
+                .is_some_and(|t| i128::from(t.as_second()) > i128::from(since))
+        {
+            return false;
+        }
+        self.guard(Some(vault), || {
+            Ok(mount.export_clean()
+                && mount
+                    .note_info(path)
+                    .is_ok_and(|note| note.revision == revision))
+        })
+        .unwrap_or(false)
+            && {
+                let last = self.sync_status.observe(vault);
+                last.state == "synced"
+                    && last.export_revision == first.export_revision
+                    && last.last_success_at == first.last_success_at
+            }
+    }
+
     pub fn live(&self) -> bool {
         self.vaults
             .keys()

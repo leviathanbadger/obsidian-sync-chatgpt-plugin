@@ -18,11 +18,15 @@ function approve(id,answer="APPROVE") {
   return execFileSync("script",["-qec","obsidian-writer-mcp review "+policy+" "+id,"/dev/null"],
     {encoding:"utf8",input:answer+"\n",stdio:["pipe","pipe","pipe"]});
 }
+// A separate process can answer while execFileSync waits for verification.
+write("/run/verify/verification","b".repeat(64));
+process.env.VERIFY_URL = "http://127.0.0.1:9092/v1/verify";
+const verifier = spawn("node", ["/opt/mock-reader.mjs"], {stdio: "inherit"});
+verifier.unref();
+process.on("exit", () => verifier.kill());
 function observe() {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1050);
-  write("/observed/Plan.md",read("/tmp/remote"));
-  write("/sync-status/Fixture.json",JSON.stringify({version:1,source:"headless",vault:"Fixture",state:"synced",
-    export_revision:"a".repeat(64),last_success_at:new Date().toISOString()}));
+  write("/tmp/pulled",read("/tmp/remote"));
 }
 write(policy,"vaults: [Fixture]\nheadless: [Fixture]\nwrites:\n  Fixture:\n    enabled: true\n    verificationWaitSeconds: 0\n    allowedProperties: [state, approved]\n    destinations: ['**/*.md']\n");
 write("/tmp/remote","## Tasks\n");

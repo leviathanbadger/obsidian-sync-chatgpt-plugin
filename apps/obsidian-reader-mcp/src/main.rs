@@ -1,5 +1,6 @@
 mod config;
 mod http;
+mod verification;
 
 use std::{error::Error, fs, io, path::Path, process::ExitCode, time::Duration};
 
