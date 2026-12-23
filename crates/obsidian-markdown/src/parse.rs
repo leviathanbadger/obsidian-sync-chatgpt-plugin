@@ -109,6 +109,27 @@ impl Structure {
         }
         for (event, range) in parser.into_offset_iter() {
             let span = range.start + offset..range.end + offset;
+            if blocks.is_empty() && !comment && !span.is_empty() {
+                use crate::catalog::Kind;
+                let kind = match event {
+                    Event::Start(Tag::Paragraph) => Some(Kind::Paragraph),
+                    Event::Start(Tag::CodeBlock(_)) => Some(Kind::Code),
+                    Event::Start(
+                        Tag::List(_) | Tag::Table(_) | Tag::HtmlBlock | Tag::BlockQuote(_),
+                    )
+                    | Event::Rule => Some(Kind::Other),
+                    _ => None,
+                };
+                if let Some(kind) = kind {
+                    result.body_blocks.push((
+                        kind,
+                        Lines {
+                            start: result.line_at(span.start),
+                            end: result.line_at(span.end - 1),
+                        },
+                    ));
+                }
+            }
             if dataview(&event) {
                 result.dataview.push(span.clone());
             }

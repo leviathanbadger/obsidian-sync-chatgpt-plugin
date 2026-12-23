@@ -24,6 +24,8 @@ pub(crate) struct ReadSection {
     heading_path: Option<Vec<String>>,
     /// Obsidian block identifier, with or without the leading caret.
     block_id: Option<String>,
+    /// Opaque block reference from list_blocks, list_tasks or get_outline.
+    block_ref: Option<String>,
     /// First source line, starting at 1. Use a search hit's line here.
     #[schemars(range(min = 1))]
     start_line: Option<usize>,
@@ -102,7 +104,7 @@ impl ReadSection {
                 Ok((1, vec![Lines { start, end }]))
             }
             _ => Err(
-                "Choose one selector: heading_path (1-6 titles), block_id, or start_line \
+                "Choose one selector: heading_path (1-6 titles), block_ref, block_id, or start_line \
                  with optional end_line."
                     .into(),
             ),
@@ -120,7 +122,22 @@ impl ReadSection {
         };
         let note = Note::read(vault, search, file, self.revision.take())?;
         let doc = &note.structure;
-        let (total, matches) = self.matches(doc)?;
+        let (total, matches) = if let Some(reference) = &self.block_ref {
+            if self.heading_path.is_some()
+                || self.block_id.is_some()
+                || self.start_line.is_some()
+                || self.end_line.is_some()
+            {
+                return Err("Use block_ref alone as the section selector".into());
+            }
+            let c = doc.catalog(&note.text, &self.vault, &self.path, &note.revision);
+            let hit = c
+                .find(reference)
+                .ok_or("Unknown or stale block_ref. Refresh list_blocks.")?;
+            (1, vec![hit.lines])
+        } else {
+            self.matches(doc)?
+        };
         let result = match matches.as_slice() {
             [] => {
                 return Err("Section not found. Check get_outline for available locations.".into());

@@ -74,6 +74,7 @@ pub struct Structure {
     pub reference_definitions: Vec<Range<usize>>,
     /// Inert Dataview queries to omit from context excerpts only.
     pub dataview: Vec<Range<usize>>,
+    pub(crate) body_blocks: Vec<(crate::catalog::Kind, Lines)>,
     pub(crate) starts: Vec<usize>,
 }
 

@@ -35,6 +35,7 @@ pub enum DateField {
 
 #[derive(Default, Hash)]
 pub struct Query {
+    pub list_ref: Option<String>,
     pub status: Option<Status>,
     pub marker: Option<char>,
     pub path: Option<String>,
@@ -88,6 +89,9 @@ impl Query {
             && self.heading_line.is_none()
         {
             return Err("include_subheadings requires heading_path or heading_line");
+        }
+        if self.list_ref.is_some() && self.revision.is_none() {
+            return Err("list_ref requires path and revision");
         }
         if self.revision.is_some() && self.path.is_none() {
             return Err("revision requires an exact note path");
@@ -217,6 +221,13 @@ impl Query {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Item {
+    pub block_ref: String,
+    pub block_id: Option<String>,
+    pub content_hash: String,
+    /// Immediate list containing this task.
+    pub list_ref: String,
+    pub list_line: usize,
+    pub list_end_line: usize,
     pub path: String,
     pub revision: String,
     /// One-based checkbox line. Identify a task by vault, path, revision and line.
@@ -249,7 +260,16 @@ pub struct Item {
 }
 
 impl Item {
-    fn new(path: &str, doc: &Document, note: &Structure, task: &Task) -> Self {
+    fn new(
+        path: &str,
+        doc: &Document,
+        note: &Structure,
+        task: &Task,
+        catalog: &obsidian_markdown::catalog::Catalog<'_>,
+    ) -> Self {
+        use obsidian_markdown::catalog::Kind;
+        let span = catalog.get(Kind::Task, task.line).unwrap();
+        let list_line = span.parent.unwrap().1;
         let dates = &task.dates;
         let mut truncated = task.tags.len() > 16;
         let mut end = task.body.end;
@@ -270,6 +290,12 @@ impl Item {
             }
         };
         Self {
+            block_ref: catalog.reference(Kind::Task, task.line),
+            block_id: catalog.native(span).map(str::to_owned),
+            content_hash: catalog.hash(span),
+            list_ref: catalog.reference(Kind::List, list_line),
+            list_line,
+            list_end_line: catalog.get(Kind::List, list_line).unwrap().lines.end,
             path: path.into(),
             revision: doc.metadata.revision.clone(),
             line: task.line,
@@ -343,7 +369,31 @@ impl Index {
                 continue;
             }
             let note = doc.metadata.structure.as_ref().unwrap();
+            let build = || note.catalog(&doc.text, vault, &id.path, &doc.metadata.revision);
+            let mut catalog = None;
+            let list = if let Some(reference) = &query.list_ref {
+                use obsidian_markdown::catalog::Kind;
+                let c = catalog.get_or_insert_with(build);
+                let span = c
+                    .find(reference)
+                    .filter(|s| s.kind == Kind::List)
+                    .ok_or("Unknown or stale list_ref")?;
+                Some((Kind::List, span.lines.start))
+            } else {
+                None
+            };
             for task in query.selected(note)? {
+                if let Some(parent) = list
+                    && catalog
+                        .as_ref()
+                        .unwrap()
+                        .get(obsidian_markdown::catalog::Kind::Task, task.line)
+                        .unwrap()
+                        .parent
+                        != Some(parent)
+                {
+                    continue;
+                }
                 if !query.matches(task, note) {
                     continue;
                 }
@@ -354,7 +404,7 @@ impl Index {
                 if items.len() == limit {
                     return Ok((items, true));
                 }
-                let item = Item::new(&id.path, doc, note, task);
+                let item = Item::new(&id.path, doc, note, task, catalog.get_or_insert_with(build));
                 let size = serde_json::to_vec(&item).map_err(|_| "Invalid task")?.len() + 1;
                 if size > budget {
                     return Ok((items, true));

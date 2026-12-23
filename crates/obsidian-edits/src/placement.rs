@@ -2,7 +2,7 @@ use crate::{
     Position, Result,
     document::{Document, heading, task},
 };
-use obsidian_markdown::{Structure, Task};
+use obsidian_markdown::Structure;
 use std::collections::BTreeMap;
 
 #[derive(Default, Clone)]
@@ -99,22 +99,13 @@ impl Selector<'_> {
             .member
             .map(|n| targets.line(doc, Some(n), None))
             .transpose()?;
-        let mut lists: Vec<Vec<&Task>> = Vec::new();
-        for t in note.tasks.iter().filter(|t| {
-            t.parent_line == parent.map(|p| p.line) && note.heading_index(t.line) == section
-        }) {
-            if lists.last().and_then(|l| l.last()).is_none_or(|prev| {
-                prev.end_line >= t.line
-                    || doc.rows[prev.end_line..t.line - 1]
-                        .iter()
-                        .any(|r| !r.text.trim().is_empty())
-                    || doc.item(note, prev.line).ok() != doc.item(note, t.line).ok()
-            }) {
-                lists.push(vec![])
-            }
-            lists.last_mut().unwrap().push(t)
-        }
+        let lists = note.task_lists(&doc.render());
         let mut possible = lists.iter().filter(|l| {
+            if l[0].parent_line != parent.map(|p| p.line)
+                || note.heading_index(l[0].line) != section
+            {
+                return false;
+            }
             [relative, member]
                 .into_iter()
                 .flatten()
@@ -122,7 +113,7 @@ impl Selector<'_> {
         });
         let list = possible.next();
         if possible.next().is_some() {
-            return Err("Several lists match. Choose list_member_line or a sibling anchor");
+            return Err("Several lists match. Choose a list destination or a sibling anchor");
         }
         let (mut at, indent, bullet, group) = if let Some(list) = list {
             let first = list[0];

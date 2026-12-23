@@ -26,6 +26,8 @@ pub(crate) struct ListTasks {
     /// Select one heading by get_outline start_line instead of heading_path. Requires path and revision.
     #[schemars(range(min = 1))]
     heading_line: Option<usize>,
+    /// Direct members of one task list. Use the list block_ref with path and revision.
+    list_ref: Option<String>,
     /// Include subsections of a selected heading (default true). Independent of checkbox nesting.
     include_subheadings: Option<bool>,
     /// Direct children of this checkbox line in path and revision. The parent itself is excluded.
@@ -77,6 +79,7 @@ impl ListTasks {
             revision: self.revision,
             heading_path: self.heading_path,
             heading_line: self.heading_line,
+            list_ref: self.list_ref,
             include_subheadings: self.include_subheadings,
             parent_line: self.parent_line,
             include_descendants: self.include_descendants.unwrap_or(false),

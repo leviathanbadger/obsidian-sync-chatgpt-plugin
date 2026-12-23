@@ -1,4 +1,5 @@
 //! Source locations for Markdown notes. No filesystem or network access.
+pub mod catalog;
 mod frontmatter;
 mod parse;
 mod properties;

@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
+            "list_blocks", "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments", "list_comment_changes"},
@@ -568,7 +568,13 @@ class LocalMcp(unittest.TestCase):
                          [(None, 0, 1, 8), (6, 1, 1, 8), (7, 2, 0, 8)])
         self.assertTrue(all(t["heading_line"] == 5 for t in tasks))
         pin = dict(path=daily, revision=tasks[0]["revision"])
-        outline = read("get_outline", **pin)
+        outline = read("get_outline", include_blocks=True, **pin)
+        catalog = read("list_blocks", **pin)["blocks"]
+        self.assertEqual(outline["document_blocks"], catalog)
+        group = read("list_blocks", **pin, parent_ref=tasks[0]["list_ref"])["blocks"]
+        self.assertEqual([b["block_ref"] for b in group], [tasks[0]["block_ref"]])
+        self.assertEqual(read("list_tasks", **pin, list_ref=tasks[0]["list_ref"])["tasks"], tasks[:1])
+        self.assertEqual(read("read_section", **pin, block_ref=tasks[0]["block_ref"])["end_line"], 8)
         self.assertEqual([(h["start_line"], h["direct_end_line"], h["direct_task_count"])
                           for h in outline["headings"]], [(4, 4, 0), (5, 11, 3)])
         self.assertEqual(read("list_tasks", **pin, heading_path=["Next"])["tasks"], tasks)
@@ -903,6 +909,8 @@ class LocalMcp(unittest.TestCase):
         outline = read("get_outline", limit=2)
         revision = outline["revision"]
         self.assertEqual(revision, "sha256:" + hashlib.sha256(text.encode()).hexdigest())
+        self.assertTrue(outline["headings"][1].pop("block_ref"))
+        self.assertTrue(outline["headings"][1].pop("content_hash"))
         self.assertEqual(outline["headings"][1], {
             "title": "Review", "level": 2, "parent_line": 1, "start_line": 2, "end_line": 7,
             "direct_end_line": 5, "direct_task_count": 0,

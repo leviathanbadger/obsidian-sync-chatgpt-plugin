@@ -5,6 +5,22 @@ use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
 use super::note::Note;
+use obsidian_markdown::catalog::{BlockPage, Description, Kind, ListBlocks};
+
+pub fn blocks(
+    request: ListBlocks,
+    vault: &Vault,
+    search: &WatchedIndex,
+) -> Result<BlockPage, String> {
+    let file = FileId {
+        vault: request.vault.clone(),
+        path: request.path.clone(),
+    };
+    let note = Note::read(vault, search, file, request.revision.clone())?;
+    request
+        .page(&note.structure, &note.text, note.revision)
+        .map_err(String::from)
+}
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +30,9 @@ pub(crate) struct GetOutline {
     pub include_comments: bool,
     #[serde(flatten)]
     pub analysis: super::analysis::Options,
+    /// Append structural entries after videos. Native IDs stay in blocks.
+    #[serde(default)]
+    include_blocks: bool,
     pub vault: String,
     /// Vault-relative file path.
     path: String,
@@ -37,6 +56,7 @@ pub(crate) struct Outline {
     /// Entries are paged in groups, headings, blocks, images, then videos.
     headings: Vec<Heading>,
     blocks: Vec<Block>,
+    document_blocks: Vec<Description>,
     images: Vec<Image>,
     /// Video links and embeds in source order, even when metadata lookup is disabled.
     videos: Vec<Video>,
@@ -45,6 +65,8 @@ pub(crate) struct Outline {
 
 #[derive(Serialize, schemars::JsonSchema)]
 struct Heading {
+    block_ref: String,
+    content_hash: String,
     level: u8,
     title: String,
     /// Starting line of the parent heading, or null for a root.
@@ -100,7 +122,14 @@ impl GetOutline {
         let doc = note.structure;
         let offset = self.offset.unwrap_or(0);
         let video_start = doc.headings.len() + doc.blocks.len() + doc.images.len();
-        let total = video_start + doc.videos.len();
+        let catalog = doc.catalog(&note.text, &self.vault, &self.path, &note.revision);
+        let block_start = video_start + doc.videos.len();
+        let total = block_start
+            + if self.include_blocks {
+                catalog.entries.len()
+            } else {
+                0
+            };
         if offset > total {
             return Err("Offset exceeds the outline length.".into());
         }
@@ -118,6 +147,7 @@ impl GetOutline {
             line_count: doc.line_count(),
             headings: Vec::new(),
             blocks: Vec::new(),
+            document_blocks: Vec::new(),
             images: Vec::new(),
             videos: Vec::new(),
             next_offset: (end < total).then_some(end),
@@ -128,7 +158,10 @@ impl GetOutline {
         for i in offset..end {
             if let Some(h) = doc.headings.get(i) {
                 let direct = doc.direct_section(i);
+                let span = catalog.get(Kind::Section, h.lines.start).unwrap();
                 page.headings.push(Heading {
+                    block_ref: catalog.reference(Kind::Section, h.lines.start),
+                    content_hash: catalog.hash(span),
                     direct_end_line: direct.end,
                     direct_task_count: doc.tasks_in(direct).len(),
                     level: h.level,
@@ -143,6 +176,9 @@ impl GetOutline {
                     start_line: b.lines.start,
                     end_line: b.lines.end,
                 });
+            } else if i >= block_start {
+                page.document_blocks
+                    .push(catalog.describe(catalog.entries[i - block_start]));
             } else if i >= video_start {
                 let video_index = i - video_start;
                 let video = &doc.videos[video_index];

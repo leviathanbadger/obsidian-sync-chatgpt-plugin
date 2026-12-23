@@ -333,14 +333,7 @@ pub fn apply(
                 return Err("Empty update");
             }
             let from = targets.line(&doc, Some(*line), None)?;
-            replace_body(
-                &mut doc,
-                note,
-                from,
-                text.as_deref(),
-                *marker,
-                *expected_marker,
-            )?;
+
             if let Some(position) = position {
                 let t = task(note, from)?;
                 let parent_line = t.parent_line.map(|p| doc.id(p));
@@ -357,11 +350,28 @@ pub fn apply(
                     position: Some(position),
                 };
                 let mut place = selector.locate(&doc, note, targets, *line)?;
+                replace_body(
+                    &mut doc,
+                    note,
+                    from,
+                    text.as_deref(),
+                    *marker,
+                    *expected_marker,
+                )?;
                 let rows = detach(&mut doc, from, t.end_line, &mut place.at)?;
                 for row in &rows {
                     inert(&row.text)?
                 }
                 doc.rows.splice(place.at..place.at, rows);
+            } else {
+                replace_body(
+                    &mut doc,
+                    note,
+                    from,
+                    text.as_deref(),
+                    *marker,
+                    *expected_marker,
+                )?;
             }
             *line
         }

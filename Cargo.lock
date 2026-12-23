@@ -1368,8 +1368,10 @@ version = "0.1.0"
 dependencies = [
  "jiff",
  "pulldown-cmark",
+ "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "unicode-normalization",
  "url",
  "yaml_serde",
