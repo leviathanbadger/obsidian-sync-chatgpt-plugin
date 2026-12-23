@@ -1500,6 +1500,7 @@ dependencies = [
  "tempfile",
  "tokio",
  "uuid",
+ "yaml_serde",
 ]
 
 [[package]]

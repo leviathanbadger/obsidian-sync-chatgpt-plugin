@@ -3,8 +3,11 @@
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
 use obsidian_edits::{Batch, Operation, Preview, Result};
-use obsidian_fs::{open_child, open_file, open_root, regular_file, visible_path};
-use obsidian_vaults::{content_revision, is_markdown};
+use obsidian_fs::{open_child, open_file, open_root, regular_file};
+use obsidian_vaults::{
+    content_revision,
+    write_policy::{self, WritePolicy, approved_path},
+};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -16,6 +19,10 @@ use std::{
 #[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
+    pub headless: bool,
+    #[serde(skip)]
+    pub verification_wait_seconds: u8,
     pub vault: String,
     pub root: PathBuf,
     pub state: PathBuf,
@@ -41,15 +48,36 @@ pub struct Plan {
     pub preview: Preview,
 }
 
-fn approved_path(path: &str) -> bool {
-    visible_path(path)
-        && is_markdown(path)
-        && !path.split('/').any(|part| {
-            matches!(
-                part.to_ascii_lowercase().as_str(),
-                "templates" | "templater" | "scripts" | "plugins"
-            )
+#[derive(Deserialize)]
+struct Deployment {
+    vaults: Vec<String>,
+    headless: BTreeSet<String>,
+    writes: BTreeMap<String, WritePolicy>,
+}
+
+pub const LIVE_POLICY: &str = "/etc/obsidian-mcp/config.yaml";
+
+impl Deployment {
+    fn select(mut self, vault: String) -> Result<Config> {
+        write_policy::validate(&self.writes, &self.vaults, &self.headless)?;
+        let policy = self
+            .writes
+            .remove(&vault)
+            .filter(|p| p.enabled)
+            .ok_or("Headless writes disabled")?;
+        Ok(Config {
+            vault,
+            root: "/private/replica".into(),
+            state: "/private/journal".into(),
+            destinations: policy.destinations,
+            sources: policy.sources,
+            heading_levels: policy.heading_levels,
+            allow_patches: policy.allow_patches,
+            allow_offline_writes: false,
+            headless: true,
+            verification_wait_seconds: policy.verification_wait_seconds.unwrap_or(60),
         })
+    }
 }
 
 pub fn read(file: &File) -> Result<String> {
@@ -65,9 +93,18 @@ pub fn read(file: &File) -> Result<String> {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self> {
-        let mut config: Self =
-            serde_json::from_reader(File::open(path).map_err(|_| "Configuration missing")?)
-                .map_err(|_| "Invalid writer configuration")?;
+        let live = std::env::var_os("OBSIDIAN_WRITER_ROLE").is_some();
+        if live && path != Path::new(LIVE_POLICY) {
+            return Err("Use the mounted writer configuration");
+        }
+        let file = File::open(path).map_err(|_| "Configuration missing")?;
+        let mut config: Self = if live {
+            let deployment: Deployment =
+                yaml_serde::from_reader(file).map_err(|_| "Invalid writer configuration")?;
+            deployment.select(std::env::var("VAULT").map_err(|_| "Missing vault binding")?)?
+        } else {
+            serde_json::from_reader(file).map_err(|_| "Invalid writer configuration")?
+        };
         config.root = config
             .root
             .canonicalize()
@@ -94,11 +131,20 @@ impl Config {
         if config.heading_levels.is_empty() {
             config.heading_levels = vec![2, 3, 4, 5, 6]
         }
-        config.check_offline()?;
+        config.check_workspace()?;
         Ok(config)
     }
 
-    pub fn check_offline(&self) -> Result<()> {
+    pub fn check_workspace(&self) -> Result<()> {
+        if self.headless {
+            // Only this container's fixed isolated replica may belong to Sync.
+            if self.root != Path::new("/private/replica")
+                || self.state != Path::new("/private/journal")
+            {
+                return Err("Unexpected Headless workspace");
+            }
+            return Ok(());
+        }
         for path in [&self.root, &self.state] {
             for parent in path.ancestors() {
                 if parent
@@ -117,8 +163,8 @@ impl Config {
         content_revision(&serde_json::to_string(self).expect("validated paths"))
     }
 
-    fn parent(&self, path: &str) -> Result<Dir> {
-        let mut dir = open_root(&self.root).map_err(|_| "Workspace inaccessible")?;
+    fn parent(root: &Path, path: &str) -> Result<Dir> {
+        let mut dir = open_root(root).map_err(|_| "Workspace inaccessible")?;
         if let Some((folder, _)) = path.rsplit_once('/') {
             for part in folder.split('/') {
                 dir = open_child(&dir, part).map_err(|_| "Folder inaccessible")?;
@@ -131,13 +177,21 @@ impl Config {
         Ok(dir)
     }
 
+    pub(crate) fn observed(&self, path: &str) -> Result<String> {
+        self.snapshot_at(Path::new("/observed"), path)
+            .map(|(text, _)| text)
+    }
+
     pub(crate) fn snapshot(&self, path: &str) -> Result<(String, Identity)> {
+        self.snapshot_at(&self.root, path)
+    }
+    fn snapshot_at(&self, root: &Path, path: &str) -> Result<(String, Identity)> {
         if !approved_path(path)
             || !(self.destinations.contains(path) || self.sources.contains(path))
         {
             return Err("Path outside operator policy");
         }
-        let dir = self.parent(path)?;
+        let dir = Self::parent(root, path)?;
         let (file, meta) = open_file(&dir, path.rsplit('/').next().unwrap())
             .map_err(|_| "Note missing or inaccessible")?;
         Ok((read(&file.into_std())?, Identity(meta.dev(), meta.ino())))
@@ -148,7 +202,7 @@ impl Config {
     }
 
     pub fn plan(&self, batch: &Batch) -> Result<Plan> {
-        self.check_offline()?;
+        self.check_workspace()?;
         batch.validate()?;
         if !self.allow_patches
             && batch
@@ -185,10 +239,13 @@ impl Config {
 
     // Only reachable from terminal review. Open without creating or truncating.
     pub fn locked_destination(&self, path: &str, identity: &Identity) -> Result<File> {
-        if !self.allow_offline_writes || !self.destinations.contains(path) || !approved_path(path) {
+        if !(self.allow_offline_writes || self.headless)
+            || !self.destinations.contains(path)
+            || !approved_path(path)
+        {
             return Err("Offline writes disabled");
         }
-        let dir = self.parent(path)?;
+        let dir = Self::parent(&self.root, path)?;
         let mut opts = OpenOptions::new();
         opts.read(true).write(true).follow(FollowSymlinks::No);
         #[cfg(windows)]

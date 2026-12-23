@@ -7,7 +7,7 @@ use serde_json::json;
 use std::fs;
 use tempfile::TempDir;
 
-fn fixture() -> (TempDir, Config) {
+pub(crate) fn fixture() -> (TempDir, Config) {
     let base = TempDir::new().unwrap();
     let root = base.path().join("notes");
     let state = base.path().join("private");
@@ -25,7 +25,7 @@ fn blocks(cfg: &Config, path: &str) -> BlockPage {
         .unwrap()
 }
 
-fn request(cfg: &Config) -> Request {
+pub(crate) fn request(cfg: &Config) -> Request {
     serde_json::from_value(json!({"vault":"sample","idempotency_key":"a",
         "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
         "sources":{"input":{"path":"Source.md","revision":cfg.revision("Source.md").unwrap()}},
@@ -219,7 +219,7 @@ fn path_policy_and_file_identity() {
     fs::hard_link(&file, cfg.root.join("Alias.md")).unwrap();
     assert!(cfg.revision("List.md").is_err());
     fs::create_dir(cfg.root.join(".obsidian")).unwrap();
-    assert!(cfg.check_offline().is_err());
+    assert!(cfg.check_workspace().is_err());
 }
 
 #[test]

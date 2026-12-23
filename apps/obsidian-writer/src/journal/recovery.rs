@@ -64,7 +64,7 @@ impl Config {
     }
 
     pub(super) fn checked_destination(&self, record: &Record) -> Result<(String, Identity)> {
-        self.check_offline()?;
+        self.check_workspace()?;
         let path = &record.batch.destination.path;
         if record.batch.vault != self.vault || !self.destinations.contains(path) {
             return Err("Destination outside operator policy");
@@ -113,6 +113,9 @@ impl Config {
             let resolved = result.unwrap_or(Status::RecoveryRequired);
             if status != resolved {
                 record.receipt.status = resolved;
+                if resolved == Status::OriginalIntact {
+                    record.receipt.transfer = None;
+                }
                 self.save(&record)?;
             }
             reports.push(Recovery {

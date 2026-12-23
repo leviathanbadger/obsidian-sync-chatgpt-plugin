@@ -7,6 +7,18 @@ comments:
 vaults:
   - Example
 
+# Optional per-vault Headless author policy. The reader never gains write access.
+# The writer requires a separate author replica and terminal approval.
+# headless: [Example]
+# writes:
+#   Example:
+#     enabled: false
+#     destinations: ["Plans.md"]
+#     sources: ["Archive/Ideas.md"]
+#     headingLevels: [2, 3, 4, 5, 6]
+#     allowPatches: false
+#     verificationWaitSeconds: 60
+
 # Optional. Requires Redis and a YouTube Data API v3 key outside the vault.
 # youtubeApiKeyFile: /run/obsidian-youtube/apiKey
 # videoMetadata:

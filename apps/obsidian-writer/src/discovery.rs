@@ -117,7 +117,7 @@ impl Config {
         note_path: &str,
         project: impl FnOnce(Structure, &str, String) -> Result<T>,
     ) -> Result<T> {
-        self.check_offline()?;
+        self.check_workspace()?;
         if vault != self.vault {
             return Err("Wrong vault");
         }
@@ -162,7 +162,7 @@ impl Config {
     }
 
     pub fn compile(&self, request: Request) -> Result<(Batch, Resolution)> {
-        self.check_offline()?;
+        self.check_workspace()?;
         if request.vault != self.vault || !self.destinations.contains(&request.destination.path) {
             return Err("Destination outside operator policy");
         }

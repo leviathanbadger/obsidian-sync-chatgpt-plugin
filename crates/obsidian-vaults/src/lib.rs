@@ -6,6 +6,7 @@ mod note;
 mod path;
 mod vault;
 mod vaults;
+pub mod write_policy;
 
 pub use daily::{DailyNotes, daily_dates, parse_date};
 pub use error::VaultError;

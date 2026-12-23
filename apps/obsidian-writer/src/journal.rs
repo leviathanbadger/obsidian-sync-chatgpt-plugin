@@ -1,6 +1,8 @@
 //! Private offline journal. Only terminal review can transition a queued
 //! proposal to a saved edit. Preserve the semantic request for fresh previews.
 mod conflict;
+mod headless;
+use headless::{Phase, Transfer};
 mod recovery;
 mod sync;
 mod undo;
@@ -62,6 +64,8 @@ pub struct Receipt {
     pub superseded_by: Option<String>,
     #[serde(default)]
     pub sync_observation: Option<sync::ObservationResult>,
+    #[serde(default)]
+    pub transfer: Option<Transfer>,
     #[serde(default)]
     pub conflicts: Vec<Conflict>,
     pub proposal_id: String,
@@ -231,6 +235,7 @@ impl Config {
             origin,
             superseded_by: None,
             sync_observation: None,
+            transfer: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             status: if plan.before == plan.after {
                 Status::Unchanged
@@ -260,7 +265,7 @@ impl Config {
             record.receipt.status,
             Status::Preview | Status::AwaitingApproval
         ) {
-            self.check_offline()?;
+            self.check_workspace()?;
             for note in record
                 .batch
                 .sources
@@ -334,7 +339,7 @@ impl Config {
             {
                 return Err("Rebased preview only. Refresh list_blocks and submit a new preview");
             }
-            if !self.allow_offline_writes {
+            if !(self.allow_offline_writes || self.headless) {
                 return Err("Preview-only policy");
             }
             // The new preview and the supersession are separate durable
@@ -356,6 +361,9 @@ impl Config {
 
     fn check_pending(&self, approval: Option<&str>) -> Result<()> {
         self.each_record(|record| match record.receipt.status {
+            _ if record.receipt.transfer.is_some_and(Transfer::outstanding) => {
+                Err("Resolve pending Headless Sync first")
+            }
             _ if record.receipt.diverged() => Err("Reconcile Sync divergence first"),
             Status::RecoveryRequired => Err("Reconcile interrupted save first"),
             Status::AwaitingApproval if approval != Some(&record.receipt.proposal_id) => {
@@ -370,6 +378,16 @@ impl Config {
         id: &str,
         approve: impl FnOnce(&Batch, &Receipt) -> bool,
     ) -> Result<Receipt> {
+        self.review_inner(id, approve, self.headless, headless::run)
+    }
+
+    fn review_inner(
+        &self,
+        id: &str,
+        approve: impl FnOnce(&Batch, &Receipt) -> bool,
+        sync: bool,
+        mut execute: impl FnMut(Phase) -> Result<()>,
+    ) -> Result<Receipt> {
         let _guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if record.receipt.status != Status::AwaitingApproval {
@@ -381,6 +399,9 @@ impl Config {
             return Ok(record.receipt);
         }
         self.check_pending(Some(id))?;
+        if sync {
+            execute(Phase::Pull)?;
+        }
         let plan = match &record.receipt.origin {
             Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
             _ => self.plan(&record.batch)?,
@@ -403,6 +424,9 @@ impl Config {
             .persist_noclobber(backup)
             .map_err(|_| "Check existing backup")?;
         record.receipt.status = Status::RecoveryRequired;
+        if sync {
+            record.receipt.transfer = Some(Transfer::Uncertain { since: now()? });
+        }
         self.save(&record)?;
         // Keep the checked handle throughout. No rename, create or path reopen
         // for writing. An interrupted in-place write leaves a durable backup.
@@ -421,6 +445,18 @@ impl Config {
         }
         record.receipt.status = Status::SavedLocally;
         self.save(&record)?;
+        if sync {
+            // The durable uncertain state blocks automatic retries, including
+            // after a crash between remote acceptance and journaling.
+            if execute(Phase::Publish).is_ok()
+                && self
+                    .checked_destination(&record)
+                    .is_ok_and(|(text, _)| text == plan.after)
+            {
+                record.receipt.transfer = Some(Transfer::Published { since: now()? });
+                self.save(&record)?;
+            }
+        }
         Ok(record.receipt)
     }
 }

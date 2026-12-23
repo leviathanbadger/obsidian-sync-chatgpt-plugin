@@ -54,8 +54,11 @@ impl Config {
         observation: Observation,
         accept_revision: Option<&str>,
     ) -> Result<Receipt> {
+        if self.headless {
+            return Err("Use independent Headless verification for this writer");
+        }
         let _guard = self.lock()?;
-        self.check_offline()?;
+        self.check_workspace()?;
         let mut record = self.lookup(id)?;
         if record.receipt.status != Status::SavedLocally
             || record.batch.vault != observation.vault

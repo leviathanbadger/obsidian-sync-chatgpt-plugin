@@ -24,6 +24,8 @@ struct Config {
     vaults: Vec<String>,
     #[serde(default)]
     headless: BTreeSet<String>,
+    #[serde(default)]
+    writes: BTreeMap<String, obsidian_vaults::write_policy::WritePolicy>,
     #[serde(default, rename = "imageAnalysis")]
     images: BTreeMap<String, Settings>,
     #[serde(default, rename = "remoteImages")]
@@ -72,6 +74,7 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
     {
         return Err("Unknown Headless vault in config.yaml".into());
     }
+    obsidian_vaults::write_policy::validate(&config.writes, &config.vaults, &config.headless)?;
     if !config
         .images
         .keys()
@@ -172,6 +175,24 @@ mod tests {
             !parse(include_str!("../../../config.example.yaml"))
                 .unwrap()
                 .metrics
+        );
+    }
+
+    #[test]
+    fn write_policies_only_accept_scoped_headless_destinations() {
+        let base = "vaults: [a]\nheadless: [a]\nwrites:\n  a: ";
+        assert!(parse(&format!("{base}{{enabled: true, destinations: [Plan.md]}}")).is_ok());
+        for value in [
+            "{enabled: true}",
+            "{enabled: true, destinations: [../Plan.md]}",
+            "{enabled: true, destinations: [Templates/a.md]}",
+            "{enabled: false, autoApprove: true}",
+            "{enabled: true, destinations: [Plan.md], headingLevels: [3,2]}",
+        ] {
+            assert!(parse(&format!("{base}{value}")).is_err());
+        }
+        assert!(
+            parse("vaults: [a]\nwrites:\n  a: {enabled: true, destinations: [Plan.md]}").is_err()
         );
     }
 

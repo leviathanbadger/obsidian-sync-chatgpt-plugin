@@ -42,7 +42,9 @@ impl Conflict {
                 "key_reused",
                 "Check the original receipt before choosing a new key",
             ),
-            "Reconcile interrupted save first" | "Reconcile Sync divergence first" => (
+            "Reconcile interrupted save first"
+            | "Reconcile Sync divergence first"
+            | "Resolve pending Headless Sync first" => (
                 "recovery_required",
                 "Stop submitting edits and request local reconciliation",
             ),

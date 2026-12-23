@@ -27,7 +27,7 @@ if (action === "login") {
   const id = field("remoteVaultId", true);
   if (id !== readFileSync("/private/binding", "utf8")) throw new Error("Unexpected remote");
   args.push("--vault", id, "--path", process.cwd(),
-            "--device-name", "mcp-" + process.env.VAULT, "--json");
+            "--device-name", (process.env.OBSIDIAN_WRITER_ROLE === "author" ? "mcp-author-" : "mcp-") + process.env.VAULT, "--json");
   const key = field("encryptionPassword");
   if (key) args.push("--password", key);
 } else {

@@ -64,6 +64,7 @@ impl Config {
         };
         let receipt = Receipt {
             sync_observation: None,
+            transfer: None,
             superseded_by: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             origin: Some(Origin::Undo {
