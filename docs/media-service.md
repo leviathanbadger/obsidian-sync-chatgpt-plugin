@@ -111,7 +111,7 @@ Budget reservations are atomic in Redis. Failed attempts still consume
 reservations. Cache hits remain available. A metadata batch consumes one
 attempt per provider request. The optional classifier and moderation check
 have separate budgets. `GET /v1/usage` returns daily usage by profile and
-globally. Missing fields mean zero. Scrape `GET /metrics` for queue depth,
+globally. Missing fields mean zero. The [monitoring chart](../charts/monitoring/README.md) scrapes `GET /metrics` for queue depth,
 latency sum, deduplication, failures, cache hits, video tokens and daily usage.
 `GET /livez` checks HTTP and `GET /readyz` checks Redis connectivity.
 

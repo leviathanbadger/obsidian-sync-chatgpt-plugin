@@ -4,7 +4,7 @@ comments:
   imageAnalysis: false
   videoAnalysis: false
 
-# Enable the metrics-only ClusterIP on port 9091. Prometheus is separate.
+# Enable the metrics-only ClusterIP on port 9091. Prometheus runs in charts/monitoring.
 metrics:
   enabled: false
 

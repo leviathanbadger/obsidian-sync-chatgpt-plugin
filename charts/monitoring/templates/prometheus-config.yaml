@@ -1,0 +1,29 @@
+{{- $p := .Values.prometheus -}}
+{{- if gt (int $p.scrapeTimeoutSeconds) (int $p.scrapeIntervalSeconds) -}}
+{{- fail "prometheus.scrapeTimeoutSeconds must not exceed scrapeIntervalSeconds" -}}
+{{- end -}}
+{{- $jobs := list -}}
+{{- range $name, $job := $p.jobs -}}
+{{- if dig "enabled" true $job -}}
+{{- $static := list (dict "targets" $job.targets) -}}
+{{- $jobs = append $jobs (dict "job_name" $name "metrics_path" (default "/metrics" $job.path) "scheme" (default "http" $job.scheme) "static_configs" $static) -}}
+{{- end -}}
+{{- end -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "monitoring.prometheus.name" . }}
+  labels:
+    {{- include "monitoring.prometheus.labels" . | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: {{ $p.scrapeIntervalSeconds }}s
+      scrape_timeout: {{ $p.scrapeTimeoutSeconds }}s
+    storage:
+      tsdb:
+        retention:
+          time: {{ $p.retentionTime | quote }}
+          size: {{ $p.retentionSize | quote }}
+    scrape_configs:
+      {{- $jobs | toYaml | nindent 6 }}

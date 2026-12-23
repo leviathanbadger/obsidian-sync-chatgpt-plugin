@@ -1,4 +1,5 @@
-"""Compare a fresh Prometheus scrape with the deployed reader without logging vault data."""
+"""Verify the shared monitoring release without logging scraped content."""
+import argparse
 from contextlib import ExitStack
 import json
 import subprocess
@@ -30,7 +31,7 @@ def wait(predicate):
         time.sleep(1)
 
 
-def check(port, call):
+def check(port, call, redis):
     job = 'job="obsidian-mcp"'
     up = f'up{{{job}}}'
     wait(lambda: query(port, up) and sample(port, up) == 1)
@@ -69,24 +70,50 @@ def check(port, call):
         for metric in ("image_cache_hits_total", "image_provider_attempts_total", "image_provider_errors_total"):
             assert sample(port, f'obsidian_mcp_{metric}{{{scope}}}') >= 0
         print(f"Vault {n}: {int(pages)} Markdown pages. Index, Sync and image metrics verified.")
-    if any(c["name"] == "redis" for c in smoke.deployment()["containers"]):
+    if redis:
         for metric in ("up", "aof_last_write_ok", "memory_used_bytes", "commands_processed_total"):
             assert sample(port, f'obsidian_mcp_redis_{metric}{{{job}}}') > 0
         assert sample(port, f'obsidian_mcp_redis_keys{{{job}}}') >= 0
         print("Redis availability, memory, key count, command count and AOF verified.")
 
 
+def check_media(port):
+    job = 'job="media-service"'
+    wait(lambda: query(port, f'up{{{job}}}') and sample(port, f'up{{{job}}}') == 1)
+    for metric in ("queued", "running", "completed_total", "failures_total", "cache_hits_total"):
+        assert sample(port, f'media_{metric}{{{job}}}') >= 0
+    print("Media queue and worker counters verified.")
+
+
+def forward_port(cleanup, deployment, remote):
+    forward = cleanup.enter_context(subprocess.Popen([
+        "kubectl", "--context", "docker-desktop", "-n", "mcp", "port-forward",
+        "--address=127.0.0.1", "deployment/" + deployment, f":{remote}",
+    ], stdout=subprocess.PIPE, text=True))
+    cleanup.callback(forward.terminate)
+    line = forward.stdout.readline()
+    if not line.startswith("Forwarding from 127.0.0.1:"):
+        raise RuntimeError("Could not forward the test port")
+    return int(line.split()[2].split(":")[1])
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--release", default="monitoring", help="Monitoring Helm release")
+    parser.add_argument("--skip-media", action="store_true", help="Check only the reader")
+    parser.add_argument("--skip-reader", action="store_true", help="Check only the media service")
+    args = parser.parse_args()
+    if args.skip_media and args.skip_reader:
+        parser.error("Select at least one service")
     with ExitStack() as cleanup:
-        forward = cleanup.enter_context(subprocess.Popen([
-            "kubectl", "--context", "docker-desktop", "-n", "mcp", "port-forward",
-            "--address=127.0.0.1", "deployment/obsidian-prometheus", ":9090",
-        ], stdout=subprocess.PIPE, text=True))
-        cleanup.callback(forward.terminate)
-        port = int(forward.stdout.readline().split()[2].split(":")[1])
-        test = smoke.LocalMcp()
-        cleanup.callback(test.doCleanups)
-        check(port, test.connect_mcp())
+        port = forward_port(cleanup, args.release + "-prometheus", 9090)
+        if not args.skip_media:
+            check_media(port)
+        if not args.skip_reader:
+            test = smoke.LocalMcp()
+            cleanup.callback(test.doCleanups)
+            redis = any(c["name"] == "redis" for c in smoke.deployment()["containers"])
+            check(port, test.connect_mcp(), redis)
 
 
 if __name__ == "__main__":

@@ -40,9 +40,9 @@ HTTP URL private.
 
 For an end-to-end ChatGPT connection test, use the separate
 [echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
-For optional reader, image analysis, MCP usage and Redis metrics, see
-[Prometheus monitoring](monitoring/README.md). Prometheus runs independently
-of the reader chart.
+The independent [monitoring chart](charts/monitoring/README.md) runs
+Prometheus for reader, Redis, MCP usage and shared media metrics.
+Existing installations can [reuse the previous data claim](charts/monitoring/README.md#migrate-the-old-manifest).
 
 Run the Bash examples from the repository root in **Git Bash** on Windows.
 Use **WSL** for the direct `kubectl` commands, with the `docker-desktop`
@@ -1526,7 +1526,7 @@ and a failed build or Helm rollback leaves applied credentials in place.
 
 The helper tags the tested local image by content, uses the node's local Docker
 image store and waits for readiness. MCP listens on pod loopback after
-initial indexing. The optional [metrics Service](monitoring/README.md)
+initial indexing. The optional [metrics Service](charts/monitoring/README.md)
 exposes only port 9091 inside the cluster. The Windows forward reconnects
 after pod replacement.
 Use `--no-forward` to deploy without changing the host listener. Updating a

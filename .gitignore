@@ -32,6 +32,7 @@ rustc-ice-*.txt
 /compose.override.yaml
 /values.local.yaml
 /media.values.local.yaml
+/monitoring.values.local.yaml
 /secrets.yaml
 /.secrets-*.tmp
 /.env

@@ -1,52 +1,23 @@
-# Independent Docker Desktop deployment. Apply in the reader namespace.
-apiVersion: v1
-kind: ConfigMap
-metadata:
-  name: obsidian-prometheus
-data:
-  prometheus.yml: |
-    global:
-      scrape_interval: 15s
-      scrape_timeout: 8s
-    storage:
-      tsdb:
-        retention:
-          time: 15d
-          size: 1GB
-    scrape_configs:
-      - job_name: obsidian-mcp
-        static_configs:
-          - targets: ["obsidian-mcp-metrics:9091"]
-      # Enable when the standalone media release is installed.
-      # - job_name: media-service
-      #   static_configs:
-      #     - targets: ["media-service:8080"]
----
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: obsidian-prometheus
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 2Gi
----
+{{- $name := include "monitoring.prometheus.name" . -}}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
-  name: obsidian-prometheus
+  name: {{ $name }}
+  labels:
+    {{- include "monitoring.prometheus.labels" . | nindent 4 }}
 spec:
   replicas: 1
   strategy:
     type: Recreate
   selector:
     matchLabels:
-      app.kubernetes.io/name: obsidian-prometheus
+      {{- include "monitoring.prometheus.labels" . | nindent 6 }}
   template:
     metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/prometheus-config.yaml") . | sha256sum }}
       labels:
-        app.kubernetes.io/name: obsidian-prometheus
+        {{- include "monitoring.prometheus.labels" . | nindent 8 }}
     spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
@@ -59,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: prometheus
-          image: prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+          image: {{ .Values.prometheus.image | quote }}
           args:
             - --config.file=/etc/prometheus/prometheus.yml
             - --storage.tsdb.path=/prometheus
@@ -93,7 +64,7 @@ spec:
       volumes:
         - name: config
           configMap:
-            name: obsidian-prometheus
+            name: {{ $name }}
         - name: data
           persistentVolumeClaim:
-            claimName: obsidian-prometheus
+            claimName: {{ default $name .Values.prometheus.existingClaim | quote }}

@@ -1,0 +1,18 @@
+prometheus:
+  image: prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+  storage: 2Gi
+  # Reference an existing dedicated PVC to keep its history. Stop any prior writer first.
+  existingClaim: ""
+  retentionTime: 15d
+  retentionSize: 1GB
+  scrapeIntervalSeconds: 15
+  scrapeTimeoutSeconds: 8
+
+  # Keys become Prometheus job labels. Override entries independently in a values file.
+  jobs:
+    obsidian-mcp:
+      enabled: true
+      targets: ["obsidian-mcp-metrics:9091"]
+    media-service:
+      enabled: true
+      targets: ["media-service:8080"]
