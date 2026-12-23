@@ -137,6 +137,14 @@ backups and recovery state** unless you have separately migrated them.
 Make sure each fresh replica can authenticate and decrypt on first pull.
 Allow room for both sets of replicas during migration.
 
+Removing a claim override selects a new volume. The helper never copies data
+automatically. For an offline copy, stop the previous owner, wait for its pod
+to terminate, mount the original read-only and copy into an empty destination
+dedicated to the same vault and role. Verify the files before starting the
+new owner. Keep the old claim detached for rollback. A rollback to an older
+reader copy needs a fresh pull. Never roll back a journal with pending edits
+without reconciling the author state.
+
 After a successful upgrade, `tools/deploy.py` reports the number of previous
 reader claims no longer mounted. Check `get_sync_status` and `get_index_status`
 for each vault, confirm expected note reads and check the new volume mounts.

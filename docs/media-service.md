@@ -172,14 +172,16 @@ python tools/deploy.py --secrets-only
 python tools/deploy_media.py
 python tools/migrate_media_cache.py
 python tools/migrate_media_cache.py --apply
-python tools/deploy.py --no-forward
+python tools/deploy.py --only obsidian-mcp --no-forward
 ```
 
-On a fresh install, provision provider Secrets first. The media helper
-checks existing Secrets and leaves them unchanged. The regular Obsidian
-helper still syncs all documents from `secrets.yaml`. Re-run the media
-helper for profile, model, rate or limit changes. A reader-only upgrade
-leaves media jobs and service Redis running. Reindex the reader to apply
+For a fresh install, create `media.values.local.yaml` in the repository root
+(`{}` selects chart defaults) and run `python tools/deploy.py --no-forward`.
+It syncs all documents from `secrets.yaml` once before deploying the configured
+charts. The media chart receives derived profiles first, followed by the media
+overrides. To deploy only media with existing Secrets use `python tools/deploy_media.py`.
+To deploy only Obsidian use `python tools/deploy.py --only obsidian-mcp --no-forward`.
+Reindex the reader to apply
 new captions to already indexed notes. For an external release, specify
 `mediaService.endpoint` and the matching `mediaProfile` on each vault.
 

@@ -1500,19 +1500,43 @@ docker --context desktop-linux build -t obsidian-mcp:local .
 python -B tests/smoke.py --local-fixture
 ```
 
-For media-enabled installations, deploy the [separate media release](docs/media-service.md#upgrade-an-existing-obsidian-installation)
-first. The reader upgrade below leaves it running.
+The deploy helper targets Docker Desktop in namespace `mcp`. Keep one local
+values file per release in the repository root. All three files are ignored by Git.
+Select the optional releases by creating their files. Removing a file skips that
+release on subsequent deployments and leaves its running resources alone.
+
+| Upgrade order | Local values | Purpose |
+| --- | --- | --- |
+| `media-service` | `media.values.local.yaml` | Global limits, cache storage and additional profiles. Vault profiles and Secret names are derived from the Obsidian values first. |
+| `obsidian-mcp` | `values.local.yaml` | Reader, Redis, pull replicas, planner and authors. Required for the default command. |
+| `monitoring` | `monitoring.values.local.yaml` | Prometheus storage, retention and scrape jobs. |
+
+Use `{}` in an optional file to accept chart defaults. For an existing installation
+first follow the [media cache migration](docs/media-service.md#upgrade-an-existing-obsidian-installation)
+and [legacy Prometheus migration](charts/monitoring/README.md#migrate-the-old-manifest)
+if applicable. Enable `metrics.enabled` on the reader for the default Prometheus jobs.
 
 ```bash
 # Only when migrating from the previous Compose service
 docker compose stop mcp
-# Lint, sync Secrets, build, install or upgrade, and start the private port-forward
-python tools/deploy.py
+# Check selected charts and Secret mounts without upgrading
+python tools/deploy.py --check
+# Deploy configured releases with the Windows service managing both forwards
+python tools/deploy.py --no-forward
 python -B tests/smoke.py
 ```
 
-The helper targets Docker Desktop and the `obsidian-mcp` release in namespace
-`mcp`. The reader Deployment is `obsidian-reader-mcp`. Redis stays with the
+Omit `--no-forward` to start the loopback forwards directly. Use `--only`
+to select one release, for example `python tools/deploy.py --only obsidian-mcp --no-forward`.
+`python tools/deploy_monitoring.py` runs only monitoring. `python tools/deploy_media.py`
+runs only media using already provisioned Secrets. See the [standalone media instructions](docs/media-service.md#deploy-without-obsidian)
+to run without Obsidian. The main command validates all selected manifests before
+applying changes. It rejects shared claims across the selected deployments and
+checks live pod mounts even during single-release upgrades. Each Helm release
+upgrades separately. If a later upgrade fails,
+earlier successful releases remain in place.
+
+The reader Deployment is `obsidian-reader-mcp`. Redis stays with the
 reader. Enabling writes adds `obsidian-writer-mcp` with the planner and
 private authors. See [Gateway setup](docs/headless-writer.md#gateway-setup)
 for the one-time profile change and access credentials.
@@ -1526,9 +1550,9 @@ If the upgrade fails, fix the configuration and rerun the helper. Before
 a manual rollback across the rename, stop the replacement pods and verify
 termination. Preserve the release and all PVCs.
 
-Before building, it checks the chart's required Secret mounts and
-creates the namespace if needed. **Every deploy creates or updates all
-Secrets listed in the gitignored `secrets.yaml`**, including unused ones.
+Before building, `deploy.py` checks the required Secret mounts.
+**Deployments that include Obsidian or media sync every Secret in the ignored
+`secrets.yaml`**, including unused ones. Monitoring alone leaves Secrets untouched.
 Copy only filled-in Opaque Secret documents from
 [secrets.example.yaml](secrets.example.yaml). Remove placeholder documents.
 
@@ -1548,6 +1572,16 @@ single-replica deployment briefly interrupts requests. During
 [pod shutdown](docs/helm-headless.md#pod-shutdown) the reader drains HTTP
 requests before the Headless workers stop.
 
+### Generated writer credentials
+
+When the writer is enabled, `tools/deploy.py` creates `obsidian-mcp-writer-access`
+directly in Kubernetes on first deployment. This Secret is independent of the
+Helm release and `secrets.yaml`. Only Docker MCP and the planner receive `token`.
+Only the reader and author containers mount `verification`, which authenticates
+publication checks. Full Obsidian deploys reuse both keys and synchronize the
+planner token to Docker Desktop. `--secrets-only` leaves them unchanged.
+Do not add this Secret to `secrets.yaml`. See [Gateway setup](docs/headless-writer.md#gateway-setup).
+
 ### Rotate media and Sync credentials
 
 Edit the existing documents in `secrets.yaml` and run this from the repository root.
@@ -1556,7 +1590,7 @@ Edit the existing documents in `secrets.yaml` and run this from the repository r
 python tools/deploy.py --secrets-only
 ```
 
-This checks both running Deployments' mounts and syncs **all** listed Secrets.
+This checks the live reader, writer and media mounts and syncs **all** listed Secrets.
 It skips builds, Helm and port forwarding. Keep the Secret names and key
 paths unchanged. Use a full deploy for configuration changes.
 
@@ -1586,7 +1620,8 @@ To inspect the reader logs, run this in WSL.
 kubectl --context docker-desktop -n mcp logs deployment/obsidian-reader-mcp -c reader
 ```
 
-To uninstall, stop the forward and remove the release in Git Bash.
+To uninstall Obsidian alone, stop the forward and remove its release in Git Bash.
+The media and monitoring releases have their own lifecycles.
 
 ```bash
 python tools/forward.py stop

@@ -9,7 +9,9 @@ planned work. Keep working changes in focused local commits.
 
 - The [Helm chart](charts/obsidian-mcp) runs a single reader in namespace
   `mcp` on Docker Desktop, with Redis in the reader pod and a separate optional
-  writer Deployment. Use `python tools/deploy.py` for upgrades.
+  writer Deployment. Use `python tools/deploy.py` to upgrade the configured
+  releases, or `--only obsidian-mcp` for the reader and writer alone.
+  Add `--no-forward` when the Windows service owns the forwards.
   Compose remains available for fallback and the isolated Sync proof.
 - Each vault uses either a read-only desktop directory or a pull-only
   [Headless sidecar](docs/helm-headless.md). Each sidecar owns a separate

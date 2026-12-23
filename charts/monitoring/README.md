@@ -7,7 +7,13 @@ application credentials, vault or Redis mounts are required.
 
 ## Install or upgrade
 
-Run from the repository root in WSL with Helm and the Docker Desktop context.
+On Windows, run `python tools/deploy_monitoring.py` from the repository root.
+This reads `monitoring.values.local.yaml` when present. With that file present,
+the regular `python tools/deploy.py` command also includes monitoring after
+the application releases. Use `--check` on either command to validate first.
+For a previous manifest deployment, migrate the history before enabling the chart.
+
+Alternatively, run from the repository root in WSL with Helm and the Docker Desktop context.
 The defaults in [values.yaml](values.yaml) scrape the Obsidian reader and
 the media service in the same namespace every 15 seconds. Installations
 without one of these endpoints can disable its job below.
@@ -28,7 +34,7 @@ writer for each data directory. The chart uses the Recreate strategy.
 
 ## Configure scrape jobs
 
-Save overrides in the ignored `monitoring.values.local.yaml`. Pass
+Save overrides in the ignored `monitoring.values.local.yaml`. With raw Helm pass
 `-f monitoring.values.local.yaml` on **every** install and upgrade that
 uses them. Helm merges jobs by name. Each target is a host and port.
 Applications in another namespace can use a service DNS name. The default
