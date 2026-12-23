@@ -76,9 +76,9 @@ of `python` so the hidden prompt can read from the console.
 | `get_image_metadata` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Inspect original raster format, dimensions, byte size and SHA-256 without returning pixels or calling AI. |
 | `get_image_description` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Read the full indexed AI caption for a note embed without fetching the image or running analysis. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
-| `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
-| `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path and text of an existing daily note. |
-| `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` or `error`. |
+| `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path, full text in `content` and its SHA-256 `revision`. |
+| `read_daily_note` | `{"vault":"Example","date":"2024-02-29"}` | The resolved path, `content` and SHA-256 `revision` from the same read. |
+| `read_files` | `{"vault":"Example","paths":["Notes/Plan.md","Index.md"]}` | A `files` array in request order. Each item has its path and either `content` with `revision` or an `error`. |
 | `echo_probe` | `{"nonce":"local-test"}` | Echoes a non-blank nonce of up to 64 characters with a fresh receipt ID. |
 
 Use exact vault names and vault-relative paths with `/` separators. Directory

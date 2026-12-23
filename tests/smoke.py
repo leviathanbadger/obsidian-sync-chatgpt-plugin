@@ -196,6 +196,9 @@ class LocalMcp(unittest.TestCase):
                 self.assertIn('"comment_count"', json.dumps(tool["outputSchema"]), tool["name"])
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
+        for name in ("read_file", "read_daily_note"):
+            self.assertIn("revision", schemas[name]["required"])
+            self.assertEqual(schemas[name]["properties"]["revision"]["type"], "string")
         policy_fields = {"enabled", "loaded", "image_analysis", "video_metadata", "video_analysis"}
         self.assertLessEqual(policy_fields, set(schemas["get_index_status"]["properties"]["comments"]["properties"]))
         for name in ("create_comment", "update_comment", "get_comment", "reattach_comment"):
@@ -216,6 +219,7 @@ class LocalMcp(unittest.TestCase):
                 for variant in variants:
                     found = variant["properties"]["status"]["const"] == "found"
                     self.assertEqual("comment_count" in variant["required"], found)
+                    self.assertEqual("revision" in variant["required"], found)
                     self.assertLessEqual({"date", "path", "status"}, set(variant["required"]))
                     for field in ("date", "path"):
                         self.assertEqual(variant["properties"][field]["type"], "string")
@@ -387,9 +391,12 @@ class LocalMcp(unittest.TestCase):
         self.assertTrue(all("comment_count" not in e for e in page["entries"]))
         self.assertEqual(read("list_directory", path="Daily Notes")["entries"][0],
                          {"path": path, "is_directory": False, "comment_count": 0})
-        expected = {"path": path, "content": text, "comment_count": 0}
+        expected = {"path": path, "content": text, "comment_count": 0, "revision": info["revision"]}
         self.assertEqual(read("read_file", path=path), expected)
-        self.assertEqual(read("read_daily_note", date="2024-02-29"), expected)
+        daily = read("read_daily_note", date="2024-02-29")
+        self.assertEqual(daily, expected)
+        day, = read("read_daily_notes", start_date="2024-02-29", end_date="2024-02-29")["days"]
+        self.assertEqual({key: day[key] for key in daily}, daily)
         span = dict(start_date="2024-02-28", end_date="2024-02-29", limit=1)
         token = read("list_daily_notes", **span)["next_cursor"]
         layout = settings / "daily-notes.json"
@@ -406,7 +413,9 @@ class LocalMcp(unittest.TestCase):
             self.assertIn("error", item)
             self.assertNotIn("content", item)
             self.assertNotIn("comment_count", item)
+            self.assertNotIn("revision", item)
         self.assertEqual(files[4]["content"], "second")
+        self.assertEqual(files[4]["revision"], "sha256:" + hashlib.sha256(b"second").hexdigest())
         special = [r"\\?\C:\private.md", "//server/share/a.md", "OBSIDI~1/a.md",
                    "file:///etc/passwd", "other.txt:stream", "../other.txt", "NUL.md"]
         for item in read("read_files", paths=special)["files"]:
@@ -803,6 +812,12 @@ class LocalMcp(unittest.TestCase):
         self.assertIn("UTF-8", days[5]["error"])
         self.assertIn("256 KiB", days[6]["error"])
         self.assertEqual(days[7]["content"], "")
+        # Same-size replacements should be readable immediately, without waiting for indexing.
+        for raw in (b"one\r\n", b"two\r\n", b""):
+            (folder / "2024-03-08.md").write_bytes(raw)
+            daily = read("read_daily_note", date="2024-03-08")
+            self.assertEqual(daily["content"].encode(), raw)
+            self.assertEqual(daily["revision"], "sha256:" + hashlib.sha256(raw).hexdigest())
 
         for tool, args in [
             ("read_daily_notes", dict(start_date="2024-03-01", end_date="2024-03-17")),

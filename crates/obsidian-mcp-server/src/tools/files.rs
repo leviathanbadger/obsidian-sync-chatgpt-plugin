@@ -1,5 +1,5 @@
 use super::analysis::{Source, Sources};
-use obsidian_vaults::Vault;
+use obsidian_vaults::{Vault, content_revision};
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
 
@@ -52,9 +52,11 @@ pub(crate) struct ReadDailyNote {
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct FileContent {
     #[serde(flatten)]
-    pub comments: super::comments::NoteComments,
-    pub path: String,
-    pub content: String,
+    comments: super::comments::NoteComments,
+    path: String,
+    content: String,
+    /// SHA-256 revision of the exact UTF-8 content returned, excluding comments and analysis.
+    revision: String,
 }
 
 #[derive(Deserialize, schemars::JsonSchema)]
@@ -105,11 +107,7 @@ impl ReadFiles {
                             &path,
                             self.include_comments,
                         )?;
-                        FileResult::Success(FileContent {
-                            path,
-                            content,
-                            comments,
-                        })
+                        FileResult::Success(FileContent::new(path, content, comments))
                     }
                     Ok(_) => FileResult::Failure {
                         path,
@@ -137,13 +135,21 @@ fn a_rejected_file_does_not_consume_the_rest_of_the_batch() {
 }
 
 impl FileContent {
+    pub(crate) fn new(
+        path: String,
+        content: String,
+        comments: super::comments::NoteComments,
+    ) -> Self {
+        Self {
+            revision: content_revision(&content),
+            path,
+            content,
+            comments,
+        }
+    }
+
     fn source(&self, vault: &str) -> Source {
-        Source::new(
-            vault,
-            &self.path,
-            &obsidian_vaults::content_revision(&self.content),
-            &self.comments,
-        )
+        Source::new(vault, &self.path, &self.revision, &self.comments)
     }
 }
 

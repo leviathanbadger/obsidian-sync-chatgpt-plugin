@@ -780,7 +780,7 @@ impl Server {
 
     #[tool(
         description = "Read a UTF-8 text file up to 256 KiB. Use a vault-relative path with / \
-                       separators.",
+                       separators. Returns the SHA-256 revision of the returned text.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_file(
@@ -796,18 +796,14 @@ impl Server {
         self.read_notes(vault, analysis, move |vault, index| {
             let content = vault.read_file(&path).map_err(|e| e.to_string())?;
             let comments = crate::tools::comments::include(index, &name, &path, include_comments)?;
-            Ok(FileContent {
-                path,
-                content,
-                comments,
-            })
+            Ok(FileContent::new(path, content, comments))
         })
         .await
     }
 
     #[tool(
         description = "Read an existing daily note by YYYY-MM-DD using the vault's Obsidian daily \
-                       note settings.",
+                       note settings. Returns the resolved path, content and its SHA-256 revision.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_daily_note(
@@ -823,18 +819,14 @@ impl Server {
         self.read_notes(vault, analysis, move |vault, index| {
             let (path, content) = vault.read_daily_note(&date).map_err(|e| e.to_string())?;
             let comments = crate::tools::comments::include(index, &name, &path, include_comments)?;
-            Ok(FileContent {
-                path,
-                content,
-                comments,
-            })
+            Ok(FileContent::new(path, content, comments))
         })
         .await
     }
 
     #[tool(
-        description = "Read 1-16 UTF-8 files from one vault in input order. Returns content or an \
-                       error per path. Limit 256 KiB each and 1 MiB total.",
+        description = "Read 1-16 UTF-8 files from one vault in input order. Returns content and its \
+                       SHA-256 revision or an error per path. Limit 256 KiB each and 1 MiB total.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn read_files(
