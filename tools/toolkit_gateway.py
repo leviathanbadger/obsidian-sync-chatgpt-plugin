@@ -33,7 +33,12 @@ def main():
         if key not in env:
             with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, subkey) as registry:
                 env[key] = winreg.QueryValueEx(registry, value)[0]
-    allowed = ",".join(f"{server}:{name}" for server, names in TOOLS.items() for name in names)
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    import planner
+    tools = dict(TOOLS)
+    if planner.version():
+        tools["obsidian-writer-mcp"] = sorted(planner.NAMES)
+    allowed = ",".join(f"{server}:{name}" for server, names in tools.items() for name in names)
     with tempfile.TemporaryDirectory(prefix="chatgpt-docker-") as folder:
         # Docker adds management tools independently of --tools. Disable them
         # in this CLI process without editing the user's global Docker settings.
@@ -49,13 +54,10 @@ def main():
             "docker", "mcp", "gateway", "run", "--profile", "chatgpt-tunnel",
             "--watch=false", "--log-calls=false", "--tools", allowed,
         ]
-        # The relay intercepts subscriptions and opted-in writer calls before Docker.
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        # Only subscriptions are local. All planner RPCs go through Gateway.
         import event_relay
-        import writer_bridge
-        writer = writer_bridge.Bridge()
-        if writer.routes or event_relay.active():
-            return event_relay.relay(command, env, writer if writer.routes else None)
+        if event_relay.active():
+            return event_relay.relay(command, env)
         return subprocess.call(command, env=env)
 
 

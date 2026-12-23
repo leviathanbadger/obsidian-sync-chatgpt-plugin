@@ -62,6 +62,10 @@ class ToolkitTest(unittest.TestCase):
             "explain_resource", "kubectl_describe", "kubectl_get", "kubectl_rollout",
             "kubectl_scale", "list_api_resources", "ping",
         ]
+        sys.path.insert(0, str(ROOT / "tools"))
+        import planner
+        if planner.version():
+            expected.extend(planner.NAMES)
         nonce = secrets.token_hex(8)
         messages = [
             (1, "initialize", {"protocolVersion": "2025-11-25", "capabilities": {},
@@ -81,8 +85,7 @@ class ToolkitTest(unittest.TestCase):
 import sys, time
 from pathlib import Path
 sys.path.insert(0, sys.argv[1])
-import event_probe, toolkit_gateway, note_events, writer_bridge
-writer_bridge.ROUTES = Path(sys.argv[2]) / 'empty.json'
+import event_probe, toolkit_gateway, note_events
 note_events.DATABASE = Path(sys.argv[2]) / 'notes.sqlite'
 event_probe.DATABASE = Path(sys.argv[2]) / "test.sqlite"
 if sys.argv[3] == "True":

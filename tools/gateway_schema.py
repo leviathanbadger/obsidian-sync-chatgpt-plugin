@@ -6,7 +6,7 @@ import time
 
 from event_store import iso
 import note_events
-import writer_bridge
+import planner
 
 
 def normalize(value):
@@ -64,9 +64,9 @@ def describe(receipt, reader):
     changed = sorted(k for k in expected.keys() & sent.keys() if expected[k] != sent[k])
     matches = len(expected) - len(missing) - len(changed)
     lines = [f"{prefix} | matching reader schemas {matches}/{len(expected)}"]
-    writers = sent.keys() & writer_bridge.NAMES
+    writers = sent.keys() & planner.NAMES
     if writers:
-        lines.append(f"Tunnel planner tools advertised: {len(writers)}/{len(writer_bridge.NAMES)}")
+        lines.append(f"Tunnel planner tools advertised: {len(writers)}/{len(planner.NAMES)}")
     if missing:
         lines.append("Missing from Gateway: " + ", ".join(missing))
     if changed:

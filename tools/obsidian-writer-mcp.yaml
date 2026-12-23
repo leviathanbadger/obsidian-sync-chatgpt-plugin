@@ -1,0 +1,12 @@
+name: obsidian-writer-mcp
+title: Obsidian edit planner
+description: Plan and submit vault edits under the configured approval policies.
+type: remote
+remote:
+  url: http://127.0.0.1:8766/mcp
+  transport_type: streamable-http
+  headers:
+    Authorization: "Bearer ${OBSIDIAN_WRITER_TOKEN}"
+secrets:
+  - name: obsidian-writer-mcp.token
+    env: OBSIDIAN_WRITER_TOKEN

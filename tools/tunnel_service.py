@@ -17,7 +17,7 @@ sys.path.insert(0, str(TOOLS))  # The scheduled task uses isolated Python (-I).
 import forward
 from run_tunnel_probe import client_environment, client_flags
 import tunnel_key
-import writer_bridge
+import planner
 
 FOLDER = TOOLS.parent / "target" / "tunnel-probe"
 CLIENT = FOLDER / "client-0.0.23" / "tunnel-client.exe"
@@ -95,7 +95,7 @@ def reader_tools():
 def reader_schema():
     tools = reader_tools()
     if tools:
-        _, version = writer_bridge.manifest()
+        version = planner.version()
         return hashlib.sha256(json.dumps([tools, version], sort_keys=True).encode()).hexdigest()
     return None
 
@@ -120,13 +120,15 @@ def report(state):
 
 def verified_forward():
     # Refuse to connect the wildcard Gateway to an unrelated local web server.
-    check = r"""
+    template = r"""
     $ErrorActionPreference = 'Stop'
-    $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort 8765 -State Listen
+    $listener = Get-NetTCPConnection -LocalAddress 127.0.0.1 -LocalPort PORT -State Listen
     $owner = Get-CimInstance Win32_Process -Filter "ProcessId=$($listener.OwningProcess)"
     if ($owner.ExecutablePath -ne (Get-Command kubectl.exe).Source -or
         !$owner.CommandLine.EndsWith(' COMMAND_ARGS')) { exit 1 }
-    """.replace("COMMAND_ARGS", " ".join(forward.COMMAND[1:]))
+    """
+    check = "\n".join(template.replace("PORT", cmd[-1].split(":")[0])
+                      .replace("COMMAND_ARGS", " ".join(cmd[1:])) for cmd in forward.commands())
     shell = Path(os.environ["SystemRoot"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
     return subprocess.run([shell, "-NoProfile", "-NonInteractive", "-Command", check],
                           timeout=20, **QUIET).returncode == 0
@@ -256,10 +258,7 @@ def main():
         age = max(0, int(time.time()) - data["updated"])
         state = data["state"] if age < 60 else "stale"
         print(f"Worker {state} (last update {age}s ago). Tunnel ready: {ready()}")
-        routes, _ = writer_bridge.manifest()
-        if routes:
-            print(f"Configured tunnel planners: {len(routes)} "
-                  f"({sum(b.endswith(':automatic') for b in routes.values())} automatic, {sum(b.endswith(':conditional') for b in routes.values())} conditional)")
+        print(f"Gateway planner configured: {bool(planner.version())}")
         import gateway_schema
         gateway_schema.report(reader_tools)
 
