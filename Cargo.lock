@@ -1479,6 +1479,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-writer"
+version = "0.1.0"
+dependencies = [
+ "cap-fs-ext",
+ "cap-std",
+ "libc",
+ "obsidian-edits",
+ "obsidian-fs",
+ "obsidian-vaults",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "uuid",
+]
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"

@@ -1,8 +1,8 @@
 # Limited writes for Obsidian
 
-**Proposal only.** A batch can read several notes and edit one existing
+**Implemented for offline fixtures only.** A batch can read several notes and edit one existing
 Markdown note in one approval and one save. Source notes stay unchanged.
-If the destination is missing, return `note_missing` even in a folder with
+Reject a missing destination even in a folder with
 no known template. File creation, renaming, deletion and restore are out
 of scope.
 
@@ -19,6 +19,102 @@ based on completion status, infers the next workday or generates follow-up
 tasks. An agent can request an exact subtree copy with `copy_task` or supply
 new task content with `create_task`.
 
+## Try the offline writer
+
+This local prototype is for synthetic Markdown files in an isolated, single-user
+directory. Keep it outside any vault, Sync client, file watcher or other editor.
+The writer refuses workspaces inside a directory containing `.obsidian`.
+Use a separate, trusted, private state directory for each policy. Records
+contain request text, preview diffs and recovery copies. Keep them out of
+source control and outside the workspace.
+
+Run this example from the repository root in Bash. It creates a temporary
+fixture, queues a batch, then asks for approval in the terminal. On Windows
+use Git Bash with a native terminal or WSL with its own Rust build.
+
+```bash
+cargo build --locked -p obsidian-writer
+writer="$PWD/target/debug/obsidian-writer"
+work=$(mktemp -d)
+(
+  cd "$work" || exit 1
+  mkdir notes private
+  printf '## Tasks\n- [ ] Check tickets\n' > notes/List.md
+  cat > policy.json <<'JSON'
+{
+  "vault": "example",
+  "root": "notes",
+  "state": "private",
+  "destinations": ["List.md"],
+  "sources": [],
+  "heading_levels": [2, 3, 4, 5, 6],
+  "allow_offline_writes": true
+}
+JSON
+  rev=$("$writer" revision policy.json List.md) || exit 1
+  id=$("$writer" queue policy.json <<JSON
+{
+  "vault": "example",
+  "idempotency_key": "packing-1",
+  "destination": {"path": "List.md", "revision": "$rev"},
+  "operations": [
+    {"op": "create_task", "id": "pack", "heading_line": 1,
+     "text": "Pack", "position": {"kind": "first"}},
+    {"op": "create_task", "id": "bag", "parent_ref": "pack", "text": "Bring bag"},
+    {"op": "update_task", "id": "tickets", "line": 2, "expected_marker": " ", "marker": "x"}
+  ]
+}
+JSON
+  ) || exit 1
+  "$writer" review policy.json "$id"
+  cat notes/List.md
+)
+```
+
+Type `APPROVE` only after verifying the escaped changes and destination.
+Other input, EOF or redirected terminal streams deny the request. Only
+the `review` command can save. The policy defaults to preview-only. Paths
+in the policy resolve from the working directory. Exact allowlists apply
+to Markdown filenames, including subdirectories. Destinations can also
+serve as sources for edits to a different note.
+
+### Local MCP client
+
+Start `obsidian-writer serve POLICY.json` over stdio from the same working
+directory. Give only trusted local clients the process handles. Use
+`obsidian-writer revision POLICY.json List.md` to get a fixture revision.
+
+1. `preview_edits` accepts the [batch contract](#batch-contract). It records
+   a private proposal with the exact byte replacement, revisions, operation
+   outcomes and resulting lines. No note changes.
+2. `apply_edits` takes `proposal_id` and queues that preview for human
+   review. `queue` combines these two steps for local CLI testing. Only one
+   request may await approval in the workspace. Pending proposals expire
+   after ten minutes.
+3. In a separate local terminal run `obsidian-writer review POLICY.json ID`.
+   The reviewer revalidates the policy, inputs, file identities and proposed
+   bytes before saving. The MCP process needs only read access to the notes.
+4. `get_edit_status` takes `proposal_id`. A retry with the same key and
+   request returns the historical receipt, including `saved_locally` or
+   `denied`. A different payload needs a new key. No Sync or indexing
+   confirmation is available in the offline prototype.
+
+The prototype edits the locked existing file in place, without creating
+a missing note. This is **not crash-atomic**. Unix file locks are advisory.
+The executor saves a private `before-*.bak` and records `recovery_required`
+before writing. If interrupted, stop the writer, compare the saved note,
+backup and recorded revisions manually, and reconcile before starting a
+new fixture. Never replay a save to recover. The journal blocks new
+submissions while recovery is outstanding.
+
+Limits include 64 operations, eight source notes, 64 KiB per normalized
+request, 256 KiB and 16,384 lines per note, 4 KiB per new text field and
+128 KiB for the combined removed and inserted bytes. The journal accepts
+20 new previews per minute and 256 total per fixture. Archive the whole
+fixture and journal together when finished. Use simple unordered checkboxes.
+Ambiguous lists, unsupported formatting, mixed newlines, copied links,
+template syntax and active embeds can cause an edit to be rejected.
+
 ## Keep the reader read-only
 
 The [Gateway launcher](../tools/toolkit_gateway.py) publishes `obsidian-mcp:*`.
@@ -26,8 +122,8 @@ The local HTTP listener is unauthenticated. Leave write handlers and Sync
 controls out of the reader. Keep vault mounts read-only, replicas pull-only
 and credentials and plugin code outside the reader.
 
-Prototype a separate `obsidian-writer` over local stdio with synthetic notes.
-Disable it by default. Require authenticated pairing, explicit per-vault
+The separate `obsidian-writer` runs over local stdio with synthetic notes.
+Before live use, require authenticated pairing, explicit per-vault
 permissions and local human approval of the exact diff. Expose only selected
 writer tool names through the Gateway after testing. Tool annotations and
 chat confirmations cannot authorize edits.
@@ -40,6 +136,9 @@ Give the MCP process no writable mount or Sync credentials. Never run Headless
 against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
+
+The offline planner implements W0 through W3. Live execution, Sync and
+remote approval remain future work.
 
 | Stage | Scope | Required evidence |
 | --- | --- | --- |
@@ -58,7 +157,7 @@ Markdown, including tasks omitted by pagination or filters. Give each
 operation a unique ID so later operations can reference newly planned items.
 Never use a result row number or task text as identity.
 
-This proposed W2 preview copies two task trees in priority order and moves
+This W2 preview copies two task trees in priority order and moves
 an existing task to the front of its own list. The revisions are placeholders.
 
 ```json
@@ -169,7 +268,10 @@ the original complete would change two files. A future multi-file mode must
 report per-file outcomes and possible partial success. No atomic cross-file
 commit or automatic rollback over newer edits.
 
-## Approval, synchronization and recovery
+## Requirements for live approval, synchronization and recovery
+
+These gates apply before connecting a live vault. The offline executor
+cannot provide a conditional atomic replacement or coordinate with Sync.
 
 1. Validate local folder and operation allowlists, Markdown file type,
    path components and file identity. Deny hidden, linked, aliased, settings,
@@ -234,8 +336,7 @@ rules. A file edited on one device may arrive as a **new file** on another.
 - Apply the same checks to copied text, user input and generated headings.
   Exclude automation folders and require an inert insertion context. Reject
   template delimiters, active embeds, executable blocks, frontmatter changes
-  and command links, including
-  syntax formed across the insertion boundary. Preview text without rendering
+  and command links, including syntax formed across the insertion boundary. Preview text without rendering
   it. Filtering alone cannot make an arbitrary plugin environment safe.
 - Never accept a remote template path, expression, script, shell argument or
   frontmatter-controlled command. Never put model text into a new note before

@@ -5,7 +5,7 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
-[proposed batch edits to existing notes](docs/limited-writes.md). The reader indexes
+[offline task writer](docs/limited-writes.md#try-the-offline-writer). The reader indexes
 local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
@@ -1247,6 +1247,8 @@ HTTP dependency.
 | Member | Responsibility |
 | --- | --- |
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
+| [apps/obsidian-writer](apps/obsidian-writer/src) | Preview explicit offline batches over stdio and review them locally on synthetic notes. |
+| [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits and validate the resulting Markdown structure. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-fs](crates/obsidian-fs/src) | Check portable paths and open files relative to directory handles for vaults, Sync reports and the remote image cache. |

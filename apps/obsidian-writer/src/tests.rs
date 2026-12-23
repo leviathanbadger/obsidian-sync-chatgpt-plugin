@@ -1,0 +1,175 @@
+use super::*;
+use crate::journal::Status;
+use serde_json::json;
+use std::fs;
+use tempfile::TempDir;
+
+fn fixture() -> (TempDir, Config) {
+    let base = TempDir::new().unwrap();
+    let root = base.path().join("notes");
+    let state = base.path().join("private");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&state).unwrap();
+    fs::write(root.join("List.md"), "## Tasks\n- [ ] Temp\n").unwrap();
+    fs::write(root.join("Source.md"), "- [x] One\n\t- [ ] Two\n").unwrap();
+    let path = base.path().join("policy.json");
+    fs::write(&path,json!({"vault":"sample","root":root,"state":state,"allow_offline_writes":true,"destinations":["List.md"],"sources":["Source.md"]}).to_string()).unwrap();
+    (base, Config::load(&path).unwrap())
+}
+
+fn request(cfg: &Config) -> Batch {
+    serde_json::from_value(json!({"vault":"sample","idempotency_key":"a",
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "sources":{"input":{"path":"Source.md","revision":cfg.revision("Source.md").unwrap()}},
+        "operations":[{"id":"copy","op":"copy_task","source":"input","line":1,"heading_line":1},
+            {"id":"finish","op":"update_task","line":2,"expected_marker":" ","marker":"x"}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn approval_is_separate_and_repeat_delivery_is_historical() {
+    let (base, cfg) = fixture();
+    let retry = request(&cfg);
+    let preview = cfg.preview(request(&cfg)).unwrap();
+    let id = &preview.proposal_id;
+    assert_eq!(
+        cfg.review(id, |_, _| panic!()).unwrap().status,
+        Status::Preview
+    );
+    assert_eq!(cfg.submit(id).unwrap().status, Status::AwaitingApproval);
+    assert_eq!(cfg.submit(id).unwrap().status, Status::AwaitingApproval);
+    assert_eq!(
+        cfg.revision("List.md").unwrap(),
+        preview.preview.before_revision
+    );
+    assert_eq!(
+        cfg.review(id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    assert_eq!(
+        fs::read_to_string(cfg.root.join("List.md")).unwrap(),
+        "## Tasks\n- [x] Temp\n- [x] One\n\t- [ ] Two\n"
+    );
+    assert_eq!(
+        fs::read_to_string(cfg.root.join("Source.md")).unwrap(),
+        "- [x] One\n\t- [ ] Two\n"
+    );
+    let cfg = Config::load(&base.path().join("policy.json")).unwrap();
+    assert_eq!(cfg.preview(retry).unwrap().status, Status::SavedLocally);
+    assert!(cfg.preview(request(&cfg)).is_err());
+    assert_eq!(
+        cfg.review(id, |_, _| panic!()).unwrap().status,
+        Status::SavedLocally
+    );
+    let backup = fs::read_dir(&cfg.state)
+        .unwrap()
+        .flatten()
+        .find(|p| p.path().extension().is_some_and(|v| v == "bak"))
+        .unwrap();
+    assert_eq!(
+        fs::read_to_string(backup.path()).unwrap(),
+        "## Tasks\n- [ ] Temp\n"
+    );
+}
+
+#[test]
+fn rejects_stale_source_target_or_removed_file_after_review() {
+    for path in ["List.md", "Source.md", "removed"] {
+        let (_base, cfg) = fixture();
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        cfg.submit(&id).unwrap();
+        assert!(
+            cfg.review(&id, |_, _| {
+                if path == "removed" {
+                    fs::rename(cfg.root.join("List.md"), cfg.root.join("Moved.md")).unwrap()
+                } else {
+                    fs::write(cfg.root.join(path), "edited").unwrap()
+                }
+                true
+            })
+            .is_err()
+        );
+        if path == "removed" {
+            assert!(!cfg.root.join("List.md").exists())
+        } else {
+            assert_eq!(fs::read_to_string(cfg.root.join(path)).unwrap(), "edited")
+        }
+    }
+}
+
+#[test]
+fn deny_preview_only_and_block_competing_approvals() {
+    let (_base, mut cfg) = fixture();
+    let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    let mut second = request(&cfg);
+    second.idempotency_key = "b".into();
+    let next = cfg.preview(second).unwrap().proposal_id;
+    assert!(cfg.submit(&next).is_err());
+    assert_eq!(
+        cfg.review(&id, |_, _| false).unwrap().status,
+        Status::Denied
+    );
+    assert_eq!(cfg.submit(&id).unwrap().status, Status::Denied);
+    assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
+    cfg.allow_offline_writes = false;
+    let mut third = request(&cfg);
+    third.idempotency_key = "c".into();
+    let preview = cfg.preview(third).unwrap();
+    assert!(cfg.submit(&preview.proposal_id).is_err());
+}
+
+#[test]
+fn path_policy_and_file_identity() {
+    let (_base, cfg) = fixture();
+    for bad in [
+        "../List.md",
+        "List.md:stream",
+        "some\\List.md",
+        ".obsidian/x.md",
+        "Other.md",
+        "Templates/a.md",
+    ] {
+        assert!(cfg.revision(bad).is_err());
+    }
+    assert!(cfg.status("../x").is_err());
+    let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    let file = cfg.root.join("List.md");
+    let moved = cfg.root.join("Arch.md");
+    fs::rename(&file, &moved).unwrap();
+    fs::copy(&moved, &file).unwrap();
+    assert!(cfg.review(&id, |_, _| true).is_err());
+    fs::hard_link(&file, cfg.root.join("Alias.md")).unwrap();
+    assert!(cfg.revision("List.md").is_err());
+    fs::create_dir(cfg.root.join(".obsidian")).unwrap();
+    assert!(cfg.check_offline().is_err());
+}
+
+#[test]
+fn expired_and_interrupted_requests_cannot_be_applied() {
+    let (_base, cfg) = fixture();
+    let preview = cfg.preview(request(&cfg)).unwrap();
+    let id = preview.proposal_id;
+    let key = id.split_once('.').unwrap().0;
+    let file = cfg.state.join(format!("request-{key}.json"));
+    let mut record: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+    record["receipt"]["expires_at_unix"] = json!(0);
+    fs::write(&file, record.to_string()).unwrap();
+    assert_eq!(cfg.submit(&id).unwrap().status, Status::Expired);
+    record["receipt"]["status"] = json!("recovery_required");
+    fs::write(&file, record.to_string()).unwrap();
+    assert_eq!(
+        cfg.review(&id, |_, _| panic!()).unwrap().status,
+        Status::RecoveryRequired
+    );
+    let mut second = request(&cfg);
+    second.idempotency_key = "different".into();
+    let next = cfg.preview(second).unwrap();
+    assert!(cfg.submit(&next.proposal_id).is_err());
+    assert_eq!(
+        cfg.revision("List.md").unwrap(),
+        preview.preview.before_revision
+    );
+}
