@@ -11,6 +11,8 @@ pub struct Snapshot {
     nodes: Vec<Node>,
     #[serde(default)]
     properties: Option<BTreeMap<String, String>>,
+    #[serde(default)]
+    lists: BTreeMap<String, Vec<String>>,
     duplicate_ids: std::collections::BTreeSet<String>,
 }
 
@@ -109,6 +111,21 @@ impl Snapshot {
             revision,
             nodes,
             duplicate_ids,
+            lists: doc
+                .frontmatter
+                .properties
+                .iter()
+                .filter_map(|(key, value)| {
+                    Some((
+                        hash(key),
+                        value
+                            .as_array()?
+                            .iter()
+                            .map(|item| hash(&item.to_string()))
+                            .collect(),
+                    ))
+                })
+                .collect(),
             properties: (!doc.frontmatter.invalid_yaml).then(|| {
                 doc.frontmatter
                     .properties
@@ -244,14 +261,39 @@ pub struct InputPair {
     pub current: Snapshot,
 }
 impl InputPair {
-    pub(crate) fn check_properties(&self, keys: Vec<&str>) -> Result<()> {
+    pub(crate) fn check_properties(&self, action: &crate::metadata::Action) -> Result<()> {
+        use crate::metadata::{Action, Change};
         if let Some(old) = &self.original {
             let (Some(before), Some(now)) = (&old.properties, &self.current.properties) else {
                 return Err("Missing property snapshot. Refresh get_note_properties");
             };
-            for key in keys {
+            for key in action.keys() {
                 let fingerprint = hash(key);
-                if before.get(&fingerprint) != now.get(&fingerprint) {
+                let current = now.get(&fingerprint);
+                if before.get(&fingerprint) == current {
+                    continue;
+                }
+                // Accept converged scalar edits and append-only extensions.
+                // Never merge a removal, reorder, rename or type change.
+                let safe = match action {
+                    Action::Set { key: field, value } if field == key => {
+                        current == Some(&hash(&value.to_string()))
+                    }
+                    Action::Remove { key: field } if field == key => current.is_none(),
+                    Action::List { add: true, .. }
+                    | Action::Names {
+                        edit: Change::Add(_),
+                        ..
+                    } => self.current.lists.get(&fingerprint).is_some_and(|items| {
+                        !before.contains_key(&fingerprint)
+                            || old
+                                .lists
+                                .get(&fingerprint)
+                                .is_some_and(|original| items.starts_with(original))
+                    }),
+                    _ => false,
+                };
+                if !safe {
                     return Err("Property changed since discovery. Refresh get_note_properties");
                 }
             }

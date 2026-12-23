@@ -293,3 +293,43 @@ fn retained_flow_items_keep_quotes_and_removed_scalar_lines_do_not_become_commen
         "---\n# title\n# unrelated\ntags: ['One',\"Two\",Next,Four] # end\n---\n"
     );
 }
+#[test]
+fn safe_merge_only_accepts_convergence_or_preserved_list_prefixes() {
+    for (tags, ok) in [
+        ("[a,b,c]", true),
+        ("[a]", false),
+        ("[b,a]", false),
+        ("a", false),
+    ] {
+        let (_base, cfg) = fixture();
+        let r = plan(
+            &cfg,
+            "---\nstatus: pending\nold: 1\ntags: [a,b]\n---\n",
+            json!([
+                {"op":"set_property","id":"a","key":"status","value":"done"},
+                {"op":"remove_property","id":"b","key":"old"},
+                {"op":"add_tag","id":"c","tag":"extra"}
+            ]),
+        );
+        fs::write(
+            cfg.root.join("List.md"),
+            format!("---\nstatus: done\ntags: {tags}\n---\n"),
+        )
+        .unwrap();
+        if ok {
+            let receipt = cfg.preview(r).unwrap();
+            assert_eq!(
+                receipt
+                    .preview
+                    .outcomes
+                    .iter()
+                    .map(|o| o.status.as_str())
+                    .collect::<Vec<_>>(),
+                ["unchanged", "unchanged", "planned"]
+            );
+            assert!(receipt.preview.inserted.contains("c,extra"));
+        } else {
+            assert!(cfg.preview(r).is_err());
+        }
+    }
+}

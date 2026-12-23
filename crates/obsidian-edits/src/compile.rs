@@ -310,7 +310,7 @@ impl<'a> Compiler<'a> {
         };
         use crate::metadata::{Action as Field, Change};
         let metadata = |id, action: Field| -> Result<Operation> {
-            self.dest.input.check_properties(action.keys())?;
+            self.dest.input.check_properties(&action)?;
             Ok(Operation::Metadata { id, action })
         };
         Ok(match edit {
@@ -558,8 +558,11 @@ impl<'a> Compiler<'a> {
                 if marker.is_some() && old.marker != expected_marker {
                     return Err("Incorrect expected_marker for original task");
                 }
-                if old.marker != new.marker {
-                    if text.is_some() || marker != new.marker {
+                // The resolver already checked the unchanged shallow text
+                // and any explicit subtree hash. A text-only edit preserves
+                // a concurrent marker change, even when it signals completion.
+                if old.marker != new.marker && marker.is_some() {
+                    if marker != new.marker {
                         return Err("Checkbox marker changed. Refresh list_blocks");
                     }
                     expected_marker = new.marker;

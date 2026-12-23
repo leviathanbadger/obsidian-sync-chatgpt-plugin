@@ -238,3 +238,19 @@ fn reject_legacy_semantic_coordinates_and_mixed_anchors() {
         assert!(serde_json::from_value::<obsidian_edits::request::Edit>(op).is_err())
     }
 }
+#[test]
+fn concurrent_checkbox_change_survives_independent_text_edit() {
+    let (_base, cfg) = fixture();
+    let p = prepare(&cfg, PLAN);
+    let r = batch(
+        &p,
+        json!([{"op":"update_task","id":"change","target":{"block_ref":located(&p,Kind::Task,4)},"text":"Reworded"}]),
+    );
+    fs::write(
+        cfg.root.join("List.md"),
+        PLAN.replace("[ ] Early", "[x] Early"),
+    )
+    .unwrap();
+    let preview = cfg.preview(r).unwrap().preview;
+    assert_eq!(preview.inserted, "- [x] Reworded\n");
+}
