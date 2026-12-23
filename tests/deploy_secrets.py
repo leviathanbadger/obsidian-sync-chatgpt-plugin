@@ -141,6 +141,21 @@ class DeployTest(unittest.TestCase):
         self.assertNotIn("private details", str(stopped.exception))
         self.assertFalse(any(args[0] == "apply" for args, _ in self.calls))
 
+    def test_storage_reminder_counts_only_displaced_reader_claims(self):
+        def volume(label, claim):
+            return {"name": label, "persistentVolumeClaim": {"claimName": claim}}
+
+        before = [volume("private-0", "first"), volume("private-1", "second"),
+                  volume("author-0", "journal"), volume("redis", "cache")]
+        with patch.object(deploy, "kubectl", return_value=json.dumps(before).encode()):
+            self.assertEqual(deploy.displaced_readers([volume("private-2", "second"),
+                                                       volume("private-1", "first")]), 0)
+            self.assertEqual(deploy.displaced_readers([volume("private-0", "new"),
+                                                       volume("private-1", "second")]), 1)
+            self.assertEqual(deploy.displaced_readers([]), 2)
+        with patch.object(deploy, "kubectl", return_value=b""):
+            self.assertEqual(deploy.displaced_readers(before), 0)
+
     def test_routes_follow_successful_upgrades_only(self):
         pod = {"volumes": [], "containers": [{"name": "author-0"}, {"name": "planner-0"}],
                "initContainers": [{"name": "prepare-0"}]}
@@ -152,13 +167,17 @@ class DeployTest(unittest.TestCase):
               patch.object(subprocess, "check_output", return_value=b"rendered"),
               patch.object(deploy, "documents", return_value=[deployment]),
               patch.object(deploy, "sync_secrets"),
+              patch.object(deploy, "displaced_readers", return_value=2),
+              redirect_stdout(self.output),
               patch.object(deploy, "build", side_effect=lambda name, *_: name + ":fixture"),
               patch.object(deploy.writer_bridge, "install") as install):
             run.side_effect = [None, subprocess.CalledProcessError(1, "helm"), None, None]
             with self.assertRaises(subprocess.CalledProcessError):
                 deploy.main()
             install.assert_not_called()
+            self.assertNotIn("Storage cleanup reminder", self.output.getvalue())
             deploy.main()
+            self.assertIn("Storage cleanup reminder: 2", self.output.getvalue())
             install.assert_called_once_with(pod["containers"], "obsidian-mcp-writer:fixture")
 
     def test_failed_sync_prevents_build_and_upgrade(self):

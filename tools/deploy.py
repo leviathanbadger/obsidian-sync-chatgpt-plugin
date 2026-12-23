@@ -153,6 +153,17 @@ def sync_secrets(volumes):
     print(f"Synced {len(items)} Secrets in mcp.")
 
 
+def displaced_readers(volumes):
+    """Count old private replicas absent from every new mount, even after reordering."""
+    previous = kubectl("get", "deployment", "obsidian-mcp", "--ignore-not-found", "-o",
+                       "jsonpath={.spec.template.spec.volumes}",
+                       error="Cannot check existing replica mounts before upgrade.")
+    readers = {v["persistentVolumeClaim"]["claimName"] for v in json.loads(previous or b"[]")
+               if v["name"].startswith("private-") and "persistentVolumeClaim" in v}
+    mounted = {v["persistentVolumeClaim"]["claimName"] for v in volumes if "persistentVolumeClaim" in v}
+    return len(readers - mounted)
+
+
 def build(name, path, *options):
     tag = name + ":local"
     subprocess.run([*DOCKER, "build", "-t", tag, *options, path], check=True)
@@ -189,6 +200,7 @@ def main():
     deployment, = documents(manifest, "the rendered Deployment")
     pod = deployment["spec"]["template"]["spec"]
     sync_secrets(pod["volumes"])
+    retired = displaced_readers(pod["volumes"])
     writer = None
     extra = []
     if pod.get("initContainers"):
@@ -205,6 +217,10 @@ def main():
         "-f", VALUES, "--set-string", f"image={image}", *extra,
         "--wait", "--timeout", "10m", "--rollback-on-failure",
     ], check=True)
+    if retired:
+        print(f"Storage cleanup reminder: {retired} previous Headless reader PVC(s) are no longer mounted. "
+              "Verify Sync and indexing, then remove only confirmed obsolete reader claims. "
+              "See docs/helm-headless.md#changing-replica-storage.")
     writer_bridge.install(pod["containers"], writer)
     if not args.no_forward:
         subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
