@@ -154,6 +154,9 @@ spec:
       containers:
         {{- range $i, $vault := .Values.vaults }}
         {{- if and $vault.writes $vault.writes.enabled }}
+        {{- if and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos) }}
+        - {{ include "obsidian-mcp.reviewer" (dict "index" $i "vault" $vault "image" $.Values.image) | indent 10 | trim }}
+        {{- end }}
         {{- range $role := list "author" "planner" }}
         - {{ include "obsidian-mcp.writer" (dict "role" $role "index" $i "vault" $vault "image" $.Values.writerImage) | indent 10 | trim }}
         {{- end }}
@@ -340,6 +343,12 @@ spec:
           {{- if $vault.headless }}
           emptyDir: {}
         {{- if and $vault.writes $vault.writes.enabled }}
+        {{- if and $vault.writes.mediaReview (or $vault.writes.mediaReview.images $vault.writes.mediaReview.videos) }}
+        - name: review-{{ $i }}
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
         - name: author-{{ $i }}
           persistentVolumeClaim:
             claimName: {{ $vault.writes.claimName | quote }}

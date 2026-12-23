@@ -21,9 +21,12 @@ vaults:
 #     # Optional replacement for the default property list. [] disables metadata edits.
 #     allowedProperties: [tags, aliases, cssclasses, title, status, priority, due]
 #     allowPatches: false
+#     # Paid analysis on submission. Requires the matching provider on this vault.
+#     # Failures require human review even with automatic approvals.
+#     mediaReview: {images: false, videos: false}
 #     verificationWaitSeconds: 60
 #     approval:
-#       mode: manual # automatic publishes submitted batches without a prompt
+#       mode: manual # automatic publishes without a prompt unless media review warns
 #       expirationHours: 168 # 0 keeps queued proposals indefinitely
 #       maxPending: 100
 #       historyRetentionDays: 30

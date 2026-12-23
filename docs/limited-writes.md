@@ -160,10 +160,11 @@ image targets. The note, request and preview limits still apply. Both forms
 require a decodable PNG, JPEG, GIF or WebP within the reader's pixel limits.
 Local files are limited to 8 MiB. The writer checks image bytes before saving.
 An attachment changed since preview requires a fresh proposal. SVG, HTML,
-reference-style images, remote URLs, queries, fragments and non-image embeds
-are blocked even for hosts listed in `remoteImages`. The writer makes no
-network requests for images. Once synced, the reader's usual analysis
-settings apply to new embeds.
+reference-style images and remote image URLs are blocked even for hosts
+listed in `remoteImages`. The only video embed exception requires opt-in
+[media review](headless-writer.md#media-review-before-approval). Review can
+send validated images and YouTube IDs to paid providers at submission time,
+before a human approves. Once synced, the reader's usual analysis settings apply.
 
 ## Keep the reader read-only
 

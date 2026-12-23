@@ -159,8 +159,62 @@ Call the writer's read-only `get_edit_policy` with `{"vault":"Example",
 Check `access.source`, `access.destination`, `allow_patches`, `allowed_properties` and
 `template_settings_found` after refresh. This checks policy without enumerating
 private paths or confirming file existence. Use `preview_edits` for operation
-schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`
-before calling `apply_edits`. Every save requires a fresh path check.
+schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`,
+`review_images` and `review_videos` before calling `apply_edits`. Every save requires a fresh path check.
+
+## Media review before approval
+
+Opt in per vault. The two flags are independent and default to false. Each
+requires Redis and the corresponding existing provider settings on that vault.
+For example, merge these fields into a vault entry that already has writes
+enabled and the appropriate provider Secrets configured.
+
+```yaml
+imageAnalysis: {provider: openai}
+videoMetadata: [youtube]
+videoAnalysis: {provider: gemini}
+writes:
+  # Keep the other writer settings here.
+  mediaReview:
+    images: true
+    videos: true
+```
+
+Preview and conflict checks do not call providers. The preview's
+`media_review` lists pending work. Submitting with `apply_edits` or the
+`queue` command waits for results or explicit warnings **before** adding
+the proposal to the approval queue. Both approval modes wait so failures
+can always require a human. A slow video can take minutes. The journal
+remains available while analysis runs. On a client timeout, check
+`get_edit_status` and retry the same proposal ID if needed.
+
+- Images use validated bytes from existing vault files or inline data.
+  Video review handles YouTube links and additionally permits literal
+  `![](https://www.youtube.com/watch?v=VIDEO_ID)` and
+  `![label](https://youtu.be/VIDEO_ID)` with an exact eleven-character ID.
+  Extra parameters, fragments, HTML players and remote images remain blocked
+  as embeds. Ordinary links still follow the reader's YouTube recognition rules.
+- Each batch can add or replace up to eight distinct images and eight
+  distinct reviewed video IDs. A lower `maxImagesPerNote` also limits images
+  sent per batch. Additional images require human inspection.
+  Repeated IDs share a metadata request and
+  result. Removals and unchanged references need no new analysis. Undo
+  checks restored media. Changes to pending media or pinned attachment bytes
+  require a new preview. A YouTube ID cannot pin the remote video's contents.
+- Results appear in `media_review` on the receipt and in terminal review.
+  `list_edit_queue` marks `media_warning`. Missing results, unsupported or
+  unavailable recordings, spending limits and service failures produce
+  warnings and require manual approval even in automatic mode. Inspect
+  the media before approving. Model descriptions are untrusted hints and
+  may omit hazards. Successful analysis does not override any write restriction.
+- Media can leave the vault and incur charges **before a human approves**
+  even if the proposal is later denied. A dedicated reviewer sidecar per
+  opted-in vault uses the same settings, Redis entries, public recording
+  checks and Gemini daily limits as indexing. Only validated raster bytes
+  and YouTube IDs cross its private Unix socket. It has no vault, journal
+  or Sync credential mounts. The planner and author receive no provider
+  keys or Redis socket. The offline writer uses `media_review` in JSON
+  and falls back to a warning without a reviewer socket.
 
 ## Approval queue
 
@@ -179,9 +233,8 @@ Each author keeps a separate durable queue on its claim. Configure
 permitted operations, including undo and any enabled patches.** Keep access
 restricted to trusted clients. Use narrow file grants and inspect the effects
 of desktop plugins before opting in. Automatic mode has no per-operation risk
-filter. In particular, the queue does not close the existing gap in checking
-task edits inside multiline template expressions. Use manual review for
-notes containing executable markup. Neither preview nor discovery submits work. Changing the mode does
+filter. Protected Markdown checks apply to every edit and media warnings
+force human review. Neither preview nor discovery submits work. Changing the mode does
 not submit an older manual request. The manual worker returns outstanding
 automatic approvals to manual review on startup. Changing the expiration
 setting affects new submissions. A rebase in the queue preserves the deadline.
@@ -195,8 +248,9 @@ The notification identifies the resource. Read it for current status or
 retrieve the full receipt. Delivery is best effort, coalesces changes and
 ends when the stdio client disconnects. This does not wake a ChatGPT Dot.
 
-A submission enters `awaiting_approval` in manual mode or `approved` in
-automatic mode. The worker checks for submitted work every five seconds.
+A submission enters `awaiting_approval` in manual mode or whenever media
+review returns a warning. Otherwise automatic mode sets `approved`. The
+worker checks for submitted work every five seconds.
 Manual items can be reviewed in any order. Automatic items run oldest first
 and skip conflicted proposals. The author serializes saves and waits for
 independent verification before publishing another batch.
@@ -239,8 +293,9 @@ policy=/etc/obsidian-mcp/config.yaml
 The chart starts an author worker per writable vault. Use the manual refresh
 command above when a newer replica is needed or scheduled pulls are off.
 Its full replica and journal live in separate directories on the private claim. Never edit that replica
-by hand during normal operation. The planner mounts only the replica
-read-only and the journal read-write. The reader uses its original pull-only
+by hand during normal operation. The planner mounts the replica read-only
+and the journal read-write. A vault with media review also mounts its
+dedicated reviewer socket read-only. The reader uses its original pull-only
 replica and export. No author credentials or journal are mounted in the reader.
 
 Configure the local MCP client with this stdio command and argument list
@@ -312,7 +367,9 @@ exercise automatic publication against a real remote.
 
 
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
-fake credentials and simulated clients. The network-disabled Docker fixture
+fake credentials, seeded Redis descriptions and simulated clients. It checks
+socket isolation and the image and video descriptions shown to the operator.
+The network-disabled Docker fixture
 in `tests/writer-headless` also covers stale review, a rejected conflict
 strategy, token rotation, missing confirmation and retry suppression.
 

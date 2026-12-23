@@ -162,6 +162,9 @@ def validate_chart(cli, vaults):
         assert '"allowedProperties":' + expected in writer_manifest({**writes, "allowedProperties": names})
     for bad in (["*"], ["tag"], ["stat?s"], ["aliases", "aliases"], "status", [False]):
         assert render([dict(first, writes={**writes, "allowedProperties": bad})]) != 0, bad
+    assert "reviewer-0" not in manifest and "obsidian-review" not in manifest
+    for bad in [{"videos": True}, {"images": True}, {"images": "yes"}, {"unknown": True}]:
+        assert render([dict(first, writes={**writes, "mediaReview": bad})]) != 0
     auto = writer_manifest({**writes, "approval": {"mode": "automatic", "expirationHours": 0,
                            "maxPending": 3, "historyRetentionDays": 7, "refreshIntervalSeconds": 30}})
     assert '"mode":"automatic"' in auto and '"worker"' in auto

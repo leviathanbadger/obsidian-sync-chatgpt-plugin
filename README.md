@@ -778,7 +778,8 @@ can consume quota or trigger paid analysis under the same limits as embeds.
    ```
 
    The chart mounts only `apiKey` from `youtube.secretName` (default
-   `obsidian-mcp-youtube`) read-only in the reader. For standalone config,
+   `obsidian-mcp-youtube`) read-only in the reader and any configured
+   video review sidecars. For standalone config,
    see [config.example.yaml](config.example.yaml).
 3. Run `python tools/deploy.py`. For new tool discovery, follow the
    [Gateway restart instructions](#adding-obsidian-tools). Check
@@ -851,8 +852,8 @@ errors or misleading instructions. It is not a verified transcript.
 2. Copy the `obsidian-mcp-gemini` Secret document from
    [secrets.example.yaml](secrets.example.yaml) into ignored `secrets.yaml`.
    Fill in `stringData.apiKey` privately. The deployment helper syncs it before
-   upgrading the release. Only the reader mounts this Secret, read-only,
-   when at least one vault opts in.
+   upgrading the release. The reader and any configured video review
+   sidecars mount this Secret read-only.
 3. Enable Redis and add the following fields to the desired vault entry in
    ignored `values.local.yaml`. Keep any existing `videoMetadata` field
    just once. Omit `videoAnalysis` to disable Gemini for a vault.
@@ -1003,12 +1004,15 @@ Copy the `obsidian-mcp-openai` document from [secrets.example.yaml](secrets.exam
 to ignored `secrets.yaml` and fill in `stringData.apiKey`. Use a dedicated
 API key. The deployment helper creates or updates the Secret in `mcp`.
 For a different name set top-level `openai.secretName`. The chart mounts
-only its `apiKey` field into the reader when any vault opts in. Rotations
+only its `apiKey` field into the reader and any configured image review
+sidecars. Rotations
 take effect on cache misses. [Standalone configuration](config.example.yaml)
 uses `openaiApiKeyFile` and a map of vault names under `imageAnalysis`.
 Both paths require Redis.
 
 Run `python tools/deploy.py` and follow the [Gateway refresh steps](#adding-obsidian-tools).
+See [writer media review](docs/headless-writer.md#media-review-before-approval)
+for optional analysis before approving edits.
 Omit `imageAnalysis` on vaults that should stay local. Opting in queues
 existing and future Markdown embeds. OpenAI receives the image bytes or
 the complete HTTP(S) URL including query parameters, plus the prompt.

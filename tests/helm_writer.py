@@ -1,5 +1,7 @@
 """Opt-in Docker Desktop integration with two simulated Headless clients only."""
 from contextlib import ExitStack
+import base64
+import hashlib
 import json
 from pathlib import Path
 import re
@@ -7,6 +9,18 @@ import subprocess
 import uuid
 
 from helm_sidecars import KUBE, deploy
+
+
+PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
+VIDEO = "abc_123-456"
+
+
+def cache_key(*parts):
+    digest = hashlib.sha256()
+    for part in parts:
+        digest.update(len(part).to_bytes(8, "big"))
+        digest.update(part)
+    return "obsidian:result:v1:" + digest.hexdigest()
 
 
 def main():
@@ -23,25 +37,35 @@ def main():
 
     def execute(role, *args, data=None, fail=False):
         cmd = [*KUBE, "exec", *(["-i"] if data is not None else []),
-               "deployment/" + release, "-c", role + "-0", "--", *args]
+               "deployment/" + release, "-c", role if role == "redis" else role + "-0", "--", *args]
         result = subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=45)
         assert (result.returncode != 0) == fail, (role, result.stderr[:300])
         return result.stdout.strip()
 
     with ExitStack() as cleanup:
         for kind, name, spec in [
+            *(("Secret", release + "-" + name, {"stringData": {"apiKey": "fixture-only"}})
+              for name in ("gemini", "youtube", "openai")),
             ("Secret", release, {"stringData": {"authToken": "session-First",
                 "remoteVaultId": "remote-First", "encryptionPassword": "key-First"}}),
             *(("PersistentVolumeClaim", release + suffix, {"spec": {"accessModes": ["ReadWriteOnce"],
-               "resources": {"requests": {"storage": "64Mi"}}}}) for suffix in ["-reader", "-author"]),
+               "resources": {"requests": {"storage": "64Mi"}}}}) for suffix in ["-reader", "-author", "-cache"]),
         ]:
             doc = {"apiVersion": "v1", "kind": kind, "metadata": {"name": name}, **spec}
             subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(doc), text=True, check=True)
             cleanup.callback(subprocess.run, [*KUBE, "delete", kind, name, "--timeout=90s"], check=True)
         values = {"image": reader, "writerImage": author, "headlessImage": puller,
-                  "redis": {"enabled": False}, "vaults": [{"name": "First",
+                  **{name: {"secretName": release + "-" + name} for name in ("gemini", "youtube", "openai")},
+                  "redis": {"enabled": True, "existingClaim": release + "-cache", "maxMemoryMiB": 32},
+                  "invalidateImageCacheOnSettingsChange": False,
+                  "vaults": [{"name": "First",
+                  "remoteImages": [{"origin": "http://images.test:8080", "privateAddress": "10.0.0.15"}],
+                  "imageAnalysis": {"provider": "openai", "maxImagesPerNote": 1},
+                  "videoMetadata": ["youtube"],
+                  "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
                   "headless": {"secretName": release, "claimName": release + "-reader"},
                   "writes": {"enabled": True, "claimName": release + "-author",
+                             "mediaReview": {"images": True, "videos": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
                              "approval": {"refreshIntervalSeconds": 0, "maxPending": 2}}}]}
@@ -49,7 +73,27 @@ def main():
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
         subprocess.run([*KUBE, "rollout", "status", "deployment/" + release, "--timeout=110s"], check=True)
-        execute("planner", "test", "!", "-e", "/credentials")
+        for folder in ["/credentials", "/run/obsidian-openai", "/run/obsidian-gemini", "/run/obsidian-cache"]:
+            execute("planner", "test", "!", "-e", folder)
+        for folder in ["/private", "/vaults", "/credentials"]:
+            execute("reviewer", "test", "!", "-e", folder)
+        execute("planner", "test", "-S", "/run/obsidian-review/media.sock")
+        execute("author", "test", "!", "-e", "/run/obsidian-review/media.sock")
+
+        # Exercise the real private socket, Redis keys and provider cache paths
+        # without real credentials or paid calls.
+        def seed(key, value):
+            assert execute("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock",
+                           "SET", key, "ready:" + value) == "OK"
+
+        seed(cache_key(b"image-content", b"First", base64.b64decode(PNG)), "Synthetic image analysis")
+        metadata = dict(title="Sample", description="", channel="Fixture", channel_id="example",
+                        published_at="", duration="PT30S", tags=[], public_recording=True)
+        seed(cache_key(b"compute", b"First", b"video-metadata:v1", b"youtube", VIDEO.encode()),
+             json.dumps(metadata))
+        seed(cache_key(b"gemini-video:v2", b"First", b"youtube", b"gemini-fixture", b"AUTO", b"fixture",
+                       (8192).to_bytes(4, "big"), (30).to_bytes(4, "big"), VIDEO.encode()),
+             json.dumps({"description": "Synthetic video analysis"}))
         execute("planner", "test", "!", "-w", "/private/replica")
         execute("planner", writer, "refresh", policy, fail=True)
         execute("author", "node", "-e", "require('fs').writeFileSync('/tmp/remote','## Tasks\\n')")
@@ -61,6 +105,28 @@ def main():
         denied = dict(request, idempotency_key="blocked", operations=[
             {"op": "add_tag", "id": "tag", "tag": "pending"}])
         execute("planner", writer, "queue", policy, data=json.dumps(denied), fail=True)
+        media = dict(request, idempotency_key="media", operations=[
+            {"op": "insert_block", "id": "media", "destination": {"kind": "root"},
+             "block": {"kind": "paragraph", "text": f"![map](data:image/png;base64,{PNG}) ![](https://youtu.be/{VIDEO})"}}])
+        review_id = execute("planner", writer, "queue", policy, data=json.dumps(media))
+        review = execute("author", "script", "-qec", f"{writer} review {policy} {review_id}",
+                         "/dev/null", data="DENY\n")
+        assert "Synthetic video analysis" in review and "Synthetic image analysis" in review, review[:1500]
+        print("Verified private socket and both analysis results before human review.")
+
+        # An unavailable video must still reach the human with a warning.
+        missing = "abc_123-457"
+        seed(cache_key(b"compute", b"First", b"video-metadata:v1", b"youtube", missing.encode()), "null")
+        unavailable = dict(request, idempotency_key="warning", operations=[
+            {"op": "insert_block", "id": "missing", "destination": {"kind": "root"},
+             "block": {"kind": "paragraph", "text": f"https://youtu.be/{missing}"}}])
+        warning_id = execute("planner", writer, "queue", policy, data=json.dumps(unavailable))
+        summary, = json.loads(execute("author", writer, "pending", policy))["pending"]
+        assert summary["media_warning"] and summary["status"] == "awaiting_approval"
+        warning = execute("author", "script", "-qec", f"{writer} review {policy} {warning_id}",
+                          "/dev/null", data="DENY\n")
+        assert "WARNING" in warning and "video_unavailable" in warning
+        print("Unavailable video surfaced in queue and human review.")
         proposal = execute("planner", writer, "queue", policy, data=json.dumps(request))
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
         execute("author", writer, "refresh", policy)
