@@ -1,0 +1,173 @@
+use obsidian_edits::{Batch, Policy, Preview, Result};
+use obsidian_vaults::content_revision;
+use serde_json::{Value, json};
+use std::collections::BTreeMap;
+
+fn batch(text: &str, ops: Value) -> Batch {
+    serde_json::from_value(json!({"vault":"fixture","idempotency_key":"one","destination":{"path":"List.md","revision":content_revision(text)},"operations":ops})).unwrap()
+}
+fn plan(text: &str, ops: Value) -> Result<(Preview, String)> {
+    batch(text, ops).plan(text, &BTreeMap::new(), &[2, 3, 4, 5, 6])
+}
+
+#[test]
+fn stable_lines_repeated_priorities_and_refs() {
+    let text = "## Chores\r\n- [ ] Paint\r\n\t- [x] Prime\r\n- [ ] Clean";
+    let (preview,result)=plan(text,json!([
+        {"op":"create_task","id":"a","heading_line":1,"text":"A","position":{"kind":"first"}},
+        {"op":"create_task","id":"b","heading_line":1,"text":"B","position":{"kind":"first"}},
+        {"op":"create_task","id":"c","heading_line":1,"text":"C","position":{"kind":"after","task_line":2}},
+        {"op":"create_task","id":"d","heading_line":1,"text":"D","position":{"kind":"after","task_line":2}},
+        {"op":"create_task","id":"e","parent_ref":"c","text":"E"},
+        {"op":"update_task","id":"done","line":4,"marker":"x","expected_marker":" "}
+    ])).unwrap();
+    assert_eq!(
+        result,
+        "## Chores\r\n- [ ] A\r\n- [ ] B\r\n- [ ] Paint\r\n\t- [x] Prime\r\n- [ ] C\r\n\t- [ ] E\r\n- [ ] D\r\n- [x] Clean"
+    );
+    assert_eq!(preview.outcomes[3].line, Some(8));
+    let mut replay = text.to_owned();
+    replay.replace_range(
+        preview.offset..preview.offset + preview.removed.len(),
+        &preview.inserted,
+    );
+    assert_eq!(result, replay);
+}
+
+#[test]
+fn move_with_continuations_and_remove() {
+    let text = "- [ ] Last\n- [/] Parent\n  details\n\t- [x] Child\n- [ ] Remove\n\t- [ ] Also";
+    let (_,result)=plan(text,json!([
+        {"id":"prioritize","op":"update_task","line":2,"text":"New","position":{"kind":"before","task_line":1}},
+        {"id":"remove","op":"remove_task","line":5,"expected_end_line":6}
+    ])).unwrap();
+    assert_eq!(result, "- [/] New\n  details\n\t- [x] Child\n- [ ] Last");
+    let (_,result)=plan(&result,json!([{"id":"move","op":"move_task","line":4,"parent_line":1,"position":{"kind":"first"}}])).unwrap();
+    assert_eq!(result, "- [/] New\n  details\n\t- [ ] Last\n\t- [x] Child");
+}
+
+#[test]
+fn inferred_sections_and_read_only_sources() {
+    let text = "# Tasks\n### Old\n## Other\n";
+    let source = "* [/] A 📅 2031-05-01\n\t* [x] B\n* [ ] Unselected";
+    let ops = json!([
+        {"id":"new","op":"ensure_section","parent_heading_line":1,"title":"New"},
+        {"id":"tree","op":"copy_task","section_ref":"new","source":"in","line":1}
+    ]);
+    assert!(plan(text, ops.clone()).unwrap_err().contains("Mixed"));
+    let text = "# Tasks\n### Old\n# Other\n";
+    let mut b = batch(text, ops);
+    b.sources.insert(
+        "in".into(),
+        obsidian_edits::Note {
+            path: "Source.md".into(),
+            revision: content_revision(source),
+        },
+    );
+    assert!(
+        b.plan(
+            text,
+            &BTreeMap::from([("in".into(), "stale".into())]),
+            &[2, 3]
+        )
+        .is_err()
+    );
+    let (p, result) = b
+        .plan(
+            text,
+            &BTreeMap::from([("in".into(), source.into())]),
+            &[2, 3],
+        )
+        .unwrap();
+    assert_eq!(p.outcomes[0].heading_level, Some(3));
+    assert_eq!(
+        result,
+        "# Tasks\n### Old\n### New\n- [/] A 📅 2031-05-01\n\t* [x] B\n# Other\n"
+    );
+}
+
+#[test]
+fn failure_policy_and_empty_sections() {
+    let text = "- [ ] Good\n";
+    let mut b = batch(
+        text,
+        json!([
+            {"op":"ensure_section","id":"section","parent_heading_line":0,"title":"New"},
+            {"op":"create_task","id":"bad","section_ref":"section","text":"<% unsafe %>"},
+            {"op":"create_task","id":"dependent","parent_ref":"bad","text":"Child"},
+            {"op":"update_task","id":"one","line":1,"text":"Changed"}
+        ]),
+    );
+    assert!(b.plan(text, &BTreeMap::new(), &[2]).is_err());
+    b.failure_policy = Policy::BestEffort;
+    let (p, result) = b.plan(text, &BTreeMap::new(), &[2]).unwrap();
+    assert_eq!(result, "- [ ] Changed\n");
+    assert!(p.outcomes[..3].iter().all(|o| o.status == "skipped"));
+    assert!(b.plan("stale", &BTreeMap::new(), &[2]).is_err());
+}
+
+#[test]
+fn invalid_selectors_unsafe_text_and_overlaps_are_rejected() {
+    let text = "## Tasks\n- [ ] A\n\t- [ ] Child\n\nProse\n\n- [ ] B\n";
+    for op in [
+        json!({"op":"create_task","heading_line":1,"text":"Ambiguous list"}),
+        json!({"op":"move_task","line":2,"parent_line":3}),
+        json!({"op":"update_task","line":2,"position":{"kind":"before","task_line":2}}),
+        json!({"op":"update_task","line":2,"marker":"x"}),
+        json!({"op":"update_task","line":2,"marker":"x","expected_marker":"/"}),
+        json!({"op":"update_task","line":2,"text":"line\n# Heading"}),
+        json!({"op":"update_task","line":2,"text":"![[embed]]"}),
+        json!({"op":"remove_task","line":2,"expected_end_line":2}),
+        json!({"op":"create_task","parent_line":9,"text":"Bad"}),
+        json!({"op":"update_task","line":2,"position":{"kind":"after","task_line":3}}),
+    ] {
+        let mut op = op;
+        op["id"] = json!("item");
+        assert!(plan(text, json!([op])).is_err(), "{op}");
+    }
+    assert!(
+        plan(
+            text,
+            json!([
+                {"op":"remove_task","line":2,"expected_end_line":3,"id":"remove"},
+                {"op":"update_task","line":3,"text":"Changed","id":"child"}
+            ])
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn new_headings_keep_original_hierarchy() {
+    let ops = json!([
+        {"op":"ensure_section","id":"root","parent_heading_line":0,"title":"Tasks"},
+        {"op":"ensure_section","id":"sub","section_ref":"root","title":"Home"},
+        {"op":"create_task","id":"item","section_ref":"sub","text":"Repair"}
+    ]);
+    let (_, result) = plan("---\ntags: [a]\n---\n", ops).unwrap();
+    assert_eq!(
+        result,
+        "---\ntags: [a]\n---\n## Tasks\n### Home\n- [ ] Repair\n"
+    );
+    for text in ["###### Tasks\n", "## Tasks\n### Old\n"] {
+        assert!(plan(text,json!([{"op":"ensure_section","id":"x","parent_heading_line":1,"title":"New","level":4}])).is_err());
+    }
+}
+
+#[test]
+fn cannot_swallow_unrelated_text_or_insert_into_code() {
+    assert!(
+        plan(
+            "## Tasks\n```\n",
+            json!([{"op":"create_task","id":"x","heading_line":1,"text":"X"}])
+        )
+        .is_err()
+    );
+    let text = "## Tasks\n### Section\n- [ ] B\n";
+    let (_, after) = plan(
+        text,
+        json!([{"op":"create_task","id":"x","heading_line":1,"text":"X"}]),
+    )
+    .unwrap();
+    assert_eq!(after, "## Tasks\n- [ ] X\n### Section\n- [ ] B\n");
+}

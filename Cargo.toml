@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+obsidian-edits = { path = "crates/obsidian-edits" }
 obsidian-cache = { path = "crates/obsidian-cache" }
 obsidian-fs = { path = "crates/obsidian-fs" }
 obsidian-http = { path = "crates/obsidian-http" }

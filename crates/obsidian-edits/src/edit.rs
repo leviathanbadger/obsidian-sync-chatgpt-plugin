@@ -1,0 +1,324 @@
+use crate::{
+    Operation, Result,
+    document::{Document, MAX_NOTE, Owner, Row, check_text, inert, task},
+    placement::{Place, Selector, Targets},
+    sections,
+};
+use obsidian_markdown::Structure;
+use std::collections::BTreeMap;
+
+type Owners = BTreeMap<usize, Owner>;
+
+pub struct Input {
+    pub doc: Document,
+    pub note: Structure,
+    pub owners: Owners,
+}
+
+impl Input {
+    pub fn parse(text: &str) -> Result<Self> {
+        let doc = Document::load(text)?;
+        let note = Structure::parse(text);
+        let owners = doc.owners(&note)?;
+        Ok(Self { doc, note, owners })
+    }
+}
+
+fn replace_body(
+    doc: &mut Document,
+    note: &Structure,
+    line: usize,
+    text: Option<&str>,
+    marker: Option<char>,
+    expected: Option<char>,
+) -> Result<()> {
+    let t = task(note, line)?;
+    if marker.is_some() != expected.is_some() || expected.is_some_and(|c| c != t.marker) {
+        return Err("Marker change requires the correct expected_marker");
+    }
+    let (n, _) = doc.item(note, line)?;
+    let row = &mut doc.rows[line - 1].text;
+    if let Some(text) = text {
+        check_text(text)?;
+        let start = row
+            .len()
+            .checked_sub(t.body.len())
+            .filter(|&i| row.is_char_boundary(i) && i >= n + 4 + t.marker.len_utf8())
+            .ok_or("Invalid task span")?;
+        row.truncate(start);
+        if !row.ends_with([' ', '\t']) {
+            row.push(' ')
+        }
+        row.push_str(text);
+    }
+    if let Some(c) = marker {
+        if c.is_control() {
+            return Err("Invalid marker");
+        }
+        row.replace_range(n + 3..n + 3 + t.marker.len_utf8(), &c.to_string());
+    }
+    inert(row)
+}
+
+// Reindent only a shared literal prefix. Never guess tab columns.
+fn place_rows(mut rows: Vec<Row>, place: &Place, old_prefix: &str, copy: bool) -> Result<Vec<Row>> {
+    for (i, row) in rows.iter_mut().enumerate() {
+        let text = &row.text;
+        inert(text)?;
+        if copy
+            && (text.contains('^')
+                || text.contains("](")
+                || text.contains("[[")
+                || text.contains("]["))
+        {
+            return Err("Copy contains a block ID or a link. Supply explicit task text instead");
+        }
+        if text.trim().is_empty() {
+            continue;
+        }
+        let rest = text
+            .strip_prefix(old_prefix)
+            .ok_or("Inconsistent indentation")?;
+        row.text = if i == 0 {
+            format!("{}{}{}", place.indent, place.bullet, &rest[1..])
+        } else {
+            format!("{}{rest}", place.indent)
+        };
+    }
+    Ok(rows)
+}
+
+fn transplant(
+    owners: &mut Owners,
+    original: &Owners,
+    rows: &[Row],
+    ids: &BTreeMap<usize, usize>,
+    place: &Place,
+) -> Result<()> {
+    let mapped = |id: usize| {
+        ids.get(&id)
+            .copied()
+            .ok_or("Subtree extends outside selection")
+    };
+    for row in rows {
+        let Some(owner) = original.get(&row.id) else {
+            continue;
+        };
+        let new = match owner {
+            Owner::Task(..) if row.id == rows[0].id => Owner::Task(place.heading, place.parent),
+            Owner::Task(_, Some(p)) => Owner::Task(place.heading, Some(mapped(*p)?)),
+            Owner::Other(_, Some(p)) => Owner::Other(place.heading, Some(mapped(*p)?)),
+            _ => return Err("Unsafe subtree boundary"),
+        };
+        owners.insert(mapped(row.id)?, new);
+    }
+    Ok(())
+}
+
+pub fn apply(
+    input: &Input,
+    targets: &mut Targets,
+    op: &Operation,
+    sources: &BTreeMap<String, Input>,
+    levels: &[u8],
+) -> Result<(Input, Option<usize>)> {
+    use Operation::*;
+    let note = &input.note;
+    let mut doc = input.doc.clone();
+    let mut owners = input.owners.clone();
+    let mut removed = false;
+    let id = match op {
+        EnsureSection {
+            parent_heading_line,
+            section_ref,
+            title,
+            level,
+            ..
+        } => {
+            let line = targets.line(&doc, *parent_heading_line, section_ref.as_deref())?;
+            let (id, owner) = sections::ensure(&mut doc, note, line, title, *level, levels)?;
+            owners.insert(id, owner);
+            id
+        }
+        RemoveTask {
+            line,
+            expected_end_line,
+            ..
+        } => {
+            let start = targets.line(&doc, Some(*line), None)?;
+            let t = task(note, start)?;
+            doc.item(note, start)?;
+            if doc.id(t.end_line) != *expected_end_line {
+                return Err("Confirm the original end_line of the subtree");
+            }
+            for row in doc.rows.drain(start - 1..t.end_line) {
+                inert(&row.text)?;
+                owners.remove(&row.id);
+            }
+            removed = true;
+            *line
+        }
+        CreateTask {
+            heading_line,
+            section_ref,
+            parent_line,
+            parent_ref,
+            list_member_line,
+            position,
+            ..
+        }
+        | CopyTask {
+            heading_line,
+            section_ref,
+            parent_line,
+            parent_ref,
+            list_member_line,
+            position,
+            ..
+        }
+        | MoveTask {
+            heading_line,
+            section_ref,
+            parent_line,
+            parent_ref,
+            list_member_line,
+            position,
+            ..
+        } => {
+            let selector = Selector {
+                heading_line: *heading_line,
+                section_ref: section_ref.as_deref(),
+                parent_line: *parent_line,
+                parent_ref: parent_ref.as_deref(),
+                member: *list_member_line,
+                position: position.as_ref(),
+            };
+            let id = op.edited_line().unwrap_or_else(|| doc.next_id());
+            let mut place = selector.locate(&doc, note, targets, id)?;
+            let rows = match op {
+                CreateTask { text, marker, .. } => {
+                    check_text(text)?;
+                    let c = marker.unwrap_or(' ');
+                    if c.is_control() {
+                        return Err("Invalid checkbox marker");
+                    }
+                    let row =
+                        doc.allocate(format!("{}{} [{c}] {text}", place.indent, place.bullet));
+                    inert(&row.text)?;
+                    owners.insert(id, Owner::Task(place.heading, place.parent));
+                    vec![row]
+                }
+                CopyTask { source, line, .. } => {
+                    let other = sources.get(source).ok_or("Unknown source alias")?;
+                    let t = task(&other.note, *line)?;
+                    if other
+                        .note
+                        .links
+                        .iter()
+                        .any(|link| link.lines.start <= t.end_line && link.lines.end >= t.line)
+                    {
+                        return Err("Links require explicit task text");
+                    }
+                    let (n, _) = other.doc.item(&other.note, *line)?;
+                    let rows = &other.doc.rows[line - 1..t.end_line];
+                    let mut copied = place_rows(rows.to_vec(), &place, &rows[0].text[..n], true)?;
+                    let mut ids = BTreeMap::new();
+                    for row in &mut copied {
+                        let old = row.id;
+                        *row = doc.allocate(std::mem::take(&mut row.text));
+                        ids.insert(old, row.id);
+                    }
+                    transplant(&mut owners, &other.owners, rows, &ids, &place)?;
+                    copied
+                }
+                MoveTask { line, .. } => {
+                    let from = targets.line(&doc, Some(*line), None)?;
+                    let t = task(note, from)?;
+                    let (n, _) = doc.item(note, from)?;
+                    let rows = doc.rows[from - 1..t.end_line].to_vec();
+                    let ids = rows.iter().map(|r| (r.id, r.id)).collect();
+                    transplant(&mut owners, &input.owners, &rows, &ids, &place)?;
+                    let moved = place_rows(rows.clone(), &place, &rows[0].text[..n], false)?;
+                    detach(&mut doc, from, t.end_line, &mut place.at)?;
+                    moved
+                }
+                _ => unreachable!(),
+            };
+            doc.rows.splice(place.at..place.at, rows);
+            id
+        }
+        UpdateTask {
+            line,
+            text,
+            marker,
+            expected_marker,
+            position,
+            ..
+        } => {
+            if text.is_none() && marker.is_none() && position.is_none() {
+                return Err("Empty update");
+            }
+            let from = targets.line(&doc, Some(*line), None)?;
+            replace_body(
+                &mut doc,
+                note,
+                from,
+                text.as_deref(),
+                *marker,
+                *expected_marker,
+            )?;
+            if let Some(position) = position {
+                let t = task(note, from)?;
+                let parent_line = t.parent_line.map(|p| doc.id(p));
+                let heading_line = parent_line.is_none().then(|| {
+                    note.heading_index(from)
+                        .map_or(0, |i| doc.id(note.headings[i].lines.start))
+                });
+                let selector = Selector {
+                    heading_line,
+                    section_ref: None,
+                    parent_line,
+                    parent_ref: None,
+                    member: Some(*line),
+                    position: Some(position),
+                };
+                let mut place = selector.locate(&doc, note, targets, *line)?;
+                let rows = detach(&mut doc, from, t.end_line, &mut place.at)?;
+                for row in &rows {
+                    inert(&row.text)?
+                }
+                doc.rows.splice(place.at..place.at, rows);
+            }
+            *line
+        }
+    };
+    let text = doc.render();
+    if text.len() > MAX_NOTE || doc.rows.len() > 16384 {
+        return Err("Edited note exceeds size limit");
+    }
+    let parsed = Structure::parse(&text);
+    if parsed.body_start != note.body_start || doc.owners(&parsed)? != owners {
+        return Err("Edit would change Markdown structure or unrelated ownership");
+    }
+    if !removed {
+        targets.refs.insert(op.id().into(), id);
+    }
+    Ok((
+        Input {
+            doc,
+            note: parsed,
+            owners,
+        },
+        (!removed).then_some(id),
+    ))
+}
+
+fn detach(doc: &mut Document, start: usize, end: usize, at: &mut usize) -> Result<Vec<Row>> {
+    if (*at >= start && *at < end) || end > doc.rows.len() {
+        return Err("Cannot move into own subtree");
+    }
+    if *at >= end {
+        *at -= end - start + 1
+    }
+    Ok(doc.rows.drain(start - 1..end).collect())
+}

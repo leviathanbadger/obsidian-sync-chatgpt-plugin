@@ -1304,6 +1304,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "obsidian-edits"
+version = "0.1.0"
+dependencies = [
+ "obsidian-markdown",
+ "obsidian-vaults",
+ "schemars",
+ "serde",
+ "serde_json",
+]
+
+[[package]]
 name = "obsidian-fs"
 version = "0.1.0"
 dependencies = [
