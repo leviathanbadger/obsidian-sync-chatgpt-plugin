@@ -97,6 +97,8 @@ impl Approval {
 pub struct WritePolicy {
     pub enabled: bool,
     #[serde(default)]
+    pub media_review: MediaReview,
+    #[serde(default)]
     pub approval: Approval,
     #[serde(default)]
     pub destinations: BTreeSet<String>,
@@ -114,6 +116,19 @@ pub struct WritePolicy {
     pub verification_wait_seconds: Option<u8>,
     #[serde(default)]
     pub heading_levels: Vec<u8>,
+}
+
+#[derive(Default, Debug, Copy, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct MediaReview {
+    pub images: bool,
+    pub videos: bool,
+}
+
+impl MediaReview {
+    pub fn disabled(&self) -> bool {
+        !self.images && !self.videos
+    }
 }
 
 pub fn approved_path(path: &str) -> bool {

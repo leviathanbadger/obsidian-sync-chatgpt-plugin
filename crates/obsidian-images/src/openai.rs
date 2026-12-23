@@ -217,15 +217,39 @@ impl Analyzer {
         source: &Source,
         activity: &mut Activity,
     ) -> Result<String, String> {
-        let VaultAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
         if !source.can_analyze(&self.private_hosts) {
             return Err("private_image".into());
         }
         let picture = source.picture(vault);
-        let input = match source {
-            Source::Remote(url) => url.as_bytes(),
-            _ => picture.as_ref().ok_or("invalid_image")?.bytes.as_slice(),
-        };
+        match source {
+            Source::Remote(url) => self.cached(name, url.as_bytes(), || url.clone(), activity),
+            _ => self.describe_picture(name, picture.as_ref().ok_or("invalid_image")?, activity),
+        }
+    }
+
+    /// Use the same byte-addressed cache for an unpublished, verified raster.
+    pub fn describe_picture(
+        &mut self,
+        name: &str,
+        picture: &crate::Picture,
+        activity: &mut Activity,
+    ) -> Result<String, String> {
+        self.cached(
+            name,
+            &picture.bytes,
+            || format!("data:{};base64,{}", picture.mime, picture.base64()),
+            activity,
+        )
+    }
+
+    fn cached(
+        &mut self,
+        name: &str,
+        input: &[u8],
+        url: impl FnOnce() -> String,
+        activity: &mut Activity,
+    ) -> Result<String, String> {
+        let VaultAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
         let key = keys.key(input);
         let mut cache_hit = true;
         let mut failure = None;
@@ -240,13 +264,7 @@ impl Analyzer {
                     failure = Some(reason.clone());
                     return None;
                 }
-                let url = match source {
-                    Source::Remote(url) => url.clone(),
-                    _ => {
-                        let pic = picture.as_ref()?;
-                        format!("data:{};base64,{}", pic.mime, pic.base64())
-                    }
-                };
+                let url = url();
                 let result = self
                     .key_file
                     .read()

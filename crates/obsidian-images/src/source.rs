@@ -16,6 +16,12 @@ impl Picture {
         Self::checked(image_type(path)?, vault.read_image_bytes(path).ok()?)
     }
 
+    pub fn validated(declared: &str, bytes: Vec<u8>) -> Option<Self> {
+        let picture = Self::checked(declared, bytes)?;
+        obsidian_raster::decode(picture.mime, &picture.bytes).ok()?;
+        Some(picture)
+    }
+
     pub(crate) fn checked(declared: &str, bytes: Vec<u8>) -> Option<Self> {
         let picture = Self::from_bytes(bytes)?;
         declared

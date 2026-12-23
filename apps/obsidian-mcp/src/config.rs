@@ -65,8 +65,17 @@ pub(super) struct Parsed {
     pub remote: Option<RemoteImages>,
 }
 pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
+    build(yaml, None)
+}
+
+/// The isolated reviewer mounts only the credentials for enabled media.
+pub(super) fn review(yaml: &str, vault: &str) -> Result<Providers, Box<dyn Error>> {
+    Ok(build(yaml, Some(vault))?.providers)
+}
+
+fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
     // Keep private YAML values out of startup errors.
-    let config: Config = yaml_serde::from_str(yaml).map_err(|_| "Invalid config.yaml")?;
+    let mut config: Config = yaml_serde::from_str(yaml).map_err(|_| "Invalid config.yaml")?;
     if !config
         .headless
         .iter()
@@ -75,6 +84,35 @@ pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
         return Err("Unknown Headless vault in config.yaml".into());
     }
     obsidian_vaults::write_policy::validate(&config.writes, &config.vaults, &config.headless)?;
+    for (name, writes) in &config.writes {
+        let review = writes.media_review;
+        if writes.enabled
+            && (review.images && !config.images.contains_key(name)
+                || review.videos && !config.video_analysis.contains_key(name))
+        {
+            return Err(
+                "mediaReview requires the corresponding analysis provider on the same vault".into(),
+            );
+        }
+    }
+    if let Some(vault) = scope {
+        let review = config
+            .writes
+            .get(vault)
+            .filter(|w| w.enabled && !w.media_review.disabled())
+            .ok_or("Media review disabled")?
+            .media_review;
+        config
+            .images
+            .retain(|name, _| name == vault && review.images);
+        config
+            .videos
+            .retain(|name, _| name == vault && review.videos);
+        config
+            .video_analysis
+            .retain(|name, _| name == vault && review.videos);
+        config.remote.clear();
+    }
     if !config
         .images
         .keys()

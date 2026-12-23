@@ -1384,9 +1384,12 @@ name = "obsidian-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
+ "base64 0.23.1",
  "obsidian-cache",
  "obsidian-images",
+ "obsidian-markdown",
  "obsidian-mcp-server",
+ "obsidian-review",
  "obsidian-sync",
  "obsidian-vaults",
  "obsidian-videos",
@@ -1422,6 +1425,15 @@ name = "obsidian-raster"
 version = "0.1.0"
 dependencies = [
  "image",
+]
+
+[[package]]
+name = "obsidian-review"
+version = "0.1.0"
+dependencies = [
+ "schemars",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1502,6 +1514,7 @@ dependencies = [
  "obsidian-fs",
  "obsidian-markdown",
  "obsidian-raster",
+ "obsidian-review",
  "obsidian-vaults",
  "rmcp",
  "schemars",

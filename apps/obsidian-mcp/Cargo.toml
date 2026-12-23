@@ -5,6 +5,9 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-markdown.workspace = true
+base64.workspace = true
+obsidian-review.workspace = true
 axum.workspace = true
 obsidian-cache.workspace = true
 obsidian-images.workspace = true
