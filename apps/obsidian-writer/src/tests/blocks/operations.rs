@@ -16,6 +16,103 @@ fn selected(p: &BlockPage, k: Kind, line: usize) -> Value {
 }
 
 #[test]
+fn completion_compiles_to_confirmed_removal_and_preserves_siblings() {
+    let (_base, cfg) = fixture();
+    let p = prepare(
+        &cfg,
+        "- [ ] Parent\n\t- [/] Child 🏁 delete ^id\n\t  details\n\t- [ ] Next\n- [ ] Later [onCompletion:: delete]\n- [ ] Keep 🏁 keep\n",
+    );
+    let mut op = json!({"op":"update_task","id":"finish","marker":"X","expected_marker":"/",
+        "target":{"block_ref":located(&p,Kind::Task,2)}});
+    assert!(matches!(cfg.compile(batch(&p,json!([op]))), Err(e) if e.contains("content_hash")));
+    op["target"]["content_hash"] = json!("wrong");
+    assert!(matches!(cfg.compile(batch(&p,json!([op]))), Err(e) if e.contains("mismatch")));
+    op["target"] = selected(&p, Kind::Task, 2);
+    op["expected_marker"] = json!(" ");
+    assert!(matches!(cfg.compile(batch(&p,json!([op]))), Err(e) if e.contains("expected_marker")));
+    op["expected_marker"] = json!("/");
+    let request = batch(
+        &p,
+        json!([op,
+            {"op":"update_task","id":"later","marker":"x","expected_marker":" ","target":selected(&p,Kind::Task,5)},
+            {"op":"update_task","id":"keep","marker":"x","expected_marker":" ","target":{"block_ref":located(&p,Kind::Task,6)}}
+        ]),
+    );
+    let (compiled, _) = cfg.compile(request.clone()).unwrap();
+    assert!(matches!(
+        compiled.operations[..],
+        [
+            obsidian_edits::Operation::RemoveTask {
+                line: 2,
+                expected_end_line: 3,
+                ..
+            },
+            obsidian_edits::Operation::RemoveTask { line: 5, .. },
+            obsidian_edits::Operation::UpdateTask { .. }
+        ]
+    ));
+    assert_eq!(
+        saved(&cfg, request),
+        "- [ ] Parent\n\t- [ ] Next\n- [x] Keep 🏁 keep\n"
+    );
+}
+
+#[test]
+fn completion_cannot_delete_subtasks_or_bypass_confirmation_in_best_effort() {
+    let (_base, cfg) = fixture();
+    let p = prepare(
+        &cfg,
+        "- [ ] Parent 🏁 delete\n\t- [x] Child\n- [ ] Other 🏁 delete\n- [ ] Keep\n",
+    );
+    let mut req = batch(
+        &p,
+        json!([
+            {"op":"update_task","id":"parent","marker":"x","expected_marker":" ","target":selected(&p,Kind::Task,1)},
+            {"op":"update_task","id":"other","marker":"x","expected_marker":" ","target":{"block_ref":located(&p,Kind::Task,3)}},
+            {"op":"update_task","id":"keep","marker":"x","expected_marker":" ","target":selected(&p,Kind::Task,4)}
+        ]),
+    );
+    assert!(matches!(cfg.preview(req.clone()),Err(e) if e.contains("subtasks")));
+    req.failure_policy = obsidian_edits::Policy::BestEffort;
+    let receipt = cfg.preview(req).unwrap();
+    let outcomes = &receipt.preview.outcomes;
+    assert!(outcomes[0].reason.as_ref().unwrap().contains("subtasks"));
+    assert!(
+        outcomes[1]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("content_hash")
+    );
+    assert_eq!(receipt.preview.inserted, "- [x] Keep\n");
+}
+
+#[test]
+fn completion_rechecks_subtree_and_cannot_add_delete_to_completed_tasks() {
+    let (_base, cfg) = fixture();
+    let text = "- [ ] Pending 🏁 delete\n- [X] Done\n";
+    let p = prepare(&cfg, text);
+    let complete = batch(
+        &p,
+        json!([{"op":"update_task","id":"finish","marker":"x","expected_marker":" ","target":selected(&p,Kind::Task,1)}]),
+    );
+    for op in [
+        json!({"op":"update_task","id":"set","target":selected(&p,Kind::Task,2),"text":"Done 🏁 delete"}),
+        json!({"op":"create_task","id":"add","marker":"x","text":"Bad [onCompletion:: delete]","destination":{"kind":"root"}}),
+        json!({"op":"insert_block","id":"list","block":{"kind":"list","tasks":[{"marker":"X","text":"Bad 🏁 delete"}]},"destination":{"kind":"root"}}),
+    ] {
+        assert!(
+            matches!(cfg.preview(batch(&p,json!([op]))),Err(e) if e.contains("already completed"))
+        );
+    }
+    let path = cfg.root.join("List.md");
+    fs::write(&path, text.replace("\n- [X]", "\n\t- [ ] New child\n- [X]")).unwrap();
+    assert!(matches!(cfg.preview(complete.clone()),Err(e) if e.contains("subtree")));
+    fs::write(path, format!("Intro\n\n{text}")).unwrap();
+    assert_eq!(saved(&cfg, complete), "Intro\n\n- [X] Done\n");
+}
+
+#[test]
 fn build_three_priority_groups_in_one_review() {
     let (_base, cfg) = fixture();
     let p = prepare(&cfg, "## Tasks\n### Other\n");

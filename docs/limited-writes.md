@@ -221,6 +221,15 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   a unique native `block_id` with optional caret, or a unique `content_hash`
   of the required kind. Include a hash alongside a reference or ID to require
   unchanged content including descendants. `remove_task` always requires it.
+- A change to `x` or `X` on a task marked `🏁 delete` or
+  `[onCompletion:: delete]` compiles to `remove_task`. Check
+  `list_tasks.delete_on_completion`, supply `expected_marker` and confirm
+  `target.content_hash`. The writer removes the item including any continuation
+  lines. Move or remove all subtasks first, even completed ones. A replacement
+  body in the same operation cannot bypass deletion. To keep the task, remove
+  the action in a separate edit before completing it. The writer rejects
+  adding this action to completed tasks and creating completed tasks with it.
+  It does not generate recurring follow-ups.
 - Use `destination.kind` of `root`, `section`, `list` or `task`. A list carries
   its heading or parent checkbox with it. Set `position.kind` to `first`,
   `last`, `before` or `after`. For relative positions put the sibling selector

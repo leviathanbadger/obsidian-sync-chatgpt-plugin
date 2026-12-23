@@ -54,6 +54,12 @@ pub(crate) fn replace_body(
     if marker.is_some() != expected.is_some() || expected.is_some_and(|c| c != t.marker) {
         return Err("Marker change requires the correct expected_marker");
     }
+    // A pre-upgrade pinned batch may still contain a plain marker update.
+    // Only the public compiler has the selector needed to confirm deletion.
+    if t.delete_on_completion && !matches!(t.marker, 'x' | 'X') && matches!(marker, Some('x' | 'X'))
+    {
+        return Err("Completion requires removal. Preview again with target.content_hash");
+    }
     let (n, _) = doc.item(note, line)?;
     let row = &mut doc.rows[line - 1].text;
     if let Some(text) = text {

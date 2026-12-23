@@ -28,6 +28,10 @@ pub(crate) struct Node {
     // Shallow identity excludes descendants and the checkbox marker.
     key: String,
     pub marker: Option<char>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub delete_on_completion: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub has_subtasks: bool,
     // Direct members only, in source order, independent of line numbers.
     members: Vec<String>,
     context: String,
@@ -58,12 +62,16 @@ impl Snapshot {
                 .ok_or("Block nesting exceeds fingerprint budget")?;
             let first = body.lines().next().unwrap_or_default();
             let mut marker = None;
+            let mut delete_on_completion = false;
+            let mut has_subtasks = false;
             let key = if s.kind == Kind::Task {
                 let t = &doc.tasks[doc
                     .tasks
                     .binary_search_by_key(&line, |t| t.line)
                     .map_err(|_| "Missing task")?];
                 marker = Some(t.marker);
+                delete_on_completion = t.delete_on_completion;
+                has_subtasks = t.child_count != 0;
                 // Include exact indentation, bullet, spacing, tags and dates.
                 let pattern = format!("[{}]", t.marker);
                 hash(&first.replacen(&pattern, "[]", 1))
@@ -96,6 +104,8 @@ impl Snapshot {
                 content: catalog.hash(s),
                 key,
                 marker,
+                delete_on_completion,
+                has_subtasks,
                 members: Vec::new(),
                 context,
             });

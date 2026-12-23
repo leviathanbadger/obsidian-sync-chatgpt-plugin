@@ -18,6 +18,21 @@ struct Compiler<'a> {
 }
 type Address = (Option<usize>, Option<String>);
 
+// Both explicit and completion-triggered deletions need an exact subtree
+// confirmation. Resolver::resolve checks the hash on both sides of a rebase.
+fn remove_task(id: String, target: &Selector, node: &Node) -> Result<Operation> {
+    if target.content_hash.is_none() {
+        return Err(
+            "Task removal, including delete on completion, requires target.content_hash from list_blocks or list_tasks",
+        );
+    }
+    Ok(Operation::RemoveTask {
+        id,
+        line: node.line,
+        expected_end_line: node.end,
+    })
+}
+
 #[derive(Default)]
 struct Place {
     heading_line: Option<usize>,
@@ -535,15 +550,8 @@ impl<'a> Compiler<'a> {
                 }
             }
             RemoveTask { id, target } => {
-                if target.content_hash.is_none() {
-                    return Err("Confirm removal with target.content_hash");
-                }
                 let node = self.resolve(None, &target, Kind::Task, true, "target")?.1;
-                Operation::RemoveTask {
-                    id,
-                    line: node.line,
-                    expected_end_line: node.end,
-                }
+                remove_task(id, &target, node)?
             }
             UpdateTask {
                 id,
@@ -557,6 +565,26 @@ impl<'a> Compiler<'a> {
                     self.resolve(None, &target, Kind::Task, position.is_some(), "target")?;
                 if marker.is_some() && old.marker != expected_marker {
                     return Err("Incorrect expected_marker for original task");
+                }
+                let sets_delete = text
+                    .as_deref()
+                    .is_some_and(obsidian_markdown::deletes_on_completion);
+                if sets_delete && matches!(old.marker, Some('x' | 'X')) && !old.delete_on_completion
+                {
+                    return Err(crate::guard::COMPLETED_DELETE);
+                }
+                if matches!(marker, Some('x' | 'X'))
+                    && !matches!(old.marker, Some('x' | 'X'))
+                    && (new.delete_on_completion || sets_delete)
+                {
+                    if new.has_subtasks {
+                        return Err(
+                            "Cannot complete a delete-on-completion task with subtasks. Move or remove the subtasks first",
+                        );
+                    }
+                    // Never treat a destructive update as a converged marker
+                    // edit. Emit the removal before conflict detection and grouping.
+                    return remove_task(id, &target, new);
                 }
                 // The resolver already checked the unchanged shallow text
                 // and any explicit subtree hash. A text-only edit preserves

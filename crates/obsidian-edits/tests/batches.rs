@@ -11,6 +11,23 @@ fn plan(text: &str, ops: Value) -> Result<(Preview, String)> {
 }
 
 #[test]
+fn pinned_marker_batches_and_undo_cannot_bypass_delete_confirmation() {
+    let text = "- [ ] A 🏁 delete\n- [ ] B\n";
+    let ops = json!([
+        {"id":"a","op":"update_task","line":1,"expected_marker":" ","marker":"x"},
+        {"id":"b","op":"update_task","line":2,"expected_marker":" ","marker":"x"}
+    ]);
+    assert!(matches!(plan(text,ops), Err(e) if e.contains("content_hash")));
+    let restore = |before: &str, after: &str| {
+        obsidian_edits::validate_restore(before, after, |_| Ok(()), |_| Ok(()))
+    };
+    let legacy = "- [x] A 🏁 delete\n";
+    assert!(restore(text, legacy).is_err());
+    assert!(restore(legacy, &format!("Intro\n\n{legacy}")).is_ok());
+    assert!(restore(legacy, &legacy.repeat(2)).is_err());
+}
+
+#[test]
 fn completion_of_a_parent_and_child_keeps_other_lines_out_of_review() {
     let text = "## Plan\r\n- [ ] Café\r\n\t- [⭐] Tea\r\n- [ ] Other\r\n";
     let (preview, after) = plan(

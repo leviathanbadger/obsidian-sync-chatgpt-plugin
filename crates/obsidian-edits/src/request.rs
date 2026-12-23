@@ -177,6 +177,7 @@ pub enum Edit {
         separator: Option<Selector>,
     },
     /// Insert in the specified list, section, root or parent task. Defaults to last.
+    /// A task with 🏁 delete or [onCompletion:: delete] cannot start completed.
     CreateTask {
         id: String,
         text: String,
@@ -193,6 +194,9 @@ pub enum Edit {
         position: Option<Placement>,
     },
     /// Replace the first-line body, change marker with expected_marker, or reorder within the list.
+    /// Completing (x or X) a task with 🏁 delete or [onCompletion:: delete] removes it.
+    /// Include target.content_hash as for remove_task. Move or remove subtasks first.
+    /// Do not add delete on completion to an already completed task.
     UpdateTask {
         id: String,
         target: Selector,

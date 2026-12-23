@@ -9,6 +9,8 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::collections::BTreeSet;
 
 const DENIED: &str = "Edit touches protected Markdown, a template or executable content";
+pub(crate) const COMPLETED_DELETE: &str =
+    "Cannot set delete on completion on an already completed task";
 
 pub(crate) fn protected(
     doc: &Document,
@@ -23,6 +25,7 @@ pub(crate) fn protected(
 // get an exception for executable content nested inside those structures.
 pub(crate) struct Regions {
     rows: Vec<(usize, String)>,
+    completed_delete: BTreeSet<usize>,
 }
 
 impl Regions {
@@ -35,11 +38,27 @@ impl Regions {
             .filter(|row| ids.contains(&row.id))
             .map(|row| (row.id, row.text.clone()))
             .collect();
-        Ok(Self { rows })
+        // Grandfather existing malformed tasks by row identity. This covers
+        // list insertion, copied descendants and grouped edits as well.
+        let completed_delete = input
+            .note
+            .tasks
+            .iter()
+            .filter(|t| t.delete_on_completion && matches!(t.marker, 'x' | 'X'))
+            .map(|t| input.doc.id(t.line))
+            .collect();
+        Ok(Self {
+            rows,
+            completed_delete,
+        })
     }
 
     pub fn verify(&self, input: &Input) -> Result<()> {
-        if self.rows != Self::capture(input)?.rows {
+        let next = Self::capture(input)?;
+        if !next.completed_delete.is_subset(&self.completed_delete) {
+            return Err(COMPLETED_DELETE);
+        }
+        if self.rows != next.rows {
             return Err(DENIED);
         }
         Ok(())
@@ -73,6 +92,22 @@ pub fn validate_restore(
     let new = Input::parse(after)?;
     let a = Regions::capture(&old)?;
     let b = Regions::capture(&new)?;
+    // Undo can shift line numbers. Match existing exceptions by exact row
+    // text and multiplicity, since there are no stable IDs across snapshots.
+    if !b.completed_delete.is_empty() {
+        let mut existing = std::collections::BTreeMap::new();
+        for line in a.completed_delete {
+            *existing
+                .entry(&old.doc.rows[line - 1].text)
+                .or_insert(0usize) += 1;
+        }
+        for line in b.completed_delete {
+            let count = existing
+                .get_mut(&new.doc.rows[line - 1].text)
+                .ok_or(COMPLETED_DELETE)?;
+            *count = count.checked_sub(1).ok_or(COMPLETED_DELETE)?;
+        }
+    }
     if a.rows
         .iter()
         .map(|(_, s)| s)
