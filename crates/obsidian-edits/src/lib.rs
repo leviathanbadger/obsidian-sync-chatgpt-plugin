@@ -10,6 +10,7 @@ mod metadata;
 mod patch;
 mod placement;
 pub mod request;
+mod runs;
 mod sections;
 pub mod snapshot;
 mod types;
@@ -69,11 +70,11 @@ impl Batch {
         levels: &[u8],
     ) -> Result<(Preview, String)> {
         self.validate()?;
-        self.plan_validated(before, sources, levels)
+        self.plan_validated::<true>(before, sources, levels)
     }
 
     // Keep the public request bounds separate from the measured planner.
-    fn plan_validated(
+    fn plan_validated<const GROUP: bool>(
         &self,
         before: &str,
         sources: &BTreeMap<String, String>,
@@ -98,7 +99,23 @@ impl Batch {
         let conflicts = self.conflicts(&current);
         let mut outcomes = vec![];
         let mut new_sections = vec![];
-        for op in &self.operations {
+        let mut serial_until = 0;
+        for (i, op) in self.operations.iter().enumerate() {
+            if i < outcomes.len() {
+                continue;
+            }
+            if GROUP
+                && i >= serial_until
+                && let Some(run) = runs::Run::prefix(&self.operations[i..], &conflicts)
+            {
+                // Never retry a failed group one suffix at a time. Replay its
+                // operations normally for exact errors and best-effort skips.
+                serial_until = i + run.len();
+                if let Ok(next) = run.apply(&current, &mut targets, &mut outcomes) {
+                    current = next;
+                    continue;
+                }
+            }
             if let Operation::Skipped { id, reason, .. } = op {
                 if self.failure_policy != Policy::BestEffort {
                     return Err("Unresolved operation");
@@ -120,7 +137,7 @@ impl Batch {
             };
             let (status, reason) = match attempt {
                 Ok((next, id)) => {
-                    let unchanged = next.doc.render() == current.doc.render();
+                    let unchanged = next.doc.same_text(&current.doc);
                     if !unchanged && matches!(op, Operation::EnsureSection { .. }) {
                         new_sections.push((outcomes.len(), id.unwrap()));
                     }

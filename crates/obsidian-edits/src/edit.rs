@@ -24,7 +24,25 @@ impl Input {
     }
 }
 
-fn replace_body(
+pub(crate) fn new_task(
+    doc: &mut Document,
+    owners: &mut Owners,
+    place: &Place,
+    text: &str,
+    marker: Option<char>,
+) -> Result<Row> {
+    check_text(text)?;
+    let c = marker.unwrap_or(' ');
+    if c.is_control() {
+        return Err("Invalid checkbox marker");
+    }
+    let row = doc.allocate(format!("{}{} [{c}] {text}", place.indent, place.bullet));
+    inert(&row.text)?;
+    owners.insert(row.id, Owner::Task(place.heading, place.parent));
+    Ok(row)
+}
+
+pub(crate) fn replace_body(
     doc: &mut Document,
     note: &Structure,
     line: usize,
@@ -136,6 +154,11 @@ pub fn apply(
     levels: &[u8],
 ) -> Result<(Input, Option<usize>)> {
     use Operation::*;
+    match op {
+        Metadata { action, .. } => return crate::metadata::apply(input, action),
+        Block { id, action } => return crate::blocks::apply(input, targets, id, action),
+        _ => {}
+    }
     let note = &input.note;
     let mut doc = input.doc.clone();
     let mut owners = input.owners.clone();
@@ -148,8 +171,7 @@ pub fn apply(
     };
     let mut removed = false;
     let id = match op {
-        Metadata { action, .. } => return crate::metadata::apply(input, action),
-        Block { id, action } => return crate::blocks::apply(input, targets, id, action),
+        Metadata { .. } | Block { .. } => unreachable!(),
         Skipped { .. } => return Err("Unresolved operation"),
         Patch {
             start_line,
@@ -280,16 +302,7 @@ pub fn apply(
             let mut place = selector.locate(&doc, note, targets, id)?;
             let rows = match op {
                 CreateTask { text, marker, .. } => {
-                    check_text(text)?;
-                    let c = marker.unwrap_or(' ');
-                    if c.is_control() {
-                        return Err("Invalid checkbox marker");
-                    }
-                    let row =
-                        doc.allocate(format!("{}{} [{c}] {text}", place.indent, place.bullet));
-                    inert(&row.text)?;
-                    owners.insert(id, Owner::Task(place.heading, place.parent));
-                    vec![row]
+                    vec![new_task(&mut doc, &mut owners, &place, text, *marker)?]
                 }
                 CopyTask { source, line, .. } => {
                     let other = sources.get(source).ok_or("Unknown source alias")?;
@@ -388,28 +401,31 @@ pub fn apply(
             *line
         }
     };
+    let next = finish(input, doc, owners, matches!(op, Patch { .. }))?;
+    if !removed {
+        targets.refs.insert(op.id().into(), id);
+    }
+    Ok((next, (!removed).then_some(id)))
+}
+
+pub(crate) fn finish(input: &Input, doc: Document, owners: Owners, patch: bool) -> Result<Input> {
+    let note = &input.note;
     let text = doc.render();
     if text.len() > MAX_NOTE || doc.rows.len() > 16384 {
         return Err("Edited note exceeds size limit");
     }
     let parsed = Structure::parse(&text);
-    if matches!(op, Patch { .. }) {
+    if patch {
         crate::patch::verify(&input.doc, note, &doc, &parsed, &text)?;
     }
     if parsed.body_start != note.body_start || doc.owners(&parsed)? != owners {
         return Err("Edit would change Markdown structure or unrelated ownership");
     }
-    if !removed {
-        targets.refs.insert(op.id().into(), id);
-    }
-    Ok((
-        Input {
-            doc,
-            note: parsed,
-            owners,
-        },
-        (!removed).then_some(id),
-    ))
+    Ok(Input {
+        doc,
+        note: parsed,
+        owners,
+    })
 }
 
 fn detach(doc: &mut Document, start: usize, end: usize, at: &mut usize) -> Result<Vec<Row>> {

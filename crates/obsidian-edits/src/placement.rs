@@ -50,6 +50,7 @@ pub struct Place {
     pub parent: Option<usize>,
 }
 
+#[derive(PartialEq)]
 pub struct Selector<'a> {
     pub heading_line: Option<usize>,
     pub section_ref: Option<&'a str>,

@@ -35,7 +35,7 @@ fn note(kib: usize) -> String {
     }
     text
 }
-fn batch(text: &str, n: usize, case: &str) -> Batch {
+pub(super) fn batch(text: &str, n: usize, case: &str) -> Batch {
     let operations = (0..n)
         .map(|i| {
             let id = format!("op{i}");
@@ -166,7 +166,7 @@ fn synthetic_edits() {
             }
             let run = || {
                 batch
-                    .plan_validated(black_box(&text), &BTreeMap::new(), &[2, 3, 4, 5, 6])
+                    .plan_validated::<true>(black_box(&text), &BTreeMap::new(), &[2, 3, 4, 5, 6])
                     .unwrap()
             };
             let (preview, after) = run();

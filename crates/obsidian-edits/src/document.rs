@@ -73,12 +73,42 @@ impl Document {
         }
         text
     }
+    // Row IDs track identity, not bytes. A planner never changes the BOM,
+    // newline convention or trailing newline of a document.
+    pub fn same_text(&self, other: &Self) -> bool {
+        if self.rows.is_empty() || other.rows.is_empty() {
+            return self.render() == other.render();
+        }
+        self.rows
+            .iter()
+            .map(|r| &r.text)
+            .eq(other.rows.iter().map(|r| &r.text))
+    }
+
+    pub fn header(&self, count: usize) -> Self {
+        Self {
+            rows: self.rows[..count].to_vec(),
+            next: self.next,
+            newline: self.newline,
+            trailing: count < self.rows.len() || self.trailing,
+            bom: self.bom,
+        }
+    }
+
+    pub fn restore_body(&mut self, original: &Self, count: usize) {
+        self.rows.extend_from_slice(&original.rows[count..]);
+        self.trailing = original.trailing;
+    }
+
     pub fn allocate(&mut self, text: String) -> Row {
         let id = self.next;
         self.next += 1;
         Row { id, text }
     }
     pub fn original(&self, id: usize) -> Result<usize> {
+        if id > 0 && self.rows.get(id - 1).is_some_and(|r| r.id == id) {
+            return Ok(id);
+        }
         self.rows
             .iter()
             .position(|row| row.id == id)
