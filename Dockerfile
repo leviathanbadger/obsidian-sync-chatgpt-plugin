@@ -1,3 +1,4 @@
+ARG HEADLESS_IMAGE=obsidian-mcp-headless:local
 FROM rust:1-slim-bookworm AS build
 WORKDIR /app
 COPY Cargo.toml Cargo.lock config.example.yaml ./
@@ -8,6 +9,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo test --workspace --locked --release && \
     cargo build --locked --release -p obsidian-mcp && \
     cp target/release/obsidian-mcp /obsidian-mcp
+
+FROM build AS writer-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --locked --release -p obsidian-writer && \
+    cp target/release/obsidian-writer /obsidian-writer
+
+FROM ${HEADLESS_IMAGE} AS writer
+COPY --from=writer-build /obsidian-writer /usr/local/bin/obsidian-writer
+COPY tools/headless/author.mjs tools/headless/bootstrap.mjs /opt/
+ENTRYPOINT ["obsidian-writer"]
 
 FROM debian:bookworm-slim
 COPY --from=build /obsidian-mcp /usr/local/bin/obsidian-mcp

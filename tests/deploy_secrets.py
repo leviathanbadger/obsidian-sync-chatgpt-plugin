@@ -100,6 +100,21 @@ class DeployTest(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 deploy.main()
 
+    def test_author_requires_token_before_upgrade_and_rotation(self):
+        volume = {"name": "author-0", "persistentVolumeClaim": {"claimName": "example"}}
+        self.docs = [document("replica", remoteVaultId="example", email="example", password="secret")]
+        self.sync(HEADLESS)
+        self.calls.clear()
+        with self.assertRaisesRegex(SystemExit, "credentials-0"):
+            self.sync(HEADLESS, volume)
+        self.assertFalse(any(cmd[0] == "apply" for cmd, _ in self.calls))
+        self.docs = [document("replica", remoteVaultId="example", authToken="rotated")]
+        self.sync(HEADLESS, volume)
+        self.path.unlink()
+        self.external = b"remoteVaultId"
+        with self.assertRaisesRegex(SystemExit, "credentials-0"):
+            self.sync(HEADLESS, volume)
+
     def test_invalid_document_stops_before_any_write(self):
         for bad in [document("unused", apiKey="REPLACE_ME"), document("unused", apiKey=""),
                     document("custom", apiKey="duplicate"), dict(self.docs[1], kind="ConfigMap"),

@@ -51,6 +51,7 @@ gemini:
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local
 headlessImage: obsidian-mcp-headless:local
+writerImage: obsidian-mcp-writer:local
 
 # Private Redis socket shared with the reader. Keep the claim across upgrades.
 redis:
@@ -69,3 +70,13 @@ redis:
 #     dailyNotes:
 #       folder: Daily Notes
 #       format: YYYY-MM-DD
+# Optional sibling of headless. Omit or disable to keep the vault read-only.
+# Requires authToken, a new private PVC and separate terminal approval.
+#   writes:
+#     enabled: false
+#     claimName: obsidian-example-author
+#     destinations: ["Plans.md"]
+#     sources: ["Archive/Ideas.md"]
+#     headingLevels: [2, 3, 4, 5, 6]
+#     allowPatches: false
+#     verificationWaitSeconds: 60

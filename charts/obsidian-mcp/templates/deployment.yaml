@@ -26,6 +26,10 @@ timeoutSeconds: 3
 {{- if .videoMetadata }}{{ $youtube = true }}{{ end }}
 {{- if .imageAnalysis }}{{ $analysis = true }}{{ end }}
 {{- if .remoteImages }}{{ $remote = true }}{{ end }}
+{{- if and .writes .writes.enabled }}
+{{- if hasKey $claims .writes.claimName }}{{ fail "Each author needs a distinct private claim" }}{{ end }}
+{{- $_ := set $claims .writes.claimName true }}
+{{- end }}
 {{- with .headless }}
 {{- if or (hasKey $claims .claimName) (hasKey $secrets .secretName) }}
 {{- fail "Each Headless vault needs a distinct private claim and Secret" }}
@@ -89,6 +93,9 @@ spec:
       initContainers:
         {{- range $i, $vault := .Values.vaults }}
         {{- if $vault.headless }}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        - {{ include "obsidian-mcp.writer" (dict "role" "prepare" "index" $i "vault" $vault "image" $.Values.writerImage) | indent 10 | trim }}
+        {{- end }}
         - name: headless-{{ $i }}
           image: {{ $.Values.headlessImage | quote }}
           imagePullPolicy: Never
@@ -145,6 +152,13 @@ spec:
         {{- end }}
         {{- end }}
       containers:
+        {{- range $i, $vault := .Values.vaults }}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        {{- range $role := list "author" "planner" }}
+        - {{ include "obsidian-mcp.writer" (dict "role" $role "index" $i "vault" $vault "image" $.Values.writerImage) | indent 10 | trim }}
+        {{- end }}
+        {{- end }}
+        {{- end }}
         - name: reader
           image: {{ .Values.image | quote }}
           imagePullPolicy: Never
@@ -325,6 +339,13 @@ spec:
         - name: vault-{{ $i }}
           {{- if $vault.headless }}
           emptyDir: {}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        - name: author-{{ $i }}
+          persistentVolumeClaim:
+            claimName: {{ $vault.writes.claimName | quote }}
+        - name: author-tmp-{{ $i }}
+          emptyDir: {}
+        {{- end }}
         - name: tmp-{{ $i }}
           emptyDir: {}
         - name: private-{{ $i }}

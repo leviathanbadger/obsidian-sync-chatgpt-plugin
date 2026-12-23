@@ -149,6 +149,24 @@ def validate_chart(cli, vaults):
 
     first, second = vaults
     assert render(vaults) == 0
+    writes = {"enabled": True, "claimName": "private-author", "destinations": ["Plans.md"]}
+    def writer_manifest(policy):
+        return subprocess.check_output(
+            [cli, "template", "fixture", deploy.CHART, "-f", "-"], text=True,
+            input=json.dumps({"vaults": [dict(first, writes=policy), second]}))
+    assert "name: author-0" not in writer_manifest({"enabled": False})
+    manifest = writer_manifest(writes)
+    assert "writes:" in manifest and "name: author-0" in manifest
+    planner = manifest.split("- name: planner-0", 1)[1].split("- name: reader", 1)[0]
+    assert "/credentials" not in planner and "subPath: journal" in planner
+    assert "subPath: replica" in planner and "readOnly: true" in planner.split("subPath: replica")[1]
+    assert render([dict(desktop[0], writes=writes)]) != 0
+    for extra in [{"claimName": first["headless"]["claimName"]}, {"claimName": "fixture-redis"},
+                  {"destinations": []}, {"headingLevels": [3, 2]}, {"autoApprove": True},
+                  {"verificationWaitSeconds": 121}] + [
+                      {"destinations": [path]} for path in
+                      ["../Note.md", ".obsidian/x.md", "/Note.md", "Templates/Note.md", "AUX.md", "a/b/../note.md"]]:
+        assert render([dict(first, writes={**writes, **extra})]) != 0, extra
     videos = [dict(first, videoMetadata=["youtube"]), second]
     assert render(videos) == 0
     assert render(videos, redis={"enabled": False}) != 0

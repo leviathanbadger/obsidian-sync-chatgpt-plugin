@@ -49,6 +49,7 @@
       }
     },
     "headlessImage": { "type": "string", "minLength": 1 },
+    "writerImage": { "type": "string", "minLength": 1 },
     "redis": {
       "type": "object",
       "additionalProperties": false,
@@ -148,6 +149,25 @@
                 "minimum": 1,
                 "maximum": 4096
               }
+            }
+          },
+          "writes": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["enabled"],
+            "if": { "properties": { "enabled": { "const": true } } },
+            "then": { "required": ["claimName", "destinations"] },
+            "properties": {
+              "enabled": { "type": "boolean" },
+              "claimName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" },
+              "destinations": { "type": "array", "uniqueItems": true, "minItems": 1,
+                "items": { "type": "string", "pattern": "^[^./].*\\.[mM][dD]$" } },
+              "sources": { "type": "array", "uniqueItems": true,
+                "items": { "type": "string", "pattern": "^[^./].*\\.[mM][dD]$" } },
+              "allowPatches": { "type": "boolean" },
+              "verificationWaitSeconds": { "type": "integer", "minimum": 0, "maximum": 120 },
+              "headingLevels": { "type": "array", "uniqueItems": true, "maxItems": 6,
+                "items": { "type": "integer", "minimum": 1, "maximum": 6 } }
             }
           },
           "headless": {

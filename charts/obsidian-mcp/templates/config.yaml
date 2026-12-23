@@ -14,8 +14,27 @@ data:
     {{- $videos := dict }}
     {{- $gemini := dict }}
     {{- $remote := dict }}
+    {{- $writes := dict }}
     {{- range .Values.vaults }}
     {{- $namesToCheck := list .name }}
+    {{- if .writes }}
+    {{- if not .headless }}{{ fail "Writes require a Headless vault" }}{{ end }}
+    {{- if .writes.enabled }}
+    {{- if not (and .writes.claimName .writes.destinations) }}{{ fail "Writes require a separate author claim and exact destinations" }}{{ end }}
+    {{- $level := 0 }}
+    {{- range .writes.headingLevels }}
+    {{- if le (int .) $level }}{{ fail "headingLevels must be strictly increasing" }}{{ end }}
+    {{- $level = int . }}
+    {{- end }}
+    {{- range concat .writes.destinations (default (list) .writes.sources) }}
+    {{- if or (ne . (clean .)) (hasPrefix "/" .) (regexMatch `(?i)(^|/)(templates|templater|scripts|plugins)/` .) }}
+    {{- fail "Use exact portable Markdown paths outside scripts and templates" }}
+    {{- end }}
+    {{- $namesToCheck = concat $namesToCheck (splitList "/" .) }}
+    {{- end }}
+    {{- $_ := set $writes .name (omit .writes "claimName") }}
+    {{- end }}
+    {{- end }}
     {{- with .hostPath }}
     {{- if or (eq (clean .) "/") (ne (clean .) (trimSuffix "/" .)) (regexMatch `[\\\p{Cc}]` .) }}
     {{- fail "Use a normalized absolute hostPath to a dedicated vault directory" }}
@@ -55,6 +74,9 @@ data:
       - {{ .name | quote }}
     {{- end }}
     headless: {{ $headless | toJson }}
+    {{- if $writes }}
+    writes: {{ $writes | toJson }}
+    {{- end }}
     {{- if $remote }}
     remoteImages: {{ $remote | toJson }}
     {{- end }}

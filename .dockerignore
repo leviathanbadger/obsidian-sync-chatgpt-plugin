@@ -6,3 +6,5 @@
 !apps/**/*.rs
 !crates/**/Cargo.toml
 !crates/**/*.rs
+!tools/headless/author.mjs
+!tools/headless/bootstrap.mjs

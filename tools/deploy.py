@@ -100,6 +100,8 @@ def local_secrets():
 
 
 def check_mounts(volumes, entries):
+    authors = {v["name"].removeprefix("author-") for v in volumes
+               if v["name"].startswith("author-") and "persistentVolumeClaim" in v}
     for volume in volumes:
         secret = volume.get("secret")
         if not secret or secret.get("optional"):
@@ -108,6 +110,8 @@ def check_mounts(volumes, entries):
         required = {item["key"] for item in secret.get("items", [])}
         if label.startswith("credentials-"):
             required.add("remoteVaultId")
+            if label.removeprefix("credentials-") in authors:
+                required.add("authToken")
         if name in entries:
             keys = {k for k, value in entries[name].items() if value}
             if label.startswith("credentials-") and "authToken" not in keys:
@@ -146,9 +150,9 @@ def sync_secrets(volumes):
     print(f"Synced {len(items)} Secrets in mcp.")
 
 
-def build(name, path):
+def build(name, path, *options):
     tag = name + ":local"
-    subprocess.run([*DOCKER, "build", "-t", tag, path], check=True)
+    subprocess.run([*DOCKER, "build", "-t", tag, *options, path], check=True)
     digest = subprocess.check_output(
         [*DOCKER, "image", "inspect", "--format", "{{.Id}}", tag], text=True
     ).strip()
@@ -186,6 +190,10 @@ def main():
     if pod.get("initContainers"):
         worker = build("obsidian-mcp-headless", ROOT / "tools/headless")
         extra = ["--set-string", f"headlessImage={worker}"]
+        if any(c["name"].startswith("author-") for c in pod["containers"]):
+            writer = build("obsidian-mcp-writer", ROOT, "--target", "writer",
+                           "--build-arg", f"HEADLESS_IMAGE={worker}")
+            extra += ["--set-string", f"writerImage={writer}"]
     image = build("obsidian-mcp", ROOT)
     subprocess.run([
         cli, "upgrade", "--install", "obsidian-mcp", CHART,
