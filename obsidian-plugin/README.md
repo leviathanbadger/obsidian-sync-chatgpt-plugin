@@ -25,7 +25,7 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
 
 ## Review queued edits on Windows
 
-Vault Companion 0.4.0 includes an optional approval inbox. Upgrade the
+Vault Companion 0.4.1 includes an optional approval inbox. Upgrade the
 [Headless author](../docs/headless-writer.md#configure-one-vault) first.
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
@@ -61,8 +61,10 @@ the planner available to the private tunnel when deployed.
    a real edit even when conditional approval rules are in simulation.
    The author may relocate
    them after an independent change. Set `writes.approval.reapproveAfterRebase`
-   to `true` to require the latest preview. **Deny** always requires the
-   current version and confirmation. A conflict can only be dismissed.
+   to `true` to require the latest preview. **Deny** and **Dismiss conflict**
+   act immediately and require the current version. The inbox closes after
+   the last decision when the author confirms the queue is empty. Errors
+   and uncertain outcomes keep it open for follow-up.
    Choose **All requests** or close the window to leave an edit pending.
    Once dispatched, a decision can finish even if you close the window.
 5. If the author reports a change, inspect the latest preview. If a decision

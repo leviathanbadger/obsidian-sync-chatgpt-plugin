@@ -280,6 +280,14 @@ export class Author {
         visible(response.error) + ". Refresh and review the current state.",
       );
     if (typeof response.result?.status !== "string") throw new Error(uncertain);
-    return outcome(response.result.status, response.result.transfer?.state);
+    const { status: result, transfer } = response.result;
+    return {
+      message: outcome(result, transfer?.state),
+      completed:
+        result === "denied" ||
+        result === "unchanged" ||
+        (result === "saved_locally" &&
+          ["published", "verified", "reconciled"].includes(transfer?.state)),
+    };
   }
 }

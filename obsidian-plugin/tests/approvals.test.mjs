@@ -38,10 +38,9 @@ test("Approval requests only use the selected author and send decisions over std
     return wrap({ status: "saved_locally", transfer: { state: "published" } });
   });
   assert.deepEqual(await author.list(), [row]);
-  assert.match(
-    await author.decide(row, "approve"),
-    /verification is still pending/,
-  );
+  const result = await author.decide(row, "approve");
+  assert.match(result.message, /verification is still pending/);
+  assert.equal(result.completed, true);
   assert.deepEqual(sent, [
     { kind: "list" },
     { ...version, kind: "decide", decision: "approve" },
@@ -52,6 +51,27 @@ test("Approval requests only use the selected author and send decisions over std
   author.close();
   await assert.rejects(author.decide(version, "deny"));
   assert.equal(sent.length, 2);
+});
+
+test("Only settled decisions permit the inbox to close", async () => {
+  for (const [status, state, completed] of [
+    ["denied", undefined, true],
+    ["unchanged", undefined, true],
+    ["saved_locally", "verified", true],
+    ["saved_locally", "uncertain", false],
+    ["saved_locally", undefined, false],
+    ["recovery_required", undefined, false],
+    ["conflicted", undefined, false],
+  ]) {
+    const author = new Author(vault, async (args) =>
+      args[0] === "get" ? containers : wrap({ status, transfer: { state } }),
+    );
+    const result = await author.decide(
+      row,
+      status === "denied" ? "deny" : "approve",
+    );
+    assert.equal(result.completed, completed, status);
+  }
 });
 
 test("Fail closed on ambiguous, unsafe and stale bindings", async () => {
@@ -231,7 +251,7 @@ test("Context requires exact local bytes, valid boundaries, both revisions and a
   assert.equal(await localContext(app, detail), undefined);
 });
 
-test("A single review opens directly, shows inert context, and publishes only once from the reviewed version", async (t) => {
+async function reviewFixture(t) {
   const buttons = new Map(),
     text = [];
   const el = {
@@ -264,6 +284,7 @@ test("A single review opens directly, shows inert context, and publishes only on
   globalThis.document = { hasFocus: () => true };
   globalThis.fixture = { buttons, el };
   t.after(() => {
+    owner.close();
     delete globalThis.window;
     delete globalThis.document;
     delete globalThis.fixture;
@@ -303,7 +324,10 @@ test("A single review opens directly, shows inert context, and publishes only on
     inspect: async () => ({ path: row.path, receipt, media_warning: true }),
     decide: async (r, d) => {
       decisions.push([r, d]);
-      return "Published";
+      return {
+        message: d === "approve" ? "Published" : "Denied",
+        completed: true,
+      };
     },
     close() {},
   };
@@ -326,6 +350,33 @@ test("A single review opens directly, shows inert context, and publishes only on
   };
   const owner = new Approvals(app, author, el);
   const tick = () => new Promise((resolve) => setImmediate(resolve));
+  return {
+    owner,
+    author,
+    receipt,
+    tick,
+    buttons,
+    text,
+    decisions,
+    setLocal: (value) => {
+      local = value;
+    },
+    original: local,
+  };
+}
+
+test("A single review opens directly, shows inert context, and publishes only once from the reviewed version", async (t) => {
+  const {
+    owner,
+    author,
+    receipt,
+    tick,
+    buttons,
+    text,
+    decisions,
+    setLocal,
+    original,
+  } = await reviewFixture(t);
   owner.open();
   await tick();
   assert.ok(!buttons.has("Review"));
@@ -354,18 +405,17 @@ test("A single review opens directly, shows inert context, and publishes only on
   buttons.get(more)();
   assert.ok(text.some((s) => s?.includes("### Family")));
   const stale = buttons.get("Accept warning and publish");
-  buttons.get("Deny")();
-  buttons.get("Cancel")();
+  buttons.get("← All requests")();
   await tick();
   stale();
   assert.deepEqual(decisions, []);
-  local = "Updated elsewhere";
+  setLocal("Updated elsewhere");
   buttons.get("Review")();
   await tick();
   assert.ok(!buttons.has("Accept warning and publish"));
   assert.ok(!buttons.has("Approve and publish"));
   assert.ok(text.some((s) => s?.includes("Cannot verify")));
-  local = prefix + p.removed + suffix;
+  setLocal(original);
   buttons.get("Reload preview")();
   await tick();
   const confirm = buttons.get("Accept warning and publish");
@@ -397,11 +447,82 @@ test("A single review opens directly, shows inert context, and publishes only on
   });
   buttons.get("Review")();
   await tick();
+  author.list = async () => [];
   buttons.get("Approve and publish")();
   await tick();
   assert.deepEqual(decisions, [
     [receipt, "approve"],
     [clean, "approve"],
   ]);
-  owner.close();
+  assert.equal(buttons.size, 0);
+  assert.ok(!text.includes("No edits need your attention."));
+});
+
+test("Deny and dismiss act once and the last review closes only after a fresh empty queue", async (t) => {
+  const { owner, author, receipt, tick, buttons, text, decisions } =
+    await reviewFixture(t);
+  owner.open();
+  await tick();
+  const deny = buttons.get("Deny");
+  const conflict = { ...receipt, status: "conflicted", proposal_id: "other" };
+  author.list = async () => [{ ...row, ...conflict }];
+  author.inspect = async () => ({
+    path: row.path,
+    receipt: conflict,
+    media_warning: false,
+  });
+  deny();
+  deny();
+  await tick();
+  assert.deepEqual(decisions, [[receipt, "deny"]]);
+  assert.ok(buttons.has("Review"));
+  buttons.get("Review")();
+  await tick();
+  let finish;
+  author.list = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  buttons.get("Dismiss conflict")();
+  await tick();
+  assert.deepEqual(decisions, [
+    [receipt, "deny"],
+    [conflict, "deny"],
+  ]);
+  assert.ok(owner.dialog);
+  finish([]);
+  await tick();
+  assert.equal(owner.dialog, undefined);
+  assert.ok(!text.includes("No edits need your attention."));
+  author.list = async () => [];
+  owner.open();
+  await tick();
+  assert.ok(buttons.has("Check last decision"));
+  assert.ok(text.includes("No edits need your attention."));
+});
+
+test("A failed refresh or an uncertain decision keeps the inbox open", async (t) => {
+  const { owner, author, tick, buttons, text } = await reviewFixture(t);
+  owner.open();
+  await tick();
+  author.list = async () => {
+    throw new Error("Offline");
+  };
+  buttons.get("Deny")();
+  await tick();
+  assert.ok(text.includes("Offline"));
+  assert.ok(buttons.has("Check last decision"));
+  author.list = async () => [row];
+  buttons.get("Refresh")();
+  await tick();
+  buttons.get("Review")();
+  await tick();
+  author.list = async () => [];
+  author.decide = async () => {
+    throw new Error("Unknown outcome");
+  };
+  buttons.get("Deny")();
+  await tick();
+  assert.ok(text.includes("Unknown outcome"));
+  assert.ok(buttons.has("Check last decision"));
 });

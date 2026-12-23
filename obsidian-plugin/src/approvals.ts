@@ -54,23 +54,24 @@ export class Approvals {
   }
   poll() {
     if (this.closed || this.busy) return;
-    return (this.polling ??= this.author
-      .list()
-      .then((rows) => {
-        if (this.closed || this.busy) return;
-        this.bar.setText("Edits · " + rows.length);
-        this.bar.toggleClass("vc-pending", !!rows.length);
-        this.alerts.update(rows, document.hasFocus());
-        this.dialog?.queue(rows);
-      })
-      .catch((e) => {
-        if (this.closed || this.busy) return;
-        this.bar.setText("Edits · offline");
-        this.dialog?.queue([], errorText(e));
-      })
-      .finally(() => {
-        this.polling = undefined;
-      }));
+    return (this.polling ??= this.refreshQueue());
+  }
+  private async refreshQueue() {
+    try {
+      const rows = await this.author.list();
+      if (this.closed || this.busy) return;
+      this.bar.setText("Edits · " + rows.length);
+      this.bar.toggleClass("vc-pending", !!rows.length);
+      this.alerts.update(rows, document.hasFocus());
+      this.dialog?.queue(rows);
+    } catch (e) {
+      if (this.closed || this.busy) return;
+      this.bar.setText("Edits · offline");
+      this.dialog?.queue([], errorText(e));
+    } finally {
+      // A dialog opening after delivery needs a new poll, even in the same tick.
+      this.polling = undefined;
+    }
   }
   get deciding() {
     return this.busy;
@@ -79,19 +80,19 @@ export class Approvals {
     if (this.busy || this.closed) return;
     this.busy = true;
     this.dialog?.waiting();
-    let result: string;
+    let result;
     try {
       await this.polling;
       result = await this.author.decide(detail.receipt, decision);
     } catch (e) {
-      result = errorText(e);
+      result = { message: errorText(e), completed: false };
     }
     this.busy = false;
     if (this.closed) return;
-    this.last = { id: detail.receipt.proposal_id, message: result };
-    new Notice(result, 12000);
-    this.dialog?.finished();
-    void this.poll();
+    this.last = { id: detail.receipt.proposal_id, message: result.message };
+    new Notice(result.message, 12000);
+    if (this.dialog) this.dialog.finished(result.completed);
+    else void this.poll();
   }
 }
 
@@ -255,6 +256,7 @@ class Inbox extends Modal {
   private generation = 0;
   private listing = true;
   private initial = true;
+  private closeIfEmpty = false;
 
   constructor(
     private owner: Approvals,
@@ -287,11 +289,19 @@ class Inbox extends Modal {
       "Waiting for the author. Closing this window will not cancel the decision.",
     );
   }
-  finished() {
+  finished(completed: boolean) {
+    this.closeIfEmpty = completed;
     this.list();
   }
   queue(rows: Pending[], error?: string) {
     if (!this.listing) return;
+    // Only the fresh poll after a successful decision can dismiss the inbox.
+    const closeIfEmpty = this.closeIfEmpty;
+    this.closeIfEmpty = false;
+    if (closeIfEmpty && error === undefined && !rows.length) {
+      this.close();
+      return;
+    }
     const initial = this.initial;
     this.initial = false;
     if (
@@ -388,7 +398,9 @@ class Inbox extends Modal {
             data.receipt.status === "conflicted" ? "Dismiss conflict" : "Deny",
           )
           .onClick(() => {
-            if (this.generation === generation) this.confirmDenial(data);
+            if (this.generation !== generation) return;
+            b.setDisabled(true);
+            void this.owner.decide(data, "deny");
           }),
       );
       if (publish)
@@ -408,35 +420,5 @@ class Inbox extends Modal {
         warn(content, errorText(e));
       }
     }
-  }
-  private confirmDenial(detail: Detail) {
-    const generation = ++this.generation;
-    const el = this.contentEl;
-    el.empty();
-    el.createEl("h3", {
-      text: "Deny this proposal?",
-    });
-    el.createEl("strong", { text: visible(detail.path) });
-    meta(
-      el,
-      "Preview " +
-        detail.receipt.preview_version +
-        " · " +
-        detail.receipt.proposal_id,
-    );
-    const actions = new Setting(el);
-    actions.addButton((b) =>
-      b.setButtonText("Cancel").onClick(() => this.list()),
-    );
-    actions.addButton((b) =>
-      b
-        .setButtonText("Confirm denial")
-        .setWarning()
-        .onClick(() => {
-          if (this.generation !== generation) return;
-          b.setDisabled(true);
-          void this.owner.decide(detail, "deny");
-        }),
-    );
   }
 }

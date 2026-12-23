@@ -1,7 +1,6 @@
-const { el, buttons } = globalThis.fixture;
 export class Modal {
-  contentEl = el;
-  modalEl = el;
+  contentEl = globalThis.fixture.el;
+  modalEl = globalThis.fixture.el;
   setTitle() {}
   open() {
     this.onOpen();
@@ -29,7 +28,7 @@ export class Setting {
       },
       setDisabled() {},
       onClick(fn) {
-        buttons.set(this.label, fn);
+        globalThis.fixture.buttons.set(this.label, fn);
       },
     });
     return this;
