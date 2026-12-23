@@ -9,7 +9,14 @@ fn rebase_replaces_queued_review_without_carrying_over_approval() {
     let path = cfg.root.join("List.md");
     let changed = "Intro\n\n## Tasks\n- [ ] Temp\n";
     fs::write(&path, changed).unwrap();
+    let active = cfg.status(&old).unwrap();
+    assert_eq!(active.conflicts[0].code, "stale_input");
+    assert!(active.conflicts[0].next_step.contains("rebase_edits"));
     let next = cfg.rebase(&old, "new".into()).unwrap();
+    assert_eq!(
+        cfg.status(&old).unwrap().superseded_by.as_deref(),
+        Some(next.proposal_id.as_str())
+    );
     assert!(next.resolution.rebased);
     assert_eq!(next.status, Status::Preview);
     assert_eq!(cfg.status(&old).unwrap().status, Status::Superseded);
@@ -305,4 +312,31 @@ fn deletion_conflict_copy_and_wrong_note_do_not_confirm_a_save() {
     assert!(result.sync_observation.unwrap().remote_revision.is_none());
     let next = cfg.undo(&id, "unavailable".into()).unwrap();
     assert!(cfg.submit(&next.proposal_id).is_err());
+}
+#[test]
+fn a_backup_without_save_intent_cannot_confirm_a_mutation_on_retry() {
+    let (_base, cfg) = fixture();
+    let id = saved(&cfg);
+    interrupt(&cfg, &id, "awaiting_approval");
+    for _ in 0..2 {
+        assert_eq!(cfg.recover().unwrap()[0].status, Status::RecoveryRequired);
+    }
+    fs::write(cfg.root.join("List.md"), "## Tasks\n- [ ] Temp\n").unwrap();
+    assert_eq!(cfg.recover().unwrap()[0].status, Status::OriginalIntact);
+}
+
+#[test]
+fn interrupted_supersession_needs_an_idempotent_retry() {
+    let (_base, cfg) = fixture();
+    let old = cfg.preview(request(&cfg)).unwrap().proposal_id;
+    let parent = cfg
+        .state
+        .join(format!("request-{}.json", old.split_once('.').unwrap().0));
+    let original = fs::read(&parent).unwrap();
+    let next = cfg.rebase(&old, "new".into()).unwrap().proposal_id;
+    // Simulate a crash between persisting the replacement and retiring its parent.
+    fs::write(parent, original).unwrap();
+    assert!(cfg.submit(&next).is_err());
+    assert_eq!(cfg.rebase(&old, "new".into()).unwrap().proposal_id, next);
+    assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
 }

@@ -57,6 +57,9 @@ pub enum Origin {
 pub struct Receipt {
     #[serde(default)]
     pub origin: Option<Origin>,
+    /// A replacement never inherits the original's approval.
+    #[serde(default)]
+    pub superseded_by: Option<String>,
     #[serde(default)]
     pub sync_observation: Option<sync::ObservationResult>,
     #[serde(default)]
@@ -72,6 +75,10 @@ pub struct Receipt {
 #[derive(Serialize, Deserialize)]
 struct Record {
     policy: String,
+    // Durable distinction between a crash before save intent and a
+    // potentially interrupted mutation, including on repeated recovery.
+    #[serde(default)]
+    backup_only: bool,
     digest: String,
     #[serde(default)]
     request: Option<Request>,
@@ -167,6 +174,7 @@ impl Config {
             Status::Preview | Status::Expired | Status::AwaitingApproval
         ) {
             original.receipt.status = Status::Superseded;
+            original.receipt.superseded_by = Some(next.proposal_id.clone());
             self.save(&original)?;
         }
         Ok(next)
@@ -221,6 +229,7 @@ impl Config {
         let receipt = Receipt {
             conflicts: Conflict::skipped(&plan.preview),
             origin,
+            superseded_by: None,
             sync_observation: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             status: if plan.before == plan.after {
@@ -234,6 +243,7 @@ impl Config {
         };
         let record = Record {
             policy: self.policy(),
+            backup_only: false,
             digest,
             request: Some(request),
             batch,
@@ -326,6 +336,16 @@ impl Config {
             }
             if !self.allow_offline_writes {
                 return Err("Preview-only policy");
+            }
+            // The new preview and the supersession are separate durable
+            // records. A crash between them must leave the child unqueueable.
+            if let Some(Origin::Rebase { proposal_id }) = &record.receipt.origin {
+                let parent = self.lookup(proposal_id)?.receipt;
+                if parent.status != Status::Superseded
+                    || parent.superseded_by.as_deref() != Some(id)
+                {
+                    return Err("Incomplete rebase. Retry rebase_edits with the original key");
+                }
             }
             self.check_pending(None)?;
             record.receipt.status = Status::AwaitingApproval;

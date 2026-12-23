@@ -80,13 +80,21 @@ impl Config {
         let remote_revision = remote.map(|text| content_revision(text));
         let agree =
             local.is_some() && local.as_ref() == remote && observation.conflict_copies.is_empty();
+        let already_reconciled = record.receipt.sync_observation.as_ref().is_some_and(|s| {
+            s.comparison == Comparison::Reconciled && s.local_revision == local_revision
+        });
         let comparison = if let Some(expected) = accept_revision {
-            if !record.receipt.diverged() || !agree || local_revision.as_deref() != Some(expected) {
+            if !(record.receipt.diverged() || already_reconciled)
+                || !agree
+                || local_revision.as_deref() != Some(expected)
+            {
                 return Err(
                     "Reconciliation requires a blocked save and identical verified copies at the chosen revision",
                 );
             }
             self.versions(&record)?;
+            Comparison::Reconciled
+        } else if agree && already_reconciled {
             Comparison::Reconciled
         } else if record.receipt.diverged()
             || !agree

@@ -79,7 +79,7 @@ impl Config {
     fn classify(&self, record: &Record) -> Result<Status> {
         let (before, after) = self.versions(record)?;
         let (current, _) = self.checked_destination(record)?;
-        if current == after {
+        if current == after && !record.backup_only {
             Ok(Status::SavedLocally)
         } else if current == before {
             Ok(Status::OriginalIntact)
@@ -105,6 +105,9 @@ impl Config {
                         .map_err(|_| "Cannot check backup")?)
             {
                 return Ok(());
+            }
+            if status != Status::RecoveryRequired {
+                record.backup_only = true;
             }
             let result = self.classify(&record);
             let resolved = result.unwrap_or(Status::RecoveryRequired);

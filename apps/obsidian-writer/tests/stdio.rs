@@ -196,6 +196,35 @@ fn stdio_client_can_queue_but_cannot_approve() {
         sections["structuredContent"]["preview"]["inserted"],
         "## New\n### Open tasks\n"
     );
+    let diagnostics = call(
+        50,
+        "tools/call",
+        json!({
+            "name":"check_edit_conflicts","arguments":{
+                "vault":"fixture","idempotency_key":"diagnose",
+                "destination":{"path":"List.md","revision":content_revision(text)},
+                "operations":[
+                    {"id":"a","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["One"]},
+                    {"id":"b","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["Two"]}
+                ]
+            }
+        }),
+    );
+    let issues = diagnostics["structuredContent"]["conflicts"]
+        .as_array()
+        .unwrap();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0]["operation_id"], "a");
+    assert_eq!(issues[1]["code"], "overlap");
+    let rebased = call(
+        51,
+        "tools/call",
+        json!({"name":"rebase_edits","arguments":{
+            "proposal_id":sections["structuredContent"]["proposal_id"],"idempotency_key":"sections-new"
+        }}),
+    );
+    assert_eq!(rebased["structuredContent"]["status"], "preview");
+    assert_eq!(rebased["structuredContent"]["origin"]["kind"], "rebase");
     drop(input);
     assert!(server.wait().unwrap().success());
     let review = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))

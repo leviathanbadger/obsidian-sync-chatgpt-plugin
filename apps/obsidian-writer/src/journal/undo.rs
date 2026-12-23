@@ -64,6 +64,7 @@ impl Config {
         };
         let receipt = Receipt {
             sync_observation: None,
+            superseded_by: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             origin: Some(Origin::Undo {
                 proposal_id: id.into(),
@@ -76,6 +77,7 @@ impl Config {
         };
         let record = Record {
             policy: self.policy(),
+            backup_only: false,
             digest,
             batch,
             request: None,
