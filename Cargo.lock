@@ -1415,25 +1415,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsidian-mcp"
-version = "0.1.0"
-dependencies = [
- "axum",
- "media-client",
- "obsidian-cache",
- "obsidian-images",
- "obsidian-mcp-server",
- "obsidian-search",
- "obsidian-sync",
- "obsidian-vaults",
- "obsidian-videos",
- "rmcp",
- "serde",
- "tokio",
- "yaml_serde",
-]
-
-[[package]]
 name = "obsidian-mcp-server"
 version = "0.1.0"
 dependencies = [
@@ -1462,6 +1443,25 @@ dependencies = [
  "schemars",
  "serde",
  "sha2",
+]
+
+[[package]]
+name = "obsidian-reader-mcp"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "media-client",
+ "obsidian-cache",
+ "obsidian-images",
+ "obsidian-mcp-server",
+ "obsidian-search",
+ "obsidian-sync",
+ "obsidian-vaults",
+ "obsidian-videos",
+ "rmcp",
+ "serde",
+ "tokio",
+ "yaml_serde",
 ]
 
 [[package]]
@@ -1542,7 +1542,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "obsidian-writer"
+name = "obsidian-writer-mcp"
 version = "0.1.0"
 dependencies = [
  "base64 0.23.1",

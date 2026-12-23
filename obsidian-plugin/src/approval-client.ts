@@ -206,7 +206,7 @@ export class Author {
           "-c",
           this.container,
           "--",
-          "obsidian-writer",
+          "obsidian-writer-mcp",
           "desktop-review",
           "/etc/obsidian-mcp/config.yaml",
         ],

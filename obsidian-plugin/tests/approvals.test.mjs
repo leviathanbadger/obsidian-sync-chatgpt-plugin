@@ -25,7 +25,7 @@ test("Approval requests only use the selected author and send decisions over std
       "-c",
       "author-12",
       "--",
-      "obsidian-writer",
+      "obsidian-writer-mcp",
       "desktop-review",
       "/etc/obsidian-mcp/config.yaml",
     ]);

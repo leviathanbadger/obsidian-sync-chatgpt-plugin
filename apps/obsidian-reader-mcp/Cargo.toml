@@ -1,5 +1,5 @@
 [package]
-name = "obsidian-mcp"
+name = "obsidian-reader-mcp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

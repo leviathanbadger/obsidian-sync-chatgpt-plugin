@@ -139,7 +139,7 @@ pub(super) async fn serve(
     match timeout(Duration::from_secs(5), serving).await {
         Ok(result) => result,
         Err(_) => {
-            eprintln!("obsidian-mcp: HTTP drain deadline reached");
+            eprintln!("obsidian-reader-mcp: HTTP drain deadline reached");
             Ok(())
         }
     }

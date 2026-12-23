@@ -70,7 +70,7 @@ The writer checks the journal when `serve` starts. An operator can also run
 the following command with other writer processes stopped.
 
 ```bash
-obsidian-writer recover POLICY.json
+obsidian-writer-mcp recover POLICY.json
 ```
 
 Recovery only changes the journal. It checks the private backup and recorded
@@ -113,7 +113,7 @@ eight conflict copies and 256 KiB per note. Paths must match the saved
 destination and never specify a source to open.
 
 ```bash
-obsidian-writer observe-sync POLICY.json "$id" < observation.json
+obsidian-writer-mcp observe-sync POLICY.json "$id" < observation.json
 ```
 
 `get_edit_status.sync_observation` reports the comparison, time, revisions,
@@ -128,7 +128,7 @@ conflict copies. Explicitly accept only the revision you verified. The writer
 requires the local and supplied remote contents to agree at that revision.
 
 ```bash
-obsidian-writer reconcile-sync POLICY.json "$id" "$verified_revision" < resolved.json
+obsidian-writer-mcp reconcile-sync POLICY.json "$id" "$verified_revision" < resolved.json
 ```
 
 This records reconciliation only. It never transfers a file, changes a note

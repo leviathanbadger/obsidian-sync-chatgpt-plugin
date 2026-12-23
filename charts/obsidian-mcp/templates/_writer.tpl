@@ -8,7 +8,7 @@ imagePullPolicy: Never
 {{- if eq .role "prepare" }}
 command: ["node", "/opt/author.mjs", "init"]
 {{- else if eq .role "author" }}
-command: ["obsidian-writer", "worker", "/etc/obsidian-mcp/config.yaml"]
+command: ["obsidian-writer-mcp", "worker", "/etc/obsidian-mcp/config.yaml"]
 {{- else }}
 command: ["node", "-e", "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 60000)"]
 {{- end }}

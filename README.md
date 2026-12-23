@@ -1334,8 +1334,8 @@ HTTP dependency.
 
 | Member | Responsibility |
 | --- | --- |
-| [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
-| [apps/obsidian-writer](apps/obsidian-writer/src) | Queue batches over stdio with manual or automatic approval, offline or via a dedicated Headless author. |
+| [apps/obsidian-reader-mcp](apps/obsidian-reader-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
+| [apps/obsidian-writer-mcp](apps/obsidian-writer-mcp/src) | Queue batches over stdio with manual or automatic approval, offline or via a dedicated Headless author. |
 | [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits, [section edits](docs/limited-writes.md#position-move-and-rename-sections) and [opt-in text patches](docs/limited-writes.md#exact-body-patches), then validate the resulting Markdown structure. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |

@@ -281,7 +281,7 @@ class LocalMcp(unittest.TestCase):
             self.addCleanup(link.unlink)
         log = tempfile.TemporaryFile()
         self.addCleanup(log.close)
-        process = subprocess.Popen(["target/release/obsidian-mcp"], env={"MCP_BIND_IP": "127.0.0.1"},
+        process = subprocess.Popen(["target/release/obsidian-reader-mcp"], env={"MCP_BIND_IP": "127.0.0.1"},
                                    stdout=log, stderr=subprocess.STDOUT)
 
         def stop():

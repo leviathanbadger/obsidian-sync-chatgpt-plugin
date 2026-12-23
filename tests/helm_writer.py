@@ -40,7 +40,7 @@ def main():
                     f"HEADLESS_IMAGE={headless}", "-t", "obsidian-mcp-writer:sync-test", deploy.ROOT], check=True)
     author = deploy.build("obsidian-writer-fixture", Path(__file__).parent / "writer-headless")
     policy = "/etc/obsidian-mcp/config.yaml"
-    writer = "obsidian-writer"
+    writer = "obsidian-writer-mcp"
 
     def execute(role, *args, data=None, fail=False):
         cmd = [*KUBE, "exec", *(["-i"] if data is not None else []),

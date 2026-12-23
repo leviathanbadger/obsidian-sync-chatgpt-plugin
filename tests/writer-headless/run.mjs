@@ -4,8 +4,8 @@ import assert from "node:assert/strict";
 
 const read = path => readFileSync(path,"utf8");
 const policy="/etc/obsidian-mcp/config.yaml";
-const run=(command,...args)=>execFileSync("obsidian-writer",[command,policy,...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
-const queue=(name,value)=>execFileSync("obsidian-writer",["queue",policy],{
+const run=(command,...args)=>execFileSync("obsidian-writer-mcp",[command,policy,...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
+const queue=(name,value)=>execFileSync("obsidian-writer-mcp",["queue",policy],{
   env:{...process.env,OBSIDIAN_WRITER_ROLE:"planner"},
   encoding:"utf8",stdio:["pipe","pipe","pipe"],input:JSON.stringify({
     vault:"Fixture",idempotency_key:name,destination:{path:"Plan.md",revision:run("revision","Plan.md")},
@@ -15,7 +15,7 @@ const queue=(name,value)=>execFileSync("obsidian-writer",["queue",policy],{
 }).trim();
 function approve(id,answer="APPROVE") {
   assert.match(id,/^[a-f0-9]{64}\.[-a-f0-9]{36}$/);
-  return execFileSync("script",["-qec","obsidian-writer review "+policy+" "+id,"/dev/null"],
+  return execFileSync("script",["-qec","obsidian-writer-mcp review "+policy+" "+id,"/dev/null"],
     {encoding:"utf8",input:answer+"\n",stdio:["pipe","pipe","pipe"]});
 }
 function observe() {
@@ -67,7 +67,7 @@ run("refresh");
 const manualPolicy=read(policy);
 write(policy,manualPolicy+"    approval: {mode: automatic, refreshIntervalSeconds: 0}\n");
 const automatic=queue("automatic","auto");
-const worker=spawn("obsidian-writer",["worker",policy],{stdio:"ignore"});
+const worker=spawn("obsidian-writer-mcp",["worker",policy],{stdio:"ignore"});
 try {
   for(let i=0;i<100 && !read("/tmp/remote").includes("state: auto");i++){
     await new Promise(resolve=>setTimeout(resolve,100));

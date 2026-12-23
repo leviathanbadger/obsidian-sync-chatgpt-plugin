@@ -76,7 +76,7 @@ def manifest():
 def command(container, binding):
     validate({container: binding})
     return ["kubectl", "--context", "docker-desktop", "--namespace", "mcp",
-            "exec", "-i", DEPLOYMENT, "-c", container, "--", "obsidian-writer",
+            "exec", "-i", DEPLOYMENT, "-c", container, "--", "obsidian-writer-mcp",
             "serve-tunnel", "/etc/obsidian-mcp/config.yaml", binding]
 
 

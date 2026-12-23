@@ -1,4 +1,4 @@
-"""No cluster, live credentials, tunnel or user files. Build obsidian-writer first."""
+"""No cluster, live credentials, tunnel or user files. Build obsidian-writer-mcp first."""
 import hashlib
 import json
 import os
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "tools"))
 import writer_bridge as bridge
 
-WRITER = ROOT / "target/debug" / ("obsidian-writer.exe" if os.name == "nt" else "obsidian-writer")
+WRITER = ROOT / "target/debug" / ("obsidian-writer-mcp.exe" if os.name == "nt" else "obsidian-writer-mcp")
 
 
 def planner(index, name, mode):
@@ -37,7 +37,7 @@ class WriterTest(unittest.TestCase):
         self.assertNotIn("Fixture", bridge.ROUTES.read_text())
         command = bridge.command("planner-0", self.writer.routes["planner-0"])
         self.assertEqual(command[command.index("--") + 1:-1],
-                         ["obsidian-writer", "serve-tunnel", "/etc/obsidian-mcp/config.yaml"])
+                         ["obsidian-writer-mcp", "serve-tunnel", "/etc/obsidian-mcp/config.yaml"])
         with patch.object(bridge, "exchange", return_value={}) as rpc:
             self.writer.call("apply_edits", {"vault": "Fixture Two", "proposal_id": "x"})
             rpc.assert_called_once_with("planner-2", self.writer.routes["planner-2"],

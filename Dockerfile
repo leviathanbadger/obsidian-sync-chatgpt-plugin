@@ -7,8 +7,8 @@ COPY crates ./crates
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
     cargo test --workspace --locked --release && \
-    cargo build --locked --release -p obsidian-mcp && \
-    cp target/release/obsidian-mcp /obsidian-mcp
+    cargo build --locked --release -p obsidian-reader-mcp && \
+    cp target/release/obsidian-reader-mcp /obsidian-reader-mcp
 
 FROM build AS media-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
@@ -24,15 +24,15 @@ ENTRYPOINT ["media-service"]
 FROM build AS writer-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \
-    cargo build --locked --release -p obsidian-writer && \
-    cp target/release/obsidian-writer /obsidian-writer
+    cargo build --locked --release -p obsidian-writer-mcp && \
+    cp target/release/obsidian-writer-mcp /obsidian-writer-mcp
 
 FROM ${HEADLESS_IMAGE} AS writer
-COPY --from=writer-build /obsidian-writer /usr/local/bin/obsidian-writer
+COPY --from=writer-build /obsidian-writer-mcp /usr/local/bin/obsidian-writer-mcp
 COPY tools/headless/author.mjs tools/headless/bootstrap.mjs /opt/
-ENTRYPOINT ["obsidian-writer"]
+ENTRYPOINT ["obsidian-writer-mcp"]
 
 FROM debian:bookworm-slim
-COPY --from=build /obsidian-mcp /usr/local/bin/obsidian-mcp
+COPY --from=build /obsidian-reader-mcp /usr/local/bin/obsidian-reader-mcp
 USER 65532:65532
-ENTRYPOINT ["obsidian-mcp"]
+ENTRYPOINT ["obsidian-reader-mcp"]

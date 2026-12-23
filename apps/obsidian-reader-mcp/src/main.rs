@@ -14,7 +14,7 @@ fn main() -> ExitCode {
     match result {
         Ok(()) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("obsidian-mcp: {error}");
+            eprintln!("obsidian-reader-mcp: {error}");
             ExitCode::FAILURE
         }
     }

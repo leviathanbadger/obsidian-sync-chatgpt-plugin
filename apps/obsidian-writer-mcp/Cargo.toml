@@ -1,5 +1,5 @@
 [package]
-name = "obsidian-writer"
+name = "obsidian-writer-mcp"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true

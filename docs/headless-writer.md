@@ -520,7 +520,7 @@ numbers are the zero-based positions in `vaults`. The example uses entry 0.
 k=(kubectl --context docker-desktop -n mcp)
 app=deployment/obsidian-mcp
 policy=/etc/obsidian-mcp/config.yaml
-"${k[@]}" exec "$app" -c author-0 -- obsidian-writer refresh "$policy"
+"${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp refresh "$policy"
 ```
 
 The chart starts an author worker per writable vault. Use the manual refresh
@@ -534,7 +534,7 @@ Configure the local MCP client with this stdio command and argument list
 (no TTY). Use writer discovery for revisions and block references.
 
 ```bash
-kubectl --context docker-desktop -n mcp exec -i deployment/obsidian-mcp -c planner-0 -- obsidian-writer serve /etc/obsidian-mcp/config.yaml
+kubectl --context docker-desktop -n mcp exec -i deployment/obsidian-mcp -c planner-0 -- obsidian-writer-mcp serve /etc/obsidian-mcp/config.yaml
 ```
 
 Follow [the proposal workflow](limited-writes.md#local-mcp-client).
@@ -543,8 +543,8 @@ Inspect the escaped diff in the terminal and enter `APPROVE` only if intended.
 Other input denies a normal proposal. Enter `DENY` to dismiss a conflict.
 
 ```bash
-"${k[@]}" exec "$app" -c author-0 -- obsidian-writer pending "$policy"
-"${k[@]}" exec -it "$app" -c author-0 -- obsidian-writer review "$policy" "$id"
+"${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp pending "$policy"
+"${k[@]}" exec -it "$app" -c author-0 -- obsidian-writer-mcp review "$policy" "$id"
 ```
 
 After approval a mirror-remote preflight refreshes the author. The writer
@@ -575,7 +575,7 @@ without uploading. Confirm index convergence separately through the reader's
 `get_note_info` revision.
 
 ```bash
-"${k[@]}" exec "$app" -c author-0 -- obsidian-writer verify-sync "$policy" "$id"
+"${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp verify-sync "$policy" "$id"
 ```
 
 If interrupted locally, use `recover` from the author container as described
@@ -586,7 +586,7 @@ confirmation. If the versions were manually reconciled, explicitly supply
 the chosen exact revision. This command checks existing bytes only.
 
 ```bash
-"${k[@]}" exec "$app" -c author-0 -- obsidian-writer reconcile-headless "$policy" "$id" "$verified_revision"
+"${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp reconcile-headless "$policy" "$id" "$verified_revision"
 ```
 
 ## Verification scope
@@ -605,7 +605,7 @@ socket isolation, media descriptions, conditional simulation, the bound
 tunnel transport, rejection of
 a stale approval mode, terminal denial, stale desktop decision rejection and
 publication of the reviewed version through the desktop command.
-Run `cargo build --locked -p obsidian-writer` and then
+Run `cargo build --locked -p obsidian-writer-mcp` and then
 `python -B tests/test_writer_bridge.py` for isolated relay, manual and
 automatic submission tests with synthetic local files.
 The network-disabled Docker fixture

@@ -35,8 +35,8 @@ fixture, queues a batch, then asks for approval in the terminal. On Windows
 use Git Bash with a native terminal or WSL with its own Rust build.
 
 ```bash
-cargo build --locked -p obsidian-writer
-writer="$PWD/target/debug/obsidian-writer"
+cargo build --locked -p obsidian-writer-mcp
+writer="$PWD/target/debug/obsidian-writer-mcp"
 work=$(mktemp -d)
 (
   cd "$work" || exit 1
@@ -89,11 +89,11 @@ serve as sources for edits to a different note.
 
 ### Local MCP client
 
-Start `obsidian-writer serve POLICY.json` over stdio from the same working
+Start `obsidian-writer-mcp serve POLICY.json` over stdio from the same working
 directory. Give only trusted local clients the process handles. Check
 `get_edit_policy` for the vault and optional path before planning. Use
 `list_blocks` or `get_note_properties` on the writer for each note you plan to use. The block discovery command
-`obsidian-writer blocks POLICY.json List.md` prints one JSON page per line.
+`obsidian-writer-mcp blocks POLICY.json List.md` prints one JSON page per line.
 
 1. `preview_edits` accepts the [batch contract](#batch-contract). It records
    a private proposal with the exact byte replacement, revisions, operation
@@ -102,9 +102,9 @@ directory. Give only trusted local clients the process handles. Check
    local CLI testing. See the [approval queue](headless-writer.md#approval-queue)
    for defaults, retention, ordering and automatic publication. The offline
    JSON policy accepts the same camelCase fields inside `approval`. Start
-   `obsidian-writer worker POLICY.json` separately for automatic offline
+   `obsidian-writer-mcp worker POLICY.json` separately for automatic offline
    processing. It also requires `allow_offline_writes`.
-3. For manual approval, in a separate local terminal run `obsidian-writer review POLICY.json ID`.
+3. For manual approval, in a separate local terminal run `obsidian-writer-mcp review POLICY.json ID`.
    The reviewer revalidates the policy, inputs, file identities and proposed
    bytes before saving. The MCP process needs only read access to the notes.
 4. `get_edit_status` takes `proposal_id`. A retry with the same key and
@@ -118,7 +118,7 @@ directory. Give only trusted local clients the process handles. Check
 The prototype edits the locked existing file in place, without creating
 a missing note. This is **not crash-atomic**. Unix file locks are advisory.
 The executor saves a private `before-*.bak` and records `recovery_required`
-before writing. Startup and `obsidian-writer recover POLICY.json` reconcile
+before writing. Startup and `obsidian-writer-mcp recover POLICY.json` reconcile
 verified versions without replaying edits. Ambiguous states block writes.
 See [conflicts and recovery](writer-recovery.md) for `check_edit_conflicts`,
 `rebase_edits`, `preview_undo`, journal recovery and offline Sync comparisons.
@@ -177,7 +177,7 @@ The local HTTP listener is unauthenticated. Leave write handlers and Sync
 controls out of the reader. Keep vault mounts read-only, replicas pull-only
 and credentials and plugin code outside the reader.
 
-The separate `obsidian-writer` runs over stdio. For the Headless pilot,
+The separate `obsidian-writer-mcp` runs over stdio. For the Headless pilot,
 authenticated operator access through Kubernetes exec starts the planner.
 The optional [tunnel bridge](headless-writer.md#tunnel-access) offers nine
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.

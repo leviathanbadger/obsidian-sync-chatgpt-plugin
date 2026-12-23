@@ -17,7 +17,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     fs::write(root.join("List.md"), text).unwrap();
     let policy = base.path().join("policy.json");
     fs::write(&policy,json!({"vault":"fixture","root":root,"state":state,"destinations":["List.md"],"allow_offline_writes":true,"allow_patches":true}).to_string()).unwrap();
-    let mut server = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))
+    let mut server = Command::new(env!("CARGO_BIN_EXE_obsidian-writer-mcp"))
         .arg("serve")
         .arg(&policy)
         .stdin(Stdio::piped())
@@ -274,7 +274,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     assert_eq!(notices, vec![json!(uri)]);
     drop(input);
     assert!(server.wait().unwrap().success());
-    let review = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))
+    let review = Command::new(env!("CARGO_BIN_EXE_obsidian-writer-mcp"))
         .arg("review")
         .arg(&policy)
         .arg(receipt["proposal_id"].as_str().unwrap())
