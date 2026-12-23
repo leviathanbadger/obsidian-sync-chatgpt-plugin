@@ -1,4 +1,6 @@
 //! Pure, revision-pinned edit batches. No filesystem access or scheduling.
+#[cfg(test)]
+mod benchmark;
 mod blocks;
 mod compile;
 mod document;
@@ -66,6 +68,16 @@ impl Batch {
         levels: &[u8],
     ) -> Result<(Preview, String)> {
         self.validate()?;
+        self.plan_validated(before, sources, levels)
+    }
+
+    // Keep the public request bounds separate from the measured planner.
+    fn plan_validated(
+        &self,
+        before: &str,
+        sources: &BTreeMap<String, String>,
+        levels: &[u8],
+    ) -> Result<(Preview, String)> {
         if self.destination.revision != content_revision(before) {
             return Err("Stale destination revision");
         }
