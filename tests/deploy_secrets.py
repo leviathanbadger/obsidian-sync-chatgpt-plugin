@@ -28,6 +28,8 @@ class DeployTest(unittest.TestCase):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
         self.path = Path(folder.name) / "secrets.yaml"
+        self.enterContext(patch.object(deploy, "MEDIA_VALUES", Path(folder.name) / "media.yaml"))
+        self.enterContext(patch.object(deploy, "MONITORING_VALUES", Path(folder.name) / "monitoring.yaml"))
         secrets = patch.object(deploy, "SECRETS", self.path)
         secrets.start()
         self.addCleanup(secrets.stop)
@@ -193,6 +195,93 @@ class DeployTest(unittest.TestCase):
                 deploy.configure_access()
             self.assertEqual(docker.call_count, 2)
 
+    def test_local_overrides_select_releases_in_dependency_order(self):
+        self.assertEqual(deploy.selected(None), [deploy.OBSIDIAN])
+        deploy.MONITORING_VALUES.touch()
+        deploy.MEDIA_VALUES.touch()
+        self.assertEqual(deploy.selected(None), [deploy.MEDIA, deploy.OBSIDIAN, deploy.MONITORING])
+        for name in deploy.ORDER:
+            self.assertEqual(deploy.selected(name), [name])
+
+    def test_media_preserves_export_before_local_overrides(self):
+        deploy.MEDIA_VALUES.touch()
+        doc = {"kind": "Deployment", "metadata": {"name": deploy.MEDIA},
+               "spec": {"template": {"spec": {"volumes": []}}}}
+        with (patch.object(deploy, "VALUES", self.path),
+              patch.object(deploy, "helm", return_value="helm"),
+              patch.object(deploy, "export_media", return_value={"profiles": {"test": {}}}) as export,
+              patch.object(subprocess, "run") as run,
+              patch.object(subprocess, "check_output", return_value=b"rendered") as render,
+              patch.object(deploy, "documents", return_value=[doc])):
+            release = deploy.prepare(deploy.MEDIA)
+            release.upgrade()
+            self.assertEqual(release.files, ["-f", "-", "-f", deploy.MEDIA_VALUES])
+            self.assertEqual(json.loads(release.payload), {"profiles": {"test": {}}})
+            for call in [render.call_args, *run.call_args_list]:
+                self.assertEqual(call.kwargs["input"], release.payload)
+                self.assertIn(deploy.MEDIA_VALUES, call.args[0])
+            standalone = deploy.prepare(deploy.MEDIA, standalone=True)
+            self.assertIsNone(standalone.payload)
+            self.assertEqual(standalone.files, ["-f", deploy.MEDIA_VALUES])
+            export.assert_called_once()
+
+    def test_check_validates_all_mounts_before_any_build_or_write(self):
+        def prepared(name, **kwargs):
+            mounts = {deploy.MEDIA: [PROVIDER], deploy.OBSIDIAN: [HEADLESS], deploy.MONITORING: []}
+            return deploy.Release(name, Path(), [], None, b"", {name: {"volumes": mounts[name]}})
+        with (patch.object(deploy, "prepare", side_effect=prepared),
+              patch.object(deploy, "kubectl", return_value=b""),
+              patch.object(deploy, "sync_secrets") as sync,
+              patch.object(deploy, "build") as build,
+              patch.object(deploy.Release, "upgrade") as upgrade):
+            deploy.deploy_releases(deploy.ORDER, check=True)
+            sync.assert_called_once_with([PROVIDER, HEADLESS], check_only=True)
+            build.assert_not_called()
+            upgrade.assert_not_called()
+
+    def test_secrets_only_checks_live_media_without_reader(self):
+        with (patch.object(deploy, "volumes_for", side_effect=lambda n: [PROVIDER] if n==deploy.MEDIA else []),
+              patch.object(sys, "argv", ["deploy.py", "--secrets-only"]),
+              patch.object(deploy, "sync_secrets") as sync):
+            deploy.main()
+            sync.assert_called_once_with([PROVIDER], check_only=False)
+
+    def test_reject_shared_storage_and_legacy_collector(self):
+        volume = {"name":"data","persistentVolumeClaim":{"claimName":"fixture"}}
+        media = deploy.Release(deploy.MEDIA, Path(), [], None, b"", {"one":{"volumes":[volume]}})
+        monitor = deploy.Release(deploy.MONITORING, Path(), [], None, b"", {"two":{"volumes":[volume]}})
+        with self.assertRaisesRegex(SystemExit, "dedicated"):
+            deploy.check_storage([media, monitor])
+        with patch.object(deploy, "kubectl", return_value=b"1"), self.assertRaisesRegex(SystemExit, "legacy"):
+            deploy.check_storage([monitor])
+
+    def test_one_release_still_checks_unselected_workload_mounts(self):
+        volume = {"name": "data", "persistentVolumeClaim": {"claimName": "fixture"}}
+        media = deploy.Release(deploy.MEDIA, Path(), [], None, b"", {deploy.MEDIA: {"volumes": [volume]}})
+        with patch.object(deploy, "kubectl", return_value=b"media-service data fixture"):
+            deploy.check_storage([media])
+        for owner in (b"monitoring data fixture", b"obsidian-mcp private-0 fixture", b"<nil> data fixture"):
+            with patch.object(deploy, "kubectl", return_value=owner), self.assertRaisesRegex(SystemExit, "mounted"):
+                deploy.check_storage([media])
+
+    def test_release_order_and_forwarding(self):
+        actions = []
+        def plan(name, **kwargs):
+            return deploy.Release(name, Path(), [], None, b"", {name: {"volumes": []}})
+        with (patch.object(deploy, "prepare", side_effect=plan),
+              patch.object(deploy, "kubectl", return_value=b""),
+              patch.object(deploy, "build", return_value="image"),
+              patch.object(deploy, "sync_secrets", side_effect=lambda *a, **kw: actions.append("sync")),
+              patch.object(deploy, "deploy_obsidian", side_effect=lambda release: actions.append(release.name)),
+              patch.object(deploy.Release, "upgrade", lambda self, *args: actions.append(self.name)),
+              patch.object(subprocess, "run") as run):
+            deploy.deploy_releases(deploy.ORDER, no_forward=True)
+            self.assertEqual(actions, ["sync", *deploy.ORDER])
+            actions.clear()
+            deploy.deploy_releases([deploy.MONITORING])
+            self.assertEqual(actions, [deploy.MONITORING])
+            run.assert_not_called()
+
     def test_routes_follow_successful_upgrades_only(self):
         pod = {"volumes": [], "containers": [{"name": "author-0"}, {"name": "planner"}],
                "initContainers": [{"name": "prepare-0"}]}
@@ -216,7 +305,7 @@ class DeployTest(unittest.TestCase):
             install.assert_not_called()
             self.assertNotIn("Storage cleanup reminder", self.output.getvalue())
             deploy.main()
-            self.assertIn("Storage cleanup reminder: 2", self.output.getvalue())
+            self.assertIn("Retained 2 previous", self.output.getvalue())
             install.assert_called_once()
             self.assertEqual(len(install.call_args.args[0]),64)
 
@@ -232,7 +321,7 @@ class DeployTest(unittest.TestCase):
               patch.object(deploy, "build") as build,
               self.assertRaises(SystemExit)):
             deploy.main()
-        sync.assert_called_once_with([PROVIDER])
+        sync.assert_called_once_with([PROVIDER], check_only=False)
         build.assert_not_called()
         run.assert_called_once()
         self.assertEqual(run.call_args.args[0][1], "lint")

@@ -1,10 +1,12 @@
-"""Sync Secrets, build and deploy the reader and optional writer to Docker Desktop, then start its loopback forward."""
+"""Validate and deploy configured Helm releases to Docker Desktop."""
 import argparse
 import base64
+from dataclasses import dataclass
 import hashlib
 from io import BytesIO
 import json
 from pathlib import Path
+import secrets
 import shutil
 import subprocess
 import sys
@@ -13,11 +15,16 @@ from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
-import secrets
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "charts/obsidian-mcp"
 VALUES = ROOT / "values.local.yaml"
+MEDIA_VALUES = ROOT / "media.values.local.yaml"
+MONITORING_VALUES = ROOT / "monitoring.values.local.yaml"
+MEDIA = "media-service"
+OBSIDIAN = "obsidian-mcp"
+MONITORING = "monitoring"
+ORDER = (MEDIA, OBSIDIAN, MONITORING)
 SECRETS = ROOT / "secrets.yaml"
 KUBE = ["kubectl", "--context", "docker-desktop", "--namespace", "mcp"]
 DOCKER = ["docker", "--context", "desktop-linux"]
@@ -132,12 +139,12 @@ def check_mounts(volumes, entries):
                      "Check secrets.yaml against the configured Secret name and required keys.")
 
 
-def sync_secrets(volumes):
+def sync_secrets(volumes, *, check_only=False):
     entries = local_secrets()
     if ACCESS in entries:
         sys.exit("Writer access is managed separately. Remove its entry from secrets.yaml.")
     check_mounts(volumes, entries)
-    if not entries:
+    if check_only or not entries:
         return
     if not kubectl("get", "namespace", "mcp", "--ignore-not-found", "-o", "name",
                    error="Cannot check namespace mcp on docker-desktop."):
@@ -159,7 +166,7 @@ def sync_secrets(volumes):
 ACCESS = "obsidian-mcp-writer-access"
 READER = "obsidian-reader-mcp"
 WRITER = "obsidian-writer-mcp"
-LEGACY = "obsidian-mcp"
+LEGACY = OBSIDIAN
 
 
 def configure_access():
@@ -239,33 +246,124 @@ def build(name, path, *options):
     return image
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--no-forward", action="store_true", help="Let the tunnel worker manage the loopback forwards")
-    parser.add_argument("--secrets-only", action="store_true",
-                        help="Sync secrets.yaml without building, upgrading Helm or restarting the forward")
-    args = parser.parse_args()
-    if args.secrets_only:
-        if not SECRETS.is_file():
-            sys.exit("Prepare secrets.yaml before rotating credentials.")
-        # Check the running release, even if local values contain pending changes.
-        volumes = volumes_for(READER) or volumes_for(LEGACY)
-        if not volumes:
-            sys.exit("Cannot read the running release. Use a full deploy for first install.")
-        sync_secrets(volumes + volumes_for(WRITER))
-        return
-    if not VALUES.is_file():
-        sys.exit("Copy charts/obsidian-mcp/values.yaml to values.local.yaml and configure the vaults.")
+def export_media(values):
+    """Render only provider settings and Secret references. Never write a profile copy to disk."""
+    result = subprocess.run([helm(), "template", "obsidian-mcp", CHART,
+                             "-f", "-", "--set", "mediaService.export=true",
+                             "--show-only", "templates/media-export.yaml"],
+                            input=values, capture_output=True)
+    if result.returncode:
+        sys.exit("Cannot render media profiles. Check the Obsidian chart values.")
+    doc, = documents(result.stdout, "media profiles")
+    return json.loads(doc["data"]["values.json"])
+
+
+@dataclass
+class Release:
+    name: str
+    chart: Path
+    files: list
+    payload: bytes | None
+    manifest: bytes
+    pods: dict
+
+    @property
+    def volumes(self):
+        return [v for pod in self.pods.values() for v in pod["volumes"]]
+
+    def upgrade(self, options=(), *, rollback=True):
+        subprocess.run([
+            helm(), "upgrade", "--install", self.name, self.chart, "--kube-context", "docker-desktop",
+            "--namespace", "mcp", "--create-namespace", *self.files, *options, "--wait",
+            "--timeout", "10m", *(["--rollback-on-failure"] if rollback else []),
+        ], input=self.payload, check=True)
+
+
+def prepare(name, *, standalone=False):
+    """Render exactly the layers used for upgrade. Keep derived profiles off disk."""
+    chart = ROOT / "charts" / name
+    values = {OBSIDIAN: VALUES, MEDIA: MEDIA_VALUES, MONITORING: MONITORING_VALUES}[name]
+    files = []
+    payload = None
+    if name == MEDIA and not standalone:
+        if not VALUES.is_file():
+            sys.exit("Prepare values.local.yaml or use deploy_media.py --standalone.")
+        payload = json.dumps(export_media(VALUES.read_bytes())).encode()
+        files.extend(["-f", "-"])
+    if values.is_file():
+        files.extend(["-f", values])
+    elif name == OBSIDIAN or standalone:
+        sys.exit(f"Prepare {values.name} before deploying {name}.")
     cli = helm()
-    subprocess.run([cli, "lint", "--strict", CHART, "-f", VALUES], check=True)
-    manifest = subprocess.check_output([cli, "template", "obsidian-mcp", CHART, "-n", "mcp",
-                                        "-f", VALUES])
+    subprocess.run([cli, "lint", "--strict", chart, *files], input=payload, check=True)
+    manifest = subprocess.check_output([cli, "template", name, chart, "-n", "mcp", *files],
+                                       input=payload, stderr=subprocess.DEVNULL)
     pods = {doc["metadata"]["name"]: doc["spec"]["template"]["spec"]
-            for doc in documents(manifest, "the rendered chart") if doc["kind"] == "Deployment"}
-    pod = pods[READER]
-    volumes = [v for spec in pods.values() for v in spec["volumes"]]
-    sync_secrets([v for v in volumes if v["name"] not in {"verification", "planner-token"}])
-    if WRITER in pods:
+            for doc in documents(manifest, name) if doc["kind"] == "Deployment"}
+    expected = {OBSIDIAN: READER, MEDIA: MEDIA, MONITORING: "monitoring-prometheus"}[name]
+    if expected not in pods:
+        sys.exit(f"Missing expected Deployment for {name}.")
+    return Release(name, chart, files, payload, manifest, pods)
+
+
+def selected(only):
+    if only:
+        return [only]
+    # Existing Obsidian-only installations do not implicitly opt into more services.
+    enabled = {OBSIDIAN}
+    if MEDIA_VALUES.is_file():
+        enabled.add(MEDIA)
+    if MONITORING_VALUES.is_file():
+        enabled.add(MONITORING)
+    return [name for name in ORDER if name in enabled]
+
+
+def check_storage(releases):
+    claims = {}
+    for release in releases:
+        for workload, pod in release.pods.items():
+            for volume in pod["volumes"]:
+                if "persistentVolumeClaim" not in volume:
+                    continue
+                claim = volume["persistentVolumeClaim"]["claimName"]
+                if claim in claims:
+                    sys.exit("Each deployment requires dedicated persistent volumes.")
+                # The writer has its own selector within the Obsidian release.
+                instance = WRITER if workload == WRITER else release.name
+                claims[claim] = (instance, volume["name"].split("-")[0])
+        if release.name == MONITORING:
+            replicas = kubectl("get", "deployment", "obsidian-prometheus", "--ignore-not-found",
+                               "-o", "jsonpath={.spec.replicas}", error="Cannot check legacy monitoring.")
+            if replicas and replicas != b"0":
+                sys.exit("Stop the legacy Prometheus deployment and migrate its storage first. "
+                         "See charts/monitoring/README.md.")
+
+    if not claims:
+        return
+    # An --only upgrade still has to respect the other workloads. A node
+    # can mount the same ReadWriteOnce claim in more than one pod.
+    owners = kubectl("get", "pods", "-o",
+                     'go-template={{range .items}}{{$owner := "unowned"}}{{with .metadata.labels}}'
+                     '{{$owner = index . "app.kubernetes.io/instance"}}{{end}}'
+                     '{{range .spec.volumes}}{{if .persistentVolumeClaim}}'
+                     '{{printf "%v %s %s\\n" $owner .name .persistentVolumeClaim.claimName}}'
+                     '{{end}}{{end}}{{end}}', error="Cannot verify live claim use.")
+    for line in owners.decode().splitlines():
+        instance, volume, claim = line.rsplit(" ", 2)
+        if claim not in claims:
+            continue
+        role = volume.split("-")[0]
+        # The legacy combined Deployment also hosted the author PVCs.
+        if (instance, role) == (OBSIDIAN, "author"):
+            instance = WRITER
+        if claims[claim] != (instance, role):
+            sys.exit("A requested volume is mounted by another workload or role. "
+                     "Stop the previous owner and verify storage before upgrading.")
+
+
+def deploy_obsidian(release):
+    pod = release.pods[READER]
+    if WRITER in release.pods:
         configure_access()
     retired = displaced_readers(pod["volumes"])
     writer = None
@@ -273,27 +371,63 @@ def main():
     if pod.get("initContainers"):
         worker = build("obsidian-mcp-headless", ROOT / "tools/headless")
         extra = ["--set-string", f"headlessImage={worker}"]
-        if WRITER in pods:
+        if WRITER in release.pods:
             writer = build(WRITER, ROOT, "--target", "writer",
                            "--build-arg", f"HEADLESS_IMAGE={worker}")
             extra += ["--set-string", f"writerImage={writer}"]
     image = build(READER, ROOT)
-    # During a rename automatic rollback could run two owners of an RWO volume
-    # on the same node. Stop the old pod first and fail closed on this upgrade.
-    migration = stop_legacy(volumes)
-    subprocess.run([
-        cli, "upgrade", "--install", "obsidian-mcp", CHART,
-        "--kube-context", "docker-desktop", "--namespace", "mcp", "--create-namespace",
-        "-f", VALUES, "--set-string", f"image={image}", *extra,
-        "--wait", "--timeout", "10m", *([] if migration else ["--rollback-on-failure"]),
-    ], check=True)
+    # During a rename a rollback could run two owners of a single volume.
+    migration = stop_legacy(release.volumes)
+    release.upgrade(["--set-string", f"image={image}", *extra], rollback=not migration)
     if retired:
-        print(f"Storage cleanup reminder: {retired} previous Headless reader PVC(s) are no longer mounted. "
-              "Verify Sync and indexing, then remove only confirmed obsolete reader claims. "
-              "See docs/helm-headless.md#changing-replica-storage.")
-    planner.install(hashlib.sha256(manifest + writer.encode()).hexdigest() if writer else None)
-    if not args.no_forward:
-        subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
+        print(f"Retained {retired} previous Headless reader PVC(s). "
+              "Verify Sync and indexing before any cleanup. See docs/helm-headless.md.")
+    planner.install(hashlib.sha256(release.manifest + writer.encode()).hexdigest() if writer else None)
+
+
+def deploy_releases(names, *, no_forward=False, standalone=False, check=False, external_secrets=False):
+    # Validate every selected chart before changing any release or credential.
+    releases = [prepare(name, standalone=standalone and name == MEDIA) for name in names]
+    check_storage(releases)
+    volumes = [v for release in releases for v in release.volumes
+               if v["name"] not in {"verification", "planner-token"}]
+    if external_secrets:
+        check_mounts(volumes, {})
+    elif OBSIDIAN in names or MEDIA in names:
+        sync_secrets(volumes, check_only=check)
+    print("Validated " + ", ".join(names), flush=True)
+    if check:
+        return
+    for release in releases:
+        if release.name == MEDIA:
+            image = build(MEDIA, ROOT, "--target", "media")
+            release.upgrade(["--set-string", f"image={image}"])
+        elif release.name == OBSIDIAN:
+            deploy_obsidian(release)
+            if not no_forward:
+                subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
+        else:
+            release.upgrade()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--no-forward", action="store_true", help="Let the tunnel worker manage the loopback forwards")
+    parser.add_argument("--check", action="store_true", help="Render charts and check mounts without deploying")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--only", choices=ORDER, help="Deploy one release instead of all configured charts")
+    mode.add_argument("--secrets-only", action="store_true",
+                      help="Sync secrets.yaml against all running workloads without building or upgrading")
+    args = parser.parse_args()
+    if args.secrets_only:
+        if not SECRETS.is_file():
+            sys.exit("Prepare secrets.yaml before rotating credentials.")
+        volumes = (volumes_for(READER) or volumes_for(LEGACY)) + volumes_for(WRITER) + volumes_for(MEDIA)
+        if not volumes:
+            sys.exit("No deployed reader, writer or media service. Use a full deploy for first install.")
+        sync_secrets(volumes, check_only=args.check)
+        return
+    deploy_releases(selected(args.only), no_forward=args.no_forward, check=args.check)
 
 
 if __name__ == "__main__":
