@@ -204,6 +204,9 @@ pub fn apply(
                 *parent_heading_line,
                 section_ref.as_deref(),
             )?;
+            if line != 0 {
+                crate::guard::Regions::check_source(input, line, line)?;
+            }
             sections.ensure(line, title, *level, position.as_ref())?
         }
         UpdateSection {
@@ -239,6 +242,11 @@ pub fn apply(
             } else {
                 None
             };
+            if let Some(n) = parent.filter(|n| *n != 0) {
+                crate::guard::Regions::check_source(input, n, n)?;
+            }
+            let heading = &note.headings[crate::document::heading(note, line)?];
+            crate::guard::Regions::check_source(input, line, heading.lines.end)?;
             sections.move_tree(line, parent, position.as_ref())?
         }
         RemoveTask {
@@ -307,6 +315,7 @@ pub fn apply(
                 CopyTask { source, line, .. } => {
                     let other = sources.get(source).ok_or("Unknown source alias")?;
                     let t = task(&other.note, *line)?;
+                    crate::guard::Regions::check_source(other, *line, t.end_line)?;
                     if other
                         .note
                         .links
@@ -338,6 +347,7 @@ pub fn apply(
                     if place.empty {
                         place.bullet = bullet;
                     }
+                    crate::guard::Regions::check_source(input, from, t.end_line)?;
                     let rows = doc.rows[from - 1..t.end_line].to_vec();
                     let ids = rows.iter().map(|r| (r.id, r.id)).collect();
                     transplant(&mut owners, &input.owners, &rows, &ids, &place)?;
@@ -392,6 +402,7 @@ pub fn apply(
                 *expected_marker,
             )?;
             if let Some((mut place, end)) = placement {
+                crate::guard::Regions::check_source(input, from, end)?;
                 let rows = detach(&mut doc, from, end, &mut place.at)?;
                 for row in &rows {
                     inert(&row.text)?

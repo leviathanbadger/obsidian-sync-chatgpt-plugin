@@ -210,6 +210,7 @@ pub fn inert(text: &str) -> Result<()> {
         "javascript:",
         "data:",
         "command:",
+        "vbscript:",
     ]
     .iter()
     .any(|s| lower.contains(s))

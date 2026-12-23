@@ -90,13 +90,17 @@ impl<'a> Run<'a> {
         input: &Input,
         targets: &mut Targets,
         outcomes: &mut Vec<Outcome>,
+        regions: &crate::guard::Regions,
     ) -> Result<Input> {
         let mut unchanged = vec![false; self.len()];
         let next = if self.kind == Kind::Properties {
-            properties(input, self.ops, &mut unchanged)?
+            let next = properties(input, self.ops, &mut unchanged)?;
+            regions.verify(&next)?;
+            next
         } else {
             let mut staged = targets.clone();
             let next = self.tasks(input, &mut staged, &mut unchanged)?;
+            regions.verify(&next)?;
             *targets = staged;
             next
         };

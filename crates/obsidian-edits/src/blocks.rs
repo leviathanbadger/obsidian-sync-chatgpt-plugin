@@ -199,7 +199,7 @@ pub(crate) fn apply(
     let mut owners = input.owners.clone();
     let text = doc.render();
     let mut layout = Layout::read(&doc, &input.note, &text);
-    let protected = crate::patch::protected(&doc, &input.note, &text, false)?;
+    let protected = crate::guard::protected(&doc, &input.note, &text, false)?;
     let take = |target: Bound, layout: &mut Layout| -> Result<Lines> {
         let lines = layout.locate(&input.doc, target)?;
         let rows = &input.doc.rows[lines.start - 1..lines.end];
@@ -421,7 +421,7 @@ pub(crate) fn apply(
     if input.note.body_start != note.body_start
         || note.frontmatter.invalid_yaml
         || doc.owners(&note)? != owners
-        || protected != crate::patch::protected(&doc, &note, &text, false)?
+        || protected != crate::guard::protected(&doc, &note, &text, false)?
     {
         return Err("Edit would change protected Markdown or unrelated ownership");
     }

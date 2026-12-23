@@ -6,6 +6,8 @@ mod compile;
 mod conflicts;
 mod document;
 mod edit;
+mod guard;
+pub use guard::validate_restore;
 mod metadata;
 mod patch;
 mod placement;
@@ -92,6 +94,7 @@ impl Batch {
             inputs.insert(name.clone(), Input::parse(text)?);
         }
         let mut current = Input::parse(before)?;
+        let regions = guard::Regions::capture(&current)?;
         let mut targets = Targets {
             original_len: current.doc.rows.len(),
             ..Default::default()
@@ -111,7 +114,7 @@ impl Batch {
                 // Never retry a failed group one suffix at a time. Replay its
                 // operations normally for exact errors and best-effort skips.
                 serial_until = i + run.len();
-                if let Ok(next) = run.apply(&current, &mut targets, &mut outcomes) {
+                if let Ok(next) = run.apply(&current, &mut targets, &mut outcomes, &regions) {
                     current = next;
                     continue;
                 }
@@ -133,7 +136,12 @@ impl Batch {
             let attempt = if conflicts.contains(op.id()) {
                 Err("Overlapping edits or relocated anchor")
             } else {
-                edit::apply(&current, &mut next_targets, op, &inputs, levels)
+                edit::apply(&current, &mut next_targets, op, &inputs, levels).and_then(
+                    |(next, id)| {
+                        regions.verify(&next)?;
+                        Ok((next, id))
+                    },
+                )
             };
             let (status, reason) = match attempt {
                 Ok((next, id)) => {
@@ -186,6 +194,7 @@ impl Batch {
                 }
             }
         }
+        regions.verify(&current)?;
         if current.doc.owners(&current.note)? != current.owners {
             return Err("Inconsistent final structure");
         }

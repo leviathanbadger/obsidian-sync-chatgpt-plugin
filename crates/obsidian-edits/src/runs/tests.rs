@@ -24,7 +24,12 @@ fn check_group(text: &str, batch: &Batch, success: bool) {
     };
     let mut outcomes = Vec::new();
     let group = Run::prefix(&batch.operations, &batch.conflicts(&input)).unwrap();
-    let result = group.apply(&input, &mut targets, &mut outcomes);
+    let result = group.apply(
+        &input,
+        &mut targets,
+        &mut outcomes,
+        &crate::guard::Regions::capture(&input).unwrap(),
+    );
     assert_eq!(result.is_ok(), success, "{:?}", result.err());
     if !success {
         assert!(targets.refs.is_empty() && outcomes.is_empty());

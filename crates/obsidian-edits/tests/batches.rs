@@ -190,3 +190,88 @@ fn cannot_swallow_unrelated_text_or_insert_into_code() {
     .unwrap();
     assert_eq!(after, "## Tasks\n- [ ] X\n### Section\n- [ ] B\n");
 }
+
+#[test]
+fn protected_regions_cover_semantic_edits_and_grouped_markers() {
+    for (open, close) in [
+        ("<%*", "%>"),
+        ("{{", "}}"),
+        ("%%", "%%"),
+        ("~~~dataviewjs", "~~~"),
+        ("<!--", "-->"),
+        ("<%", ""),
+    ] {
+        let text = format!("{open}\n## Tasks\n- [ ] One\n- [ ] Two\n{close}\n");
+        for ops in [
+            json!([{"id":"a","op":"update_task","line":3,"expected_marker":" ","marker":"x"}]),
+            json!([{"id":"a","op":"update_task","line":3,"expected_marker":" ","marker":"x"},
+                   {"id":"b","op":"update_task","line":4,"expected_marker":" ","marker":"x"}]),
+            json!([{"id":"a","op":"remove_task","line":3,"expected_end_line":3}]),
+            json!([{"id":"a","op":"update_section","heading_line":2,"title":"Renamed"}]),
+            json!([{"id":"a","op":"create_task","heading_line":2,"text":"Injected","position":{"kind":"first"}}]),
+            json!([{"id":"a","op":"ensure_section","parent_heading_line":2,"title":"Injected","position":{"kind":"first"}}]),
+        ] {
+            assert!(plan(&text, ops.clone()).is_err(), "{open} {ops}");
+        }
+    }
+}
+
+#[test]
+fn best_effort_can_shift_protected_rows_but_never_change_them() {
+    let text = "- [ ] Plain\n\n<%*\n- [ ] Hidden\n%>\n";
+    let mut b = batch(
+        text,
+        json!([
+            {"id":"one","op":"update_task","line":1,"expected_marker":" ","marker":"x"},
+            {"id":"two","op":"update_task","line":4,"expected_marker":" ","marker":"x"}
+        ]),
+    );
+    b.failure_policy = Policy::BestEffort;
+    let (preview, after) = b.plan(text, &BTreeMap::new(), &[2, 3]).unwrap();
+    assert_eq!(after, text.replacen("[ ]", "[x]", 1));
+    assert_eq!(preview.outcomes[1].status, "skipped");
+    assert!(
+        obsidian_edits::validate_restore(text, &text.replace("Hidden", "Edited"), |_| Ok(()))
+            .is_err()
+    );
+    assert!(obsidian_edits::validate_restore(text, &format!("Intro\n{text}"), |_| Ok(())).is_ok());
+}
+
+#[test]
+fn cannot_copy_a_plain_looking_task_out_of_a_template() {
+    let text = "## Plan\n";
+    let source = "{{\n- [ ] Inside\n}}\n";
+    let mut b = batch(
+        text,
+        json!([{"id":"copy","op":"copy_task","source":"s","line":2,"heading_line":1}]),
+    );
+    b.sources.insert(
+        "s".into(),
+        obsidian_edits::Note {
+            path: "Source.md".into(),
+            revision: content_revision(source),
+        },
+    );
+    assert!(
+        b.plan(
+            text,
+            &BTreeMap::from([("s".into(), source.into())]),
+            &[2, 3]
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn edits_inside_dataview_or_templates_are_blocked_even_when_replacing_the_whole_task() {
+    for existing in [
+        "Inline \x60= this.status\x60",
+        "<% expression %>",
+        "{{variable}}",
+        "![img](https://example.org/image.png)",
+    ] {
+        let text = format!("- [ ] {existing}\n");
+        let ops = json!([{"op":"update_task","id":"task","line":1,"text":"replacement"}]);
+        assert!(plan(&text, ops).is_err());
+    }
+}

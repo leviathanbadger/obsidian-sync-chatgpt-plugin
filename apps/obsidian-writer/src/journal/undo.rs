@@ -13,6 +13,7 @@ impl Config {
         if current != expected {
             return Err("Destination changed since save. Review manually before undo");
         }
+        obsidian_edits::validate_restore(&current, &original, |key| self.check_property(key))?;
         let diff = &saved.receipt.preview;
         Ok(Plan {
             before: current,
