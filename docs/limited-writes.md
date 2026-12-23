@@ -1,11 +1,23 @@
 # Limited writes for Obsidian
 
-**Proposal only.** Start with batches of task edits to one existing Markdown
-note. A daily rollover can read several notes and copy selected task trees
-into tomorrow's note in one approval and one save. The source notes stay
-unchanged. If tomorrow's note is missing, return `note_missing` and let the
-user create it normally. This applies to every folder, including those with
-no known template. Never create, rename, delete or restore a file implicitly.
+**Proposal only.** A batch can read several notes and edit one existing
+Markdown note in one approval and one save. Source notes stay unchanged.
+If the destination is missing, return `note_missing` even in a folder with
+no known template. File creation, renaming, deletion and restore are out
+of scope.
+
+## Who decides what to edit
+
+The agent uses the user's instructions and context to select tasks, choose
+the destination, set priorities and specify any changes to text, dates or
+status. The writer validates those explicit operations, previews their
+combined effect and applies only the approved edits.
+
+Daily rollover is one reason an agent might submit a batch. All scheduling
+and rollover decisions belong to the agent. The writer never selects tasks
+based on completion status, infers the next workday or generates follow-up
+tasks. An agent can request an exact subtree copy with `copy_task` or supply
+new task content with `create_task`.
 
 ## Keep the reader read-only
 
@@ -40,8 +52,8 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 ## Batch contract
 
 Use the same request for one task or many. Pin every input by vault, path
-and content revision. Resolve daily dates to exact paths before preview and
-keep them fixed across midnight. Resolve all lines against the original full
+and content revision. The agent supplies exact paths, which stay fixed
+through approval. Resolve all lines against the original full
 Markdown, including tasks omitted by pagination or filters. Give each
 operation a unique ID so later operations can reference newly planned items.
 Never use a result row number or task text as identity.
@@ -52,17 +64,17 @@ an existing task to the front of its own list. The revisions are placeholders.
 ```json
 {
   "vault": "example",
-  "idempotency_key": "rollover-2030-05-02-01",
+  "idempotency_key": "organize-errands-01",
   "failure_policy": "all_or_nothing",
-  "destination": {"path": "Daily/2030-05-02.md", "revision": "tomorrow-rev"},
+  "destination": {"path": "Plans.md", "revision": "plans-rev"},
   "sources": {
-    "today": {"path": "Daily/2030-05-01.md", "revision": "today-rev"}
+    "inbox": {"path": "Inbox.md", "revision": "inbox-rev"}
   },
   "operations": [
     {"id": "errands", "op": "ensure_section", "parent_heading_line": 4, "title": "Errands"},
-    {"id": "pickup", "op": "copy_task", "source": "today", "line": 12,
+    {"id": "pickup", "op": "copy_task", "source": "inbox", "line": 12,
      "section_ref": "errands", "position": {"kind": "first"}},
-    {"id": "return", "op": "copy_task", "source": "today", "line": 18,
+    {"id": "return", "op": "copy_task", "source": "inbox", "line": 18,
      "section_ref": "errands", "position": {"kind": "after", "task_ref": "pickup"}},
     {"id": "urgent", "op": "update_task", "line": 25, "position": {"kind": "first"}}
   ]
@@ -113,8 +125,8 @@ continuations, completed children and non-task content. Never split a parent
 from its children. Preserve custom markers, dates, tags and relative indentation
 unless explicitly edited. Require the previous marker for state changes.
 Reject overlapping subtree edits, duplicate block IDs and copies that would
-silently change relative link targets. Flag possible duplicates on rollover
-for review. Identical wording can represent separate recurring tasks.
+silently change relative link targets. Identical wording can represent
+separate tasks. Use the request's idempotency key to detect retries.
 
 ### Heading selection and creation
 
@@ -250,9 +262,10 @@ a crash after saving. Verify recovery from a private backup.
 Test all four positions with nested tabs, continuations, filtered siblings,
 multiple lists and repeated anchors. Cover skipped and mixed heading levels,
 empty sections, H6, overlapping moves, cycles and failed dependencies under
-both policies. Verify a large rollover performs one replacement and two
-Headless Sync rounds total. Test live Sync only on an explicitly authorized
-disposable remote.
+both policies. Verify a batch copies only the requested subtrees, preserves
+their dates and markers, and leaves source notes unchanged. Verify a large
+batch performs one replacement and two Headless Sync rounds total. Test live
+Sync only on an explicitly authorized disposable remote.
 
 Before remote rollout, verify that direct reader calls cannot edit vault files,
 that the writer rejects unapproved calls and that removing its Gateway entries
