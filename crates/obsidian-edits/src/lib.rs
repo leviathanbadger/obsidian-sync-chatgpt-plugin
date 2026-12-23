@@ -3,6 +3,7 @@
 mod benchmark;
 mod blocks;
 mod compile;
+mod conflicts;
 mod document;
 mod edit;
 mod metadata;
@@ -13,7 +14,7 @@ mod sections;
 pub mod snapshot;
 mod types;
 
-use document::{Owner, task};
+use document::Owner;
 use edit::Input;
 use obsidian_vaults::{content_revision, is_markdown, visible_path};
 use placement::Targets;
@@ -231,129 +232,5 @@ impl Batch {
             },
             after,
         ))
-    }
-
-    fn conflicts(&self, input: &Input) -> BTreeSet<&str> {
-        use Operation::*;
-        let mut conflicts = BTreeSet::new();
-        // Compute all ranges on the original revision so both participants
-        // in a conflict are skipped under best_effort, regardless of order.
-        let span_for = |op: &Operation| {
-            if let Block { action, .. } = op {
-                return action.span();
-            }
-            if let MoveSection {
-                heading_line: Some(line),
-                ..
-            }
-            | UpdateSection {
-                heading_line: Some(line),
-                ..
-            } = op
-            {
-                let h = &input.note.headings[document::heading(&input.note, *line).ok()?];
-                let end = if matches!(op, MoveSection { .. }) {
-                    h.lines.end
-                } else {
-                    *line
-                };
-                return Some(*line..=end);
-            }
-            if let Patch {
-                start_line,
-                old_lines,
-                ..
-            } = op
-            {
-                let end = start_line.checked_add(old_lines.len().checked_sub(1)?)?;
-                return (*start_line > 0 && end <= input.doc.rows.len())
-                    .then_some(*start_line..=end);
-            }
-            let t = task(&input.note, op.edited_line()?).ok()?;
-            let stationary = matches!(op, UpdateTask { position: None, .. });
-            Some(t.line..=if stationary { t.line } else { t.end_line })
-        };
-        let spans = self.operations.iter().map(span_for).collect::<Vec<_>>();
-        for (op, span) in self.operations.iter().zip(&spans) {
-            let Some(span) = span else { continue };
-            let moving = matches!(
-                op,
-                MoveTask { .. }
-                    | RemoveTask { .. }
-                    | UpdateTask {
-                        position: Some(_),
-                        ..
-                    }
-            );
-            for (other, other_span) in self.operations.iter().zip(&spans) {
-                // Use a result reference to target a heading after its move.
-                if (matches!(op, MoveSection { .. } | Block { .. })
-                    || matches!(other, Block { .. }))
-                    && op.id() != other.id()
-                    && other
-                        .section_anchors()
-                        .into_iter()
-                        .flatten()
-                        .any(|n| span.contains(&n))
-                {
-                    conflicts.insert(op.id());
-                    conflicts.insert(other.id());
-                }
-                let (parent, member, position) = match other {
-                    CreateTask {
-                        parent_line,
-                        list_member_line,
-                        position,
-                        ..
-                    }
-                    | MoveTask {
-                        parent_line,
-                        list_member_line,
-                        position,
-                        ..
-                    }
-                    | CopyTask {
-                        parent_line,
-                        list_member_line,
-                        position,
-                        ..
-                    } => (*parent_line, *list_member_line, position.as_ref()),
-                    UpdateTask { position, .. } => (None, None, position.as_ref()),
-                    _ => (None, None, None),
-                };
-                let anchor = match position {
-                    Some(
-                        Position::After { task_line, .. } | Position::Before { task_line, .. },
-                    ) => *task_line,
-                    _ => None,
-                };
-                if (op.id() != other.id()
-                    && other_span
-                        .as_ref()
-                        .is_some_and(|range| span.contains(range.start())))
-                    || (matches!(op, Block { .. })
-                        && [anchor, parent, member]
-                            .into_iter()
-                            .flatten()
-                            .any(|line| span.contains(&line)))
-                    || (moving
-                        && [
-                            anchor,
-                            parent,
-                            member.filter(|_| {
-                                op.id() != other.id()
-                                    && matches!(op, MoveTask { .. } | RemoveTask { .. })
-                            }),
-                        ]
-                        .into_iter()
-                        .flatten()
-                        .any(|line| span.contains(&line)))
-                {
-                    conflicts.insert(op.id());
-                    conflicts.insert(other.id());
-                }
-            }
-        }
-        conflicts
     }
 }
