@@ -105,6 +105,8 @@ struct Record {
     request: Option<Request>,
     batch: Batch,
     identities: BTreeMap<String, Identity>,
+    #[serde(default)]
+    image_digests: BTreeMap<String, [u8; 32]>,
     receipt: Receipt,
 }
 
@@ -244,7 +246,9 @@ impl Config {
         self.check_capacity()?;
         let (batch, resolution) = self.compile(request.clone())?;
         let plan = self.plan(&batch)?;
-        if original.is_some_and(|old| old.identities != plan.identities) {
+        if original.is_some_and(|old| {
+            old.identities != plan.identities || old.image_digests != plan.image_digests
+        }) {
             return Err("Input identity changed. Rediscover before editing");
         }
         let receipt = Receipt {
@@ -273,6 +277,7 @@ impl Config {
             request: Some(request),
             batch,
             identities: plan.identities,
+            image_digests: plan.image_digests,
             receipt,
         };
         self.save(&record)?;
@@ -458,6 +463,20 @@ impl Config {
         self.publish(current, sync, execute)
     }
 
+    fn preflight(&self, record: &Record) -> Result<crate::workspace::Plan> {
+        let plan = match &record.receipt.origin {
+            Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
+            _ => self.plan(&record.batch)?,
+        };
+        if plan.identities != record.identities
+            || plan.image_digests != record.image_digests
+            || plan.preview != record.receipt.preview
+        {
+            return Err("Input identity or proposed edit changed");
+        }
+        Ok(plan)
+    }
+
     // Caller holds the journal lock through preflight and publication.
     fn publish(
         &self,
@@ -466,13 +485,19 @@ impl Config {
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
         let id = &record.receipt.proposal_id;
-        let plan = match &record.receipt.origin {
-            Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
-            _ => self.plan(&record.batch)?,
+        let plan = match self.preflight(&record) {
+            Ok(plan) => plan,
+            Err(reason) => {
+                // A withdrawn grant or swapped image may invalidate the
+                // preview even when the Markdown revision hasn't changed.
+                // Do not keep retrying it ahead of the other approvals.
+                record.receipt.status = Status::Conflicted;
+                record.receipt.conflicts = vec![Conflict::new(None, reason)];
+                record.receipt.preview_version += 1;
+                self.save(&record)?;
+                return Err(reason);
+            }
         };
-        if plan.identities != record.identities || plan.preview != record.receipt.preview {
-            return Err("Input identity or proposed edit changed");
-        }
         let path = &record.batch.destination.path;
         let mut file = self.locked_destination(path, &plan.identities[path])?;
         if read(&file)? != plan.before || record.receipt.expired(now()?) {

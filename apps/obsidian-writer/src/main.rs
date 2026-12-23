@@ -1,6 +1,7 @@
 //! Local stdio planner and separate terminal executor. Only the author can publish.
 mod access;
 mod discovery;
+mod images;
 mod journal;
 #[cfg(test)]
 mod tests;

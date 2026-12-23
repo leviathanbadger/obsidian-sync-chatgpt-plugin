@@ -120,6 +120,10 @@ pub fn approved_path(path: &str) -> bool {
     visible_path(path) && is_markdown(path) && !reserved(path)
 }
 
+pub fn approved_image(path: &str) -> bool {
+    visible_path(path) && crate::image_type(path).is_some() && !reserved(path)
+}
+
 fn reserved(path: &str) -> bool {
     path.split('/').any(|part| {
         matches!(

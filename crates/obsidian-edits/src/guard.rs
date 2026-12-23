@@ -67,6 +67,7 @@ pub fn validate_restore(
     before: &str,
     after: &str,
     property: impl Fn(&str) -> Result<()>,
+    validate: impl FnMut(&str) -> Result<()>,
 ) -> Result<()> {
     let old = Input::parse(before)?;
     let new = Input::parse(after)?;
@@ -79,14 +80,13 @@ pub fn validate_restore(
     {
         return Err(DENIED);
     }
-    let a = &old.note.frontmatter.properties;
-    let b = &new.note.frontmatter.properties;
-    for key in a.keys().chain(b.keys()) {
-        if a.get(key) != b.get(key) {
-            property(key)?;
-        }
-    }
-    Ok(())
+    crate::images::Images::capture(&old, false)
+        .verify(crate::images::Images::capture(&new, false), validate)?;
+    crate::metadata::validate_restore(
+        &old.note.frontmatter.properties,
+        &new.note.frontmatter.properties,
+        property,
+    )
 }
 
 // Compare stable row IDs on both sides. This also catches context changes
@@ -122,8 +122,24 @@ fn scan(
         | Options::ENABLE_TABLES
         | Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_MATH;
+    let mut allowed_images = std::collections::BTreeMap::<usize, usize>::new();
     for (event, span) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
+            Event::Start(Tag::Image { dest_url, .. })
+                if crate::images::literal(&markdown[span.clone()], &dest_url)
+                    && note
+                        .images
+                        .binary_search_by_key(&(body + span.start), |i| i.source.start)
+                        .is_ok_and(|i| {
+                            note.images[i].source.end == body + span.end
+                                && note.images[i].target.as_ref() == dest_url.as_ref()
+                        }) =>
+            {
+                *allowed_images
+                    .entry(note.line_at(body + span.start))
+                    .or_default() += 1;
+                continue;
+            }
             Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock | Tag::Image { .. })
             | Event::Html(_)
             | Event::InlineHtml(_)
@@ -150,6 +166,23 @@ fn scan(
                 .find(close)
                 .map_or(text.len(), |n| cursor + n + close.len());
             mark(start, cursor);
+        }
+    }
+    // Never let a different parser interpretation (including an unresolved
+    // reference, comment or indented example) evade image validation.
+    for (i, row) in doc.rows.iter().enumerate() {
+        let unmatched = row.text.contains("![")
+            && row.text.matches("![").count() != allowed_images.get(&(i + 1)).copied().unwrap_or(0);
+        // Plain commands and inline queries can be meaningful to plugins even
+        // outside CommonMark links, including in a YAML scalar. A task body
+        // replacement must not erase them before we inspect the original.
+        if unmatched
+            || row.text.contains('`')
+            || (row.text.contains(':')
+                && crate::document::active_scheme(&row.text)
+                && crate::images::body_text(&row.text).is_err())
+        {
+            ids.insert(row.id);
         }
     }
     // Blank lines have no Owner entry. Protect them too inside task trees.

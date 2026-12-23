@@ -231,10 +231,18 @@ fn best_effort_can_shift_protected_rows_but_never_change_them() {
     assert_eq!(after, text.replacen("[ ]", "[x]", 1));
     assert_eq!(preview.outcomes[1].status, "skipped");
     assert!(
-        obsidian_edits::validate_restore(text, &text.replace("Hidden", "Edited"), |_| Ok(()))
-            .is_err()
+        obsidian_edits::validate_restore(
+            text,
+            &text.replace("Hidden", "Edited"),
+            |_| Ok(()),
+            |_| Ok(())
+        )
+        .is_err()
     );
-    assert!(obsidian_edits::validate_restore(text, &format!("Intro\n{text}"), |_| Ok(())).is_ok());
+    assert!(
+        obsidian_edits::validate_restore(text, &format!("Intro\n{text}"), |_| Ok(()), |_| Ok(()))
+            .is_ok()
+    );
 }
 
 #[test]
@@ -266,6 +274,8 @@ fn cannot_copy_a_plain_looking_task_out_of_a_template() {
 fn edits_inside_dataview_or_templates_are_blocked_even_when_replacing_the_whole_task() {
     for existing in [
         "Inline \x60= this.status\x60",
+        "obsidian://run?example",
+        "Unclosed \x60= query",
         "<% expression %>",
         "{{variable}}",
         "![img](https://example.org/image.png)",
@@ -274,4 +284,25 @@ fn edits_inside_dataview_or_templates_are_blocked_even_when_replacing_the_whole_
         let ops = json!([{"op":"update_task","id":"task","line":1,"text":"replacement"}]);
         assert!(plan(&text, ops).is_err());
     }
+}
+
+#[test]
+fn undo_checks_restored_property_grants_and_values() {
+    let restore = |yaml: &str| {
+        obsidian_edits::validate_restore(
+            "Body\n",
+            &format!("---\n{yaml}\n---\nBody\n"),
+            |key| {
+                if key == "publish" {
+                    Err("denied")
+                } else {
+                    Ok(())
+                }
+            },
+            |_| Err("unexpected image"),
+        )
+    };
+    assert_eq!(restore("publish: true"), Err("denied"));
+    assert!(restore("cssclasses: ['bad class']").is_err());
+    assert!(restore("cssclasses: ['wide-view']").is_ok());
 }

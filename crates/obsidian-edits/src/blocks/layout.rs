@@ -114,12 +114,12 @@ fn ids(rows: &[Row]) -> Vec<usize> {
 }
 
 pub(super) fn paragraph(doc: &mut Document, text: &str) -> Result<Vec<Row>> {
-    if text.len() > 4096 {
-        return Err("Paragraph exceeds 4096 bytes");
-    }
+    let mut remaining = 4096usize.saturating_sub(text.matches('\n').count());
     text.split('\n')
         .map(|s| {
-            check_text(s)?;
+            remaining = remaining
+                .checked_sub(check_text(s)?)
+                .ok_or("Paragraph exceeds 4096 bytes")?;
             Ok(doc.allocate(s.into()))
         })
         .collect()

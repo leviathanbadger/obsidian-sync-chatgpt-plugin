@@ -13,11 +13,18 @@ impl Config {
         if current != expected {
             return Err("Destination changed since save. Review manually before undo");
         }
-        obsidian_edits::validate_restore(&current, &original, |key| self.check_property(key))?;
+        let mut images = crate::images::Verifier::default();
+        obsidian_edits::validate_restore(
+            &current,
+            &original,
+            |key| self.check_property(key),
+            |target| images.check(self, &saved.batch.destination.path, target),
+        )?;
         let diff = &saved.receipt.preview;
         Ok(Plan {
             before: current,
             after: original,
+            image_digests: images.digests,
             identities: BTreeMap::from([(saved.batch.destination.path.clone(), identity)]),
             preview: Preview {
                 before_revision: diff.after_revision.clone(),
@@ -87,6 +94,7 @@ impl Config {
             batch,
             request: None,
             identities: plan.identities,
+            image_digests: plan.image_digests,
             receipt,
         };
         self.save(&record)?;

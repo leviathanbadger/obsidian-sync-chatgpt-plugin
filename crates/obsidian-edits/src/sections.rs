@@ -87,6 +87,7 @@ impl Sections<'_> {
         position: Option<&SectionPosition>,
     ) -> Result<usize> {
         check_text(title)?;
+        inert(title)?;
         let parent = self.parent(line)?;
         let mut matching = self
             .note
@@ -115,6 +116,7 @@ impl Sections<'_> {
 
     pub fn update(&mut self, line: usize, title: &str) -> Result<usize> {
         check_text(title)?;
+        inert(title)?;
         let h = &self.note.headings[heading(self.note, line)?];
         let id = self.doc.id(line);
         if h.title == title {
@@ -207,7 +209,7 @@ impl Sections<'_> {
         let delta = level as i8 - source.level as i8;
         let parent_id = self.parent_id(parent);
         for row in &self.doc.rows[line - 1..end] {
-            inert(&row.text)?;
+            crate::images::body_text(&row.text)?;
         }
         for h in self.note.headings[index..]
             .iter()

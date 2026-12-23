@@ -61,6 +61,7 @@ vaults:
       excludeTemplates: true
       headingLevels: [2, 3, 4, 5, 6]
       allowPatches: false
+      allowedProperties: [tags, aliases, title, status, priority, due]
       verificationWaitSeconds: 60
       approval:
         mode: manual
@@ -88,9 +89,18 @@ writes:
     excludeTemplates: true
     headingLevels: [2, 3, 4, 5, 6]
     allowPatches: false
+    allowedProperties: [tags, aliases, title, status, priority, due]
     verificationWaitSeconds: 60
     approval: {mode: manual, expirationHours: 168, maxPending: 100}
 ```
+
+The example restricts property changes to six keys. Omit `allowedProperties`
+for the [built-in defaults](limited-writes.md#properties-tags-and-aliases)
+or use `[]` to disable all property changes. The [protected content and
+image rules](limited-writes.md#protected-content-and-image-embeds) apply in
+both approval modes and cannot be disabled. The writer can verify existing
+raster images in the author replica. Include attachment folders in
+`exclusions` if agents should not be able to embed them.
 
 The reader validates this configuration but gains no write handlers.
 Editing a local Compose reader config alone cannot enable publication.
@@ -146,7 +156,7 @@ Mandatory exclusions and configured patterns still apply.
 
 Call the writer's read-only `get_edit_policy` with `{"vault":"Example",
 "path":"Daily Notes/2026-01-15.md"}`. Omit `path` for general capabilities.
-Check `access.source`, `access.destination`, `allow_patches`, and
+Check `access.source`, `access.destination`, `allow_patches`, `allowed_properties` and
 `template_settings_found` after refresh. This checks policy without enumerating
 private paths or confirming file existence. Use `preview_edits` for operation
 schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`

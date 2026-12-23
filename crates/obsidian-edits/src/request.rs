@@ -20,6 +20,9 @@ pub struct Request {
     #[serde(default)]
     pub sources: BTreeMap<String, Note>,
     /// Prefer task and section operations. A patch has no semantic conflict resolution.
+    /// Check get_edit_policy for writable keys. Protected content, including templates,
+    /// code and remote embeds, cannot be edited. Use literal ![[path.png]] or ![alt](path.png)
+    /// for existing vault rasters, or Markdown base64 image data URIs up to 16 KiB.
     #[schemars(length(min = 1, max = 64))]
     pub operations: Vec<Edit>,
 }

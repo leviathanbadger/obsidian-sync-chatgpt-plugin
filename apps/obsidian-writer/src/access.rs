@@ -83,6 +83,12 @@ impl Config {
         }
     }
 
+    pub(crate) fn image_allowed(&self, path: &str) -> Result<bool> {
+        Ok(obsidian_vaults::write_policy::approved_image(path)
+            && !matches_any(&self.exclusions, path, true)
+            && !self.templates()?.excludes(path))
+    }
+
     pub fn access(&self, path: &str) -> Result<Access> {
         Ok(self.decide(path, &self.templates()?))
     }
@@ -127,7 +133,8 @@ impl Config {
             restrictions: vec![
                 "One existing Markdown destination per batch. No file creation, rename or deletion.",
                 "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
-                "Avoid executable markup, templates, HTML, embeds and code. Patch requires exact original lines.",
+                "Protected regions, code, templates, HTML and remote embeds are off limits. Patch requires exact original lines.",
+                "Insert up to eight distinct existing vault PNG, JPEG, GIF or WebP files by exact root or note-relative path, or base64 image data URIs up to 16 KiB. Use ![[path.png]] or ![alt](path.png).",
                 "Access is rechecked before saving. In automatic mode apply_edits authorizes publication without a human prompt.",
             ],
         })

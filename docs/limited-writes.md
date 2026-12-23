@@ -121,7 +121,7 @@ See [conflicts and recovery](writer-recovery.md) for `check_edit_conflicts`,
 `rebase_edits`, `preview_undo`, journal recovery and offline Sync comparisons.
 
 Limits include 64 operations, eight source notes, 64 KiB per normalized
-request, 256 KiB and 16,384 lines per note, 4 KiB per new text field and
+request, 256 KiB and 16,384 lines per note, 4 KiB per new text field (excluding permitted image data) and
 128 KiB for the combined removed and inserted bytes. The journal accepts
 20 new previews per minute and 256 simultaneous unsubmitted previews. Archive the whole
 fixture and journal together when finished. Use simple unordered checkboxes.
@@ -131,6 +131,39 @@ template syntax and active embeds can cause an edit to be rejected.
 The [edit planning benchmark](../benchmarks/edit-planning/README.md) measures
 conflict detection, stale references and repeated parsing on synthetic notes.
 Larger batches are exercised only inside the benchmark.
+
+## Protected content and image embeds
+
+Every plan compares protected rows by stable identity, order and exact text.
+A shift caused by unrelated edits is fine. Inserting into a protected region,
+replacing a checkbox inside one or changing which rows are protected fails.
+This covers template expressions (`<% ... %>` and `{{ ... }}`), Obsidian comments,
+code including Dataview, math, HTML, reference definitions, unsafe links and
+unsupported embeds. These checks apply to grouped edits, task copies, rebases,
+final cleanup and publication in either approval mode. Undo compares protected
+text in order and checks restored properties and images against current policy.
+A best-effort operation may be skipped. A failed final check rejects the batch.
+These checks cannot predict what every third-party plugin does with ordinary
+text or metadata.
+
+In task text, paragraphs or permitted patches, use a literal, single-line
+`![[Assets/Map view.png|320]]` or `![Map](Assets/Map%20view.png)`. Supply
+the exact vault path or a note-relative path such as `./Map.png`. A vault-root
+match wins for unqualified paths. The writer does not search for a matching
+basename. Exclusions, template folders, hidden files, nested vaults, symlinks
+and hard links still restrict access. An image does not need a Markdown source
+grant. Add a folder exclusion such as `Private/**` to deny its attachments.
+
+Use `![Map](data:image/png;base64,...)` for small inline images. The entire
+data URI is limited to 16 KiB. Each batch can introduce up to eight distinct
+image targets. The note, request and preview limits still apply. Both forms
+require a decodable PNG, JPEG, GIF or WebP within the reader's pixel limits.
+Local files are limited to 8 MiB. The writer checks image bytes before saving.
+An attachment changed since preview requires a fresh proposal. SVG, HTML,
+reference-style images, remote URLs, queries, fragments and non-image embeds
+are blocked even for hosts listed in `remoteImages`. The writer makes no
+network requests for images. Once synced, the reader's usual analysis
+settings apply to new embeds.
 
 ## Keep the reader read-only
 
@@ -353,7 +386,7 @@ to create additional groups.
 ```
 
 Paragraph text allows soft line breaks within one paragraph, up to 4096
-bytes. Omit the native ID from replacement text. Use task operations for
+bytes excluding permitted image data. Omit the native ID from replacement text. Use task operations for
 individual checkboxes and nested lists. Whole-list edits support direct
 unordered task lists under the root or a section. Inserting or moving a
 list beside another can change its outer bullets to keep both groups
@@ -399,13 +432,13 @@ in the `operations` array alongside any independent task edits.
   Supply 1–128
   consecutive whole lines in `old_lines`, including indentation and trailing
   spaces. Omit line endings and the file's UTF-8 signature. Use `""` for a
-  blank line. Each line is limited to 4 KiB.
+  blank line. Each line is limited to 4 KiB excluding permitted image data.
 - Supply up to 128 replacement lines. Use `[]` to delete the selection.
   To insert, repeat an existing anchor line in the replacement and add
   the new lines beside it. The writer preserves LF or CRLF and reports
   the first resulting line, or null for deletion.
 - Keep patches clear of frontmatter, headings, task trees, block IDs,
-  executable markup, comments, embeds and code. The writer reparses the
+  executable markup, comments, unsupported embeds and code. The writer reparses the
   result to check that surrounding structure stays intact.
 - On a mismatch, reread the note and prepare a new preview with a fresh
   key. A stale destination always blocks that patch. With `best_effort`, an

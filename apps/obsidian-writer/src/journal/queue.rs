@@ -131,7 +131,7 @@ impl Config {
         }
         let (batch, resolution) = self.compile(request.clone())?;
         let plan = self.plan(&batch)?;
-        if plan.identities != record.identities {
+        if plan.identities != record.identities || plan.image_digests != record.image_digests {
             return Err("Input identity changed");
         }
         // A best-effort batch must never gain or lose operations under

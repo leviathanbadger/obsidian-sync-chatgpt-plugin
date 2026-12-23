@@ -181,10 +181,10 @@ pub fn heading(note: &Structure, line: usize) -> Result<usize> {
         .map_err(|_| "Line must identify a heading")
 }
 
-pub fn check_text(text: &str) -> Result<()> {
+pub fn check_text(text: &str) -> Result<usize> {
     if text.trim().is_empty()
         || text.contains('^')
-        || text.len() > 4096
+        || text.len() > 65536
         || text.chars().any(|c| {
             c.is_control() && c != '\t'
                 || matches!(c,'\u{2028}'|'\u{2029}'|'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}')
@@ -192,28 +192,25 @@ pub fn check_text(text: &str) -> Result<()> {
     {
         return Err("Expected one nonblank line of at most 4096 bytes without block IDs");
     }
-    inert(text)
+    let size = crate::images::body_text(text)?;
+    if size > 4096 {
+        return Err("Text exceeds 4096 bytes excluding image data");
+    }
+    Ok(size)
+}
+
+pub(crate) fn active_scheme(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    ["obsidian:", "javascript:", "data:", "command:", "vbscript:"]
+        .iter()
+        .any(|s| lower.contains(s))
 }
 
 pub fn inert(text: &str) -> Result<()> {
-    let lower = text.to_ascii_lowercase();
-    if [
-        "<",
-        ">",
-        "{{",
-        "}}",
-        "%%",
-        "`",
-        "~~~",
-        "![",
-        "obsidian:",
-        "javascript:",
-        "data:",
-        "command:",
-        "vbscript:",
-    ]
-    .iter()
-    .any(|s| lower.contains(s))
+    if ["<", ">", "{{", "}}", "%%", "`", "~~~", "!["]
+        .iter()
+        .any(|s| text.contains(s))
+        || (text.contains(':') && active_scheme(text))
     {
         return Err("Template, embed, command or executable markup is unsupported");
     }

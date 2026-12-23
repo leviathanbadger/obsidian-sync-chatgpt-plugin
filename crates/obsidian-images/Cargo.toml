@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+obsidian-raster.workspace = true
 obsidian-fs.workspace = true
 obsidian-http.workspace = true
 async-openai.workspace = true

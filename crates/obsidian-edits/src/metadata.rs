@@ -298,6 +298,31 @@ impl Action {
     }
 }
 
+// A legacy backup can contain a value that the current writer would
+// refuse to insert. Apply the same typed constraints to restored fields,
+// without validating or reformatting unrelated user properties.
+pub(crate) fn validate_restore(
+    before: &Properties,
+    after: &Properties,
+    allow: impl Fn(&str) -> Result<()>,
+) -> Result<()> {
+    for key in before.keys().filter(|key| !after.contains_key(*key)) {
+        allow(key)?;
+    }
+    let mut restored = after.clone();
+    for (key, value) in after {
+        if before.get(key) != Some(value) {
+            allow(key)?;
+            Action::Set {
+                key: key.clone(),
+                value: value.clone(),
+            }
+            .change(&mut restored)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn apply(input: &Input, action: &Action) -> Result<(Input, Option<usize>)> {
     let meta = &input.note.frontmatter;
     if meta.invalid_yaml {

@@ -232,3 +232,21 @@ fn refresh_preserves_strict_and_preview_only_limits() {
         assert!(cfg.review(&id, |_, _| true).is_err());
     }
 }
+
+#[test]
+fn automatic_rebase_must_not_follow_a_task_into_a_template() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.mode = ApprovalMode::Automatic;
+    let mut request = crate::tests::request(&cfg);
+    request.operations.remove(0);
+    let id = cfg.preview(request).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    let changed = "## Tasks\n<%*\n- [ ] Temp\n%>\n";
+    fs::write(cfg.root.join("List.md"), changed).unwrap();
+    cfg.pump(false, false, |_| panic!()).unwrap();
+    assert_eq!(cfg.status(&id).unwrap().status, Status::Conflicted);
+    assert_eq!(
+        fs::read_to_string(cfg.root.join("List.md")).unwrap(),
+        changed
+    );
+}

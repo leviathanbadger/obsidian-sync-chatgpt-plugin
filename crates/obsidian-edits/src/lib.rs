@@ -7,6 +7,7 @@ mod conflicts;
 mod document;
 mod edit;
 mod guard;
+mod images;
 pub use guard::validate_restore;
 mod metadata;
 mod patch;
@@ -82,6 +83,31 @@ impl Batch {
         sources: &BTreeMap<String, String>,
         levels: &[u8],
     ) -> Result<(Preview, String)> {
+        self.plan_inner::<GROUP>(before, sources, levels, |_| {
+            Err("An image validator is required")
+        })
+    }
+
+    /// As with plan(), the caller supplies policy-checked notes. Additionally
+    /// resolve and decode each inserted raster against the destination vault.
+    pub fn plan_with_images(
+        &self,
+        before: &str,
+        sources: &BTreeMap<String, String>,
+        levels: &[u8],
+        validate: impl FnMut(&str) -> Result<()>,
+    ) -> Result<(Preview, String)> {
+        self.validate()?;
+        self.plan_inner::<true>(before, sources, levels, validate)
+    }
+
+    fn plan_inner<const GROUP: bool>(
+        &self,
+        before: &str,
+        sources: &BTreeMap<String, String>,
+        levels: &[u8],
+        validate: impl FnMut(&str) -> Result<()>,
+    ) -> Result<(Preview, String)> {
         if self.destination.revision != content_revision(before) {
             return Err("Stale destination revision");
         }
@@ -94,6 +120,7 @@ impl Batch {
             inputs.insert(name.clone(), Input::parse(text)?);
         }
         let mut current = Input::parse(before)?;
+        let images = images::Images::capture(&current, true);
         let regions = guard::Regions::capture(&current)?;
         let mut targets = Targets {
             original_len: current.doc.rows.len(),
@@ -195,6 +222,7 @@ impl Batch {
             }
         }
         regions.verify(&current)?;
+        images.verify(images::Images::capture(&current, true), validate)?;
         if current.doc.owners(&current.note)? != current.owners {
             return Err("Inconsistent final structure");
         }

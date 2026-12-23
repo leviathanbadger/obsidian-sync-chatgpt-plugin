@@ -1,6 +1,6 @@
 use crate::{
     Operation, Result,
-    document::{Document, MAX_NOTE, Owner, Row, check_text, inert, task},
+    document::{Document, MAX_NOTE, Owner, Row, check_text, task},
     placement::{Place, Selector, Targets},
     sections,
 };
@@ -37,7 +37,7 @@ pub(crate) fn new_task(
         return Err("Invalid checkbox marker");
     }
     let row = doc.allocate(format!("{}{} [{c}] {text}", place.indent, place.bullet));
-    inert(&row.text)?;
+    crate::images::body_text(&row.text)?;
     owners.insert(row.id, Owner::Task(place.heading, place.parent));
     Ok(row)
 }
@@ -84,7 +84,7 @@ pub(crate) fn replace_body(
         }
         row.replace_range(n + 3..n + 3 + t.marker.len_utf8(), &c.to_string());
     }
-    inert(row)
+    crate::images::body_text(row).map(|_| ())
 }
 
 // Reindent only a shared literal prefix. Never guess tab columns.
@@ -92,7 +92,7 @@ fn place_rows(mut rows: Vec<Row>, place: &Place, old_prefix: &str, copy: bool) -
     let mut remaining = MAX_NOTE;
     for (i, row) in rows.iter_mut().enumerate() {
         let text = &row.text;
-        inert(text)?;
+        crate::images::body_text(text)?;
         if copy
             && (text.contains('^')
                 || text.contains("](")
@@ -261,7 +261,7 @@ pub fn apply(
                 return Err("Task subtree changed. Refresh list_blocks");
             }
             for row in doc.rows.drain(start - 1..t.end_line) {
-                inert(&row.text)?;
+                crate::images::body_text(&row.text)?;
                 owners.remove(&row.id);
             }
             removed = true;
@@ -405,7 +405,7 @@ pub fn apply(
                 crate::guard::Regions::check_source(input, from, end)?;
                 let rows = detach(&mut doc, from, end, &mut place.at)?;
                 for row in &rows {
-                    inert(&row.text)?
+                    crate::images::body_text(&row.text)?;
                 }
                 doc.rows.splice(place.at..place.at, rows);
             }

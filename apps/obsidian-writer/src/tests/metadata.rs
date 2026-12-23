@@ -405,3 +405,20 @@ fn cssclasses_only_accept_class_tokens() {
         );
     }
 }
+
+#[test]
+fn grouped_metadata_preserves_multiline_protected_regions() {
+    let (_base, cfg) = fixture();
+    for (open, close) in [("<%*", "%>"), ("{{", "}}"), ("%%", "%%")] {
+        let note = format!("---\n# {open}\nstatus: draft\npriority: 2\n# {close}\n---\nBody\n");
+        let request = plan(
+            &cfg,
+            &note,
+            json!([
+                {"op":"set_property","id":"one","key":"status","value":"done"},
+                {"op":"set_property","id":"two","key":"priority","value":1}
+            ]),
+        );
+        assert!(matches!(cfg.preview(request), Err(reason) if reason.contains("protected")));
+    }
+}

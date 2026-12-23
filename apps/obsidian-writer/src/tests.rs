@@ -1,5 +1,6 @@
 mod access;
 mod blocks;
+mod images;
 mod metadata;
 mod recovery;
 use super::*;

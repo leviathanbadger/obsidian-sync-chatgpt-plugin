@@ -1,0 +1,11 @@
+[package]
+name = "obsidian-raster"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+image.workspace = true
+
+[lints]
+workspace = true

@@ -71,6 +71,7 @@ pub struct Plan {
     pub before: String,
     pub after: String,
     pub identities: BTreeMap<String, Identity>,
+    pub image_digests: BTreeMap<String, [u8; 32]>,
     pub preview: Preview,
 }
 
@@ -198,13 +199,16 @@ impl Config {
     }
 
     fn parent(root: &Path, path: &str) -> Result<Dir> {
-        let mut dir = open_root(root).map_err(|_| "Workspace inaccessible")?;
+        Self::open_parent(root, path).map_err(|_| "Nested vault or inaccessible folder")
+    }
+    pub(crate) fn open_parent(root: &Path, path: &str) -> std::io::Result<Dir> {
+        let mut dir = open_root(root)?;
         if let Some((folder, _)) = path.rsplit_once('/') {
             for part in folder.split('/') {
-                dir = open_child(&dir, part).map_err(|_| "Folder inaccessible")?;
+                dir = open_child(&dir, part)?;
                 match dir.symlink_metadata(".obsidian") {
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-                    _ => return Err("Nested vault or inaccessible folder"),
+                    _ => return Err(std::io::ErrorKind::PermissionDenied.into()),
                 }
             }
         }
@@ -281,11 +285,16 @@ impl Config {
             identities.insert(note.path.clone(), id);
         }
         identities.insert(path.clone(), identity);
-        let (preview, after) = batch.plan(&before, &inputs, &self.heading_levels)?;
+        let mut images = crate::images::Verifier::default();
+        let (preview, after) =
+            batch.plan_with_images(&before, &inputs, &self.heading_levels, |target| {
+                images.check(self, path, target)
+            })?;
         Ok(Plan {
             before,
             after,
             identities,
+            image_digests: images.digests,
             preview,
         })
     }

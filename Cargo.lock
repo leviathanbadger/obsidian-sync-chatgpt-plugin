@@ -1349,6 +1349,7 @@ dependencies = [
  "obsidian-fs",
  "obsidian-http",
  "obsidian-markdown",
+ "obsidian-raster",
  "obsidian-vaults",
  "percent-encoding",
  "reqwest",
@@ -1414,6 +1415,13 @@ dependencies = [
  "serde_json",
  "tempfile",
  "tokio",
+]
+
+[[package]]
+name = "obsidian-raster"
+version = "0.1.0"
+dependencies = [
+ "image",
 ]
 
 [[package]]
@@ -1486,17 +1494,20 @@ dependencies = [
 name = "obsidian-writer"
 version = "0.1.0"
 dependencies = [
+ "base64 0.23.1",
  "cap-fs-ext",
  "cap-std",
  "libc",
  "obsidian-edits",
  "obsidian-fs",
  "obsidian-markdown",
+ "obsidian-raster",
  "obsidian-vaults",
  "rmcp",
  "schemars",
  "serde",
  "serde_json",
+ "sha2",
  "tempfile",
  "tokio",
  "uuid",
