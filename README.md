@@ -5,7 +5,7 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
-[offline task and block writer](docs/limited-writes.md#try-the-offline-writer). The reader indexes
+[offline writer](docs/limited-writes.md#try-the-offline-writer). The reader indexes
 local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
@@ -1176,6 +1176,8 @@ filename-only match. Use the returned `vault` and `path` with `read_file` to
 read the full text.
 
 ### Properties, tags and filtered search
+
+The [offline writer](docs/limited-writes.md#properties-tags-and-aliases) supports reviewed edits to frontmatter properties, tags and aliases. The reader tools below remain read-only.
 
 Use `get_note_info` to inspect a note's current `aliases`, `tags` and
 `properties`. Check `warning` for skipped or incomplete metadata. The reader

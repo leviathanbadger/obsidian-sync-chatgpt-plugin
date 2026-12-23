@@ -88,7 +88,7 @@ serve as sources for edits to a different note.
 
 Start `obsidian-writer serve POLICY.json` over stdio from the same working
 directory. Give only trusted local clients the process handles. Use
-`list_blocks` on the writer for each note you plan to use. Its CLI equivalent
+`list_blocks` or `get_note_properties` on the writer for each note you plan to use. The block discovery command
 `obsidian-writer blocks POLICY.json List.md` prints one JSON page per line.
 
 1. `preview_edits` accepts the [batch contract](#batch-contract). It records
@@ -144,7 +144,7 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
 
-The offline planner implements W0 through W6. Live execution, Sync and
+The offline planner implements W0 through W7. Live execution, Sync and
 remote approval remain future work.
 
 | Stage | Scope | Required evidence |
@@ -156,6 +156,7 @@ remote approval remain future work.
 | W4 | Opt-in [exact body patches](#exact-body-patches) alongside task operations. | Require exact original lines, reject overlapping ranges and protect structured content. |
 | W5 | [Position, move and rename sections](#heading-selection-and-creation). | Preserve the complete subtree and verify the resulting heading hierarchy. |
 | W6 | [Edit paragraphs and checkbox lists](#paragraphs-and-task-lists). | Verify block boundaries, native IDs, sibling order, nested tasks and explicit confirmation of deleted prose. |
+| W7 | [Edit properties, tags and aliases](#properties-tags-and-aliases). | Validate typed values, preserve unrelated YAML and the Markdown body, and refuse stale field changes. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -229,6 +230,64 @@ an existing task to the front of its own list. The revisions are placeholders.
   ]
 }
 ```
+
+### Properties, tags and aliases
+
+In the offline writer, call `get_note_properties` with `vault` and `path`.
+The optional `revision` pins the read. Check `invalid_yaml` and `warning`.
+The response includes the raw typed `properties` map, projected `aliases`
+and `effective_tags`, which combines frontmatter and inline tags. Discovery
+stores fingerprints for stale previews just like `list_blocks`. Use the
+returned revision with `preview_edits`. Metadata edits work with
+`allow_patches` disabled and can share a batch with task and block edits.
+
+| Operation | Fields besides `op` and `id` | Behavior |
+| --- | --- | --- |
+| `set_property` | `key`, `value` | Create or replace a top-level field using a JSON value. A missing frontmatter section is created in the existing note. Null is a value. |
+| `remove_property` | `key` | Delete the entire field if present. |
+| `rename_property` | `key`, `new_key` | Preserve the YAML value and reject collisions. |
+| `add_property_value` | `key`, `value` | Append a unique list item. Missing or null fields become lists. |
+| `remove_property_value` | `key`, `value` | Remove all exact typed matches. The number `42` and the string `"42"` differ. |
+| `add_tag`, `remove_tag` | `tag` | Match a frontmatter tag using the reader's Unicode normalization, ignoring case and an optional leading `#`. |
+| `rename_tag` | `tag`, `new_tag` | Rename an exact tag in this note only. Subtags are independent. |
+| `add_alias`, `remove_alias` | `alias` | Add a unique note alias or remove matching aliases. Matching is case sensitive. |
+| `rename_alias` | `alias`, `new_alias` | Rename an alias in this note. Links elsewhere stay unchanged. |
+
+Example operations for one preview and one approval follow.
+
+```json
+[
+  {"id":"status","op":"set_property","key":"reviewed","value":true},
+  {"id":"priority","op":"set_property","key":"priority","value":2},
+  {"id":"owner","op":"add_property_value","key":"owners","value":"Team A"},
+  {"id":"classify","op":"add_tag","tag":"planning/active"},
+  {"id":"retire","op":"remove_tag","tag":"planning/draft"},
+  {"id":"name","op":"add_alias","alias":"Launch plan"}
+]
+```
+
+Property names are exact top-level keys. A dot in a key is literal.
+Use the dedicated operations for individual tags and aliases. They retain
+the existing plural or singular key (`tags`/`tag`, `aliases`/`alias`) and
+prefer the plural for new fields. They reject ambiguous pairs. Editing a
+scalar collection can convert it to a list. Removing the last item leaves
+an empty list. Use `remove_property` to delete the key. Tag operations leave
+inline hashtags in prose, code and tasks untouched, so a removed tag can
+still appear in `effective_tags`.
+
+The writer preserves the Markdown body byte for byte and edits only the
+selected YAML fields. It keeps comments and existing block-list formatting
+where possible. Changed values can be re-quoted or rendered as flow lists.
+Invalid or oversized YAML, unsupported layouts such as a flow mapping at
+the document root, unsafe markup and changes that would alter another
+field are rejected. The complete result is parsed using the reader's
+limits before each operation is accepted.
+
+Operations run in request order. With `rebase_safe`, edits can follow body
+changes or unrelated property updates. A concurrent change to a targeted
+field, either end of a rename, or either spelling of a tag or alias field
+blocks that operation. With `best_effort`, check skipped operations in the
+receipt. Any change after preview still requires fresh approval.
 
 ### Paragraphs and task lists
 
