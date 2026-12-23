@@ -3,7 +3,7 @@
 mod analysis;
 use super::*;
 use obsidian_markdown::VideoId;
-use obsidian_videos::{Batch, Fetcher, Lookup, Metadata, TTL};
+use obsidian_videos::{Batch, Lookup, Metadata, TTL};
 use schemars::JsonSchema;
 use serde::Serialize;
 use std::collections::BTreeMap;
@@ -422,7 +422,9 @@ impl State {
         let before = job.outcomes(jobs.analysis.enabled);
         let delay = match result {
             Ok(_) => TTL,
-            Err("cache_unavailable") => Duration::from_secs(30),
+            Err("cache_unavailable" | "service_unavailable" | "queue_full") => {
+                Duration::from_secs(30)
+            }
             Err(_) => Duration::from_secs(900),
         };
         job.queued = false;
@@ -472,7 +474,10 @@ impl State {
     }
 }
 
-pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Result<()> {
+pub(super) fn start(
+    state: &Arc<RwLock<State>>,
+    mut fetcher: crate::enrichment::Videos,
+) -> io::Result<()> {
     for name in &fetcher.vaults {
         state
             .write()
@@ -489,9 +494,10 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Res
     thread::Builder::new()
         .name("video-metadata".into())
         .spawn(move || {
+            let mut checked = Instant::now();
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                if fetcher.key_rotated() {
+                if crate::enrichment::retry_credentials(&mut checked) {
                     for jobs in state.write().unwrap().videos.0.values_mut() {
                         jobs.resume_after_rotation();
                     }
@@ -504,21 +510,39 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut fetcher: Fetcher) -> io::Res
                 };
                 let batch = match work {
                     Work::Check(id) => {
-                        let Some(result) = fetcher.cached(&name, &id) else {
-                            if let Some(state) = weak.upgrade()
-                                && let Some(jobs) = state.write().unwrap().videos.0.get_mut(&name)
-                            {
-                                jobs.queue_miss(&id);
-                            }
-                            continue;
+                        // Probe up to one provider batch at a time. Queue just the
+                        // misses for the original fixed window, even on a busy cache.
+                        let Some(state) = weak.upgrade() else { return };
+                        let ids = {
+                            let guard = state.read().unwrap();
+                            let Some(jobs) = guard.videos.0.get(&name) else {
+                                continue;
+                            };
+                            let now = Instant::now();
+                            std::iter::once(id.clone())
+                                .chain(
+                                    jobs.entries
+                                        .iter()
+                                        .filter(|(v, j)| **v != id && !j.queued && j.next <= now)
+                                        .map(|(v, _)| v.clone()),
+                                )
+                                .take(50)
+                                .collect::<Vec<_>>()
                         };
-                        Batch {
-                            cache_hits: u64::from(result.is_ok()),
-                            results: vec![(id, result)],
-                            requested: false,
+                        drop(state);
+                        let hits = fetcher.fetch_batch(&name, ids.clone(), true);
+                        if let Some(state) = weak.upgrade()
+                            && let Some(jobs) = state.write().unwrap().videos.0.get_mut(&name)
+                        {
+                            for id in ids {
+                                if !hits.results.iter().any(|(v, _)| *v == id) {
+                                    jobs.queue_miss(&id);
+                                }
+                            }
                         }
+                        hits
                     }
-                    Work::Fetch(ids) => fetcher.fetch_batch(&name, ids),
+                    Work::Fetch(ids) => fetcher.fetch_batch(&name, ids, false),
                 };
                 let requested = batch.requested;
                 if let Some(state) = weak.upgrade() {

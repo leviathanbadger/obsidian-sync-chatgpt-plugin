@@ -1,0 +1,26 @@
+{{- define "obsidian-mcp.usesMedia" -}}
+{{- if or .imageAnalysis .videoMetadata (and .writes .writes.enabled .writes.moderation .writes.moderation.enabled) }}yes{{ end -}}
+{{- end }}
+{{- define "obsidian-mcp.profile" -}}
+{{- default (printf "p-%s" (.name | sha256sum | trunc 20)) .mediaProfile -}}
+{{- end }}
+{{- if .Values.mediaService.export }}
+{{- $profiles := dict }}
+{{- range .Values.vaults }}
+{{- if include "obsidian-mcp.usesMedia" . }}
+{{- $name := include "obsidian-mcp.profile" . }}
+{{- if hasKey $profiles $name }}{{ fail "Choose distinct mediaProfile values for export" }}{{ end }}
+{{- $p := dict "cacheNamespace" .name "invalidateImageCache" $.Values.invalidateImageCacheOnSettingsChange "youtube" (not (empty .videoMetadata)) }}
+{{- if .imageAnalysis }}{{ $_ := set $p "image" .imageAnalysis }}{{ end }}
+{{- if .videoAnalysis }}{{ $_ := set $p "video" .videoAnalysis }}{{ end }}
+{{- if and .writes .writes.enabled .writes.moderation .writes.moderation.enabled }}{{ $_ := set $p "moderation" .writes.moderation }}{{ end }}
+{{- $_ := set $profiles $name $p }}
+{{- end }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-media-export
+data:
+  values.json: {{ dict "profiles" $profiles "secrets" (dict "openai" .Values.openai.secretName "gemini" .Values.gemini.secretName "youtube" .Values.youtube.secretName) | mustToJson | quote }}
+{{- end }}

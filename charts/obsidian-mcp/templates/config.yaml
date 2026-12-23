@@ -11,7 +11,6 @@ data:
     {{- $names := dict }}
     {{- $headless := list }}
     {{- $analysis := dict }}
-    {{- $moderation := false }}
     {{- $videos := dict }}
     {{- $gemini := dict }}
     {{- $remote := dict }}
@@ -26,7 +25,6 @@ data:
     {{- if and .writes.mediaReview .writes.mediaReview.images (not .imageAnalysis) }}{{ fail "Image review requires imageAnalysis on the same vault" }}{{ end }}
     {{- if and .writes.mediaReview .writes.mediaReview.videos (not .videoAnalysis) }}{{ fail "Video review requires videoAnalysis on the same vault" }}{{ end }}
     {{- if and .writes.moderation .writes.moderation.enabled }}
-    {{- $moderation = true }}
     {{- if not (or .writes.moderation.images .writes.moderation.videoDescriptions .writes.moderation.insertedText) }}{{ fail "Choose at least one moderation input" }}{{ end }}
     {{- if and .writes.moderation.videoDescriptions (not (and .writes.mediaReview .writes.mediaReview.videos)) }}{{ fail "Video moderation requires video review" }}{{ end }}
     {{- end }}
@@ -99,17 +97,20 @@ data:
     remoteImages: {{ $remote | toJson }}
     {{- end }}
     {{- if $gemini }}
-    geminiApiKeyFile: /run/obsidian-gemini/apiKey
     videoAnalysis: {{ $gemini | toJson }}
     {{- end }}
     {{- if $videos }}
-    youtubeApiKeyFile: /run/obsidian-youtube/apiKey
     videoMetadata: {{ $videos | toJson }}
     {{- end }}
-    {{- if or $analysis $moderation }}
-    openaiApiKeyFile: /run/obsidian-openai/apiKey
-    {{- end }}
     {{- if $analysis }}
-    invalidateImageCacheOnSettingsChange: {{ .Values.invalidateImageCacheOnSettingsChange }}
     imageAnalysis: {{ $analysis | toJson }}
+    {{- end }}
+    {{- $profiles := dict }}
+    {{- range .Values.vaults }}
+    {{- if include "obsidian-mcp.usesMedia" . }}
+    {{- $_ := set $profiles .name (include "obsidian-mcp.profile" .) }}
+    {{- end }}
+    {{- end }}
+    {{- if $profiles }}
+    mediaService: {{ dict "endpoint" .Values.mediaService.endpoint "profiles" $profiles | mustToJson }}
     {{- end }}

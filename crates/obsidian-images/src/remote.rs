@@ -63,7 +63,7 @@ impl crate::Source {
 }
 
 impl RemoteImages {
-    pub(crate) fn private_hosts(&self) -> &std::collections::BTreeSet<String> {
+    pub fn private_hosts(&self) -> &std::collections::BTreeSet<String> {
         &self.policy.private_hosts
     }
 

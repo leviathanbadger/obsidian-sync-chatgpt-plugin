@@ -1,6 +1,5 @@
 mod config;
 mod http;
-mod review;
 
 use std::{error::Error, fs, io, path::Path, process::ExitCode, time::Duration};
 
@@ -24,15 +23,6 @@ fn main() -> ExitCode {
 async fn run() -> Result<(), Box<dyn Error>> {
     let shutdown = shutdown_signal()?;
     let yaml = fs::read_to_string("/etc/obsidian-mcp/config.yaml")?;
-    if std::env::args().nth(1).as_deref() == Some("review-media") {
-        let vault = std::env::var("VAULT").map_err(|_| "Missing reviewer vault")?;
-        let providers = config::review(&yaml, &vault)?;
-        tokio::select! {
-            result=review::run(vault,providers)=>result?,
-            _=shutdown=>{}
-        }
-        return Ok(());
-    }
     let config::Parsed {
         vaults,
         headless,

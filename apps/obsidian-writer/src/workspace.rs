@@ -28,6 +28,8 @@ fn is_true(value: &bool) -> bool {
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(skip)]
+    pub media_service: Option<media_client::Service>,
+    #[serde(skip)]
     pub watches: crate::journal::Watches,
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub headless: bool,
@@ -97,6 +99,8 @@ struct ImageLimits {
 
 #[derive(Deserialize)]
 struct Deployment {
+    #[serde(rename = "mediaService")]
+    media_service: Option<media_client::Service>,
     #[serde(default, rename = "remoteImages")]
     remote: BTreeMap<String, Vec<write_policy::RemoteOrigin>>,
     #[serde(default, rename = "imageAnalysis")]
@@ -121,6 +125,7 @@ impl Deployment {
             .get(&vault)
             .and_then(|settings| settings.max_images_per_note);
         Ok(Config {
+            media_service: self.media_service,
             watches: Default::default(),
             remote_images: self.remote.remove(&vault).unwrap_or_default(),
             vault,

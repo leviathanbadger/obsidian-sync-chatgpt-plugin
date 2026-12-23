@@ -10,6 +10,7 @@ import tempfile
 import time
 import uuid
 
+import media_fixture
 from helm_sidecars import KUBE, deploy, smoke
 
 
@@ -39,8 +40,8 @@ def store(deployment, fields, value):
     for part in fields:
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
-    result = smoke.kube("exec", deployment, "-c", "redis", "--", "redis-cli", "-s",
-                        "/run/obsidian-cache/redis.sock", "SET", "obsidian:result:v1:" + digest.hexdigest(),
+    result = smoke.kube("exec", deployment + "-api", "-c", "redis", "--", "redis-cli", "-s",
+                        "/socket/redis.sock", "SET", "obsidian:result:v1:" + digest.hexdigest(),
                         "ready:" + value, "EX", "3600")
     assert result.strip() == "OK"
 
@@ -284,6 +285,7 @@ def main():
             subprocess.run([*KUBE, "create", "secret", "generic", secret,
                             "--from-literal=apiKey=REPLACE_ME"], check=True)
             cleanup.callback(subprocess.run, [*KUBE, "delete", "secret", secret], check=True)
+        media_fixture.install(cleanup, helm, release, values)
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
                                          "--ignore-not-found", "--timeout=90s"], check=True)
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],

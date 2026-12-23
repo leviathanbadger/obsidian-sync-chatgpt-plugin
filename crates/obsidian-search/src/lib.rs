@@ -2,6 +2,7 @@
 
 pub mod comments;
 mod discovery;
+pub mod enrichment;
 mod filters;
 mod index;
 mod inventory;

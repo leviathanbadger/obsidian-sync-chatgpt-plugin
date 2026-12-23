@@ -16,7 +16,7 @@ pub use processing::{MediaChange, MediaChanges, ProviderBlocks};
 mod updates;
 pub use updates::MediaUpdates;
 mod videos;
-use obsidian_images::Analyzer;
+use crate::enrichment::Images as Analyzer;
 use obsidian_markdown::Structure;
 use obsidian_vaults::{FileStamp, MountedVaults, Snapshot, Vault, VaultError};
 pub use videos::{VideoLookup, VideoProgress};
@@ -107,7 +107,7 @@ impl WatchedIndex {
     pub fn with_enrichment(
         vaults: Arc<MountedVaults>,
         images: Option<Analyzer>,
-        videos: Option<obsidian_videos::Fetcher>,
+        videos: Option<crate::enrichment::Videos>,
     ) -> io::Result<Self> {
         Self::with_comments(vaults, images, videos, Default::default())
     }
@@ -115,7 +115,7 @@ impl WatchedIndex {
     pub fn with_comments(
         vaults: Arc<MountedVaults>,
         images: Option<Analyzer>,
-        videos: Option<obsidian_videos::Fetcher>,
+        videos: Option<crate::enrichment::Videos>,
         options: crate::comments::Options,
     ) -> io::Result<Self> {
         Self::configured(vaults, POLL_INTERVAL, images, videos, options)
@@ -125,7 +125,7 @@ impl WatchedIndex {
         vaults: Arc<MountedVaults>,
         interval: Duration,
         analyzer: Option<Analyzer>,
-        videos: Option<obsidian_videos::Fetcher>,
+        videos: Option<crate::enrichment::Videos>,
         options: crate::comments::Options,
     ) -> io::Result<Self> {
         let state = Arc::new(RwLock::new(State {

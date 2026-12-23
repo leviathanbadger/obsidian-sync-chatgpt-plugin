@@ -156,3 +156,103 @@ fn checked(results: io::Result<Vec<Outcome>>, count: usize) -> Vec<Outcome> {
         Err(_) => vec![Outcome::warning("reviewer_unavailable"); count],
     }
 }
+
+/// Resolve private origins on this side of the boundary. Only verified bytes
+/// leave the planner. Never trust a service response to attest a download.
+pub fn send(cfg: &Config, request: Request) -> io::Result<Vec<Outcome>> {
+    use media_client::{Client, Input, Operation, Priority};
+    let client = cfg.media_service.clone().and_then(|s| Client::new(s).ok());
+    let run = |op, input, moderate, metadata: Option<obsidian_raster::ImageMetadata>| {
+        let warn = |reason: &str| Outcome::Warning {
+            reason: reason.into(),
+            metadata: metadata.clone(),
+        };
+        let Some(client) = &client else {
+            return warn("reviewer_unavailable");
+        };
+        let report = client.run(&cfg.vault, op, input, Priority::Interactive, moderate);
+        if let Some(reason) = report.reason {
+            let warning = warn(&reason);
+            return if warning.valid() {
+                warning
+            } else {
+                warn("analysis_unavailable")
+            };
+        }
+        if moderate
+            && (report.categories.is_none()
+                || report.screening.as_deref() != Some(cfg.moderation.fingerprint().as_str()))
+        {
+            return warn("moderation_unavailable");
+        }
+        let description = if op == Operation::Moderate {
+            "Moderation complete".into()
+        } else if let Some(value) = report.description {
+            value
+        } else {
+            return warn("analysis_unavailable");
+        };
+        Outcome::Ready {
+            description,
+            metadata,
+            moderation: report.categories,
+        }
+    };
+    Ok(match request {
+        Request::Text { text } => vec![run(Operation::Moderate, Input::Text { text }, true, None)],
+        Request::Youtube { ids } => {
+            if ids.len() > 1
+                && let Some(c) = &client
+            {
+                c.run(
+                    &cfg.vault,
+                    Operation::Metadata,
+                    Input::Youtube { ids: ids.clone() },
+                    Priority::Interactive,
+                    false,
+                );
+            }
+            ids.into_iter()
+                .map(|id| {
+                    run(
+                        Operation::Video,
+                        Input::Youtube { ids: vec![id] },
+                        cfg.moderation.enabled && cfg.moderation.video_descriptions,
+                        None,
+                    )
+                })
+                .collect()
+        }
+        image => {
+            let picture = match image {
+                Request::RemoteImage { url, route_hash }
+                    if cfg.media_review.allow_remote_images =>
+                {
+                    obsidian_images::ReviewFetcher::new(&cfg.vault, cfg.remote_images.clone())
+                        .ok()
+                        .and_then(|f| f.fetch(&url, &route_hash))
+                }
+                Request::Image { mime, base64 } => BASE64_STANDARD
+                    .decode(base64)
+                    .ok()
+                    .and_then(|bytes| obsidian_images::Picture::validated(&mime, bytes)),
+                _ => None,
+            }
+            .ok_or(io::ErrorKind::InvalidData)?;
+            let op = if cfg.media_review.images {
+                Operation::Image
+            } else {
+                Operation::Moderate
+            };
+            vec![run(
+                op,
+                Input::Image {
+                    mime: picture.mime.into(),
+                    base64: picture.base64(),
+                },
+                cfg.moderation.enabled && cfg.moderation.images,
+                picture.metadata().ok(),
+            )]
+        }
+    })
+}

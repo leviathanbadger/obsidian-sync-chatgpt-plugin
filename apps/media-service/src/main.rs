@@ -189,6 +189,15 @@ fn routes(app: Arc<App>) -> Router {
                 }
             },
         ))
+        .route(
+            "/openapi.yaml",
+            get(|| async {
+                (
+                    [(axum::http::header::CONTENT_TYPE, "application/yaml")],
+                    include_str!("../openapi.yaml"),
+                )
+            }),
+        )
         .route("/livez", get(|| async { StatusCode::OK }))
         .route("/readyz", get(health))
         .with_state(app)
@@ -250,4 +259,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         w.await?;
     }
     Ok(result?)
+}
+
+#[test]
+fn documents_every_job_operation() {
+    let api: Value = yaml_serde::from_str(include_str!("../openapi.yaml")).unwrap();
+    for op in [
+        Operation::Image,
+        Operation::Inspect,
+        Operation::Metadata,
+        Operation::CachedMetadata,
+        Operation::Video,
+        Operation::Moderate,
+    ] {
+        let path = format!("/v1/{}", op.route());
+        assert!(api["paths"][path]["post"]["responses"]["202"].is_object());
+    }
 }

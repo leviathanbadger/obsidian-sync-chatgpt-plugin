@@ -13,7 +13,6 @@ use async_openai::types::chat::{
 use client::ChatClient;
 use obsidian_cache::{CacheError, KeyPrefix, ResultCache};
 use obsidian_http::ApiKeyFile;
-use obsidian_vaults::Vault;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::time::Instant;
@@ -66,6 +65,11 @@ pub struct ChatCompletions {
 }
 
 impl ChatCompletions {
+    pub fn scheduling_limit(&self) -> Result<usize, &'static str> {
+        self.valid()
+            .then_some(self.max_images_per_note.unwrap_or(256))
+            .ok_or("Invalid image settings")
+    }
     fn valid(&self) -> bool {
         self.max_images_per_note
             .is_none_or(|n| (1..=1024).contains(&n))
@@ -122,15 +126,14 @@ impl ChatCompletions {
     }
 }
 
-struct VaultAnalysis {
+struct ProfileAnalysis {
     chat: ChatCompletions,
     keys: KeyPrefix,
 }
 
 pub struct Analyzer {
     pub meter: Option<obsidian_cache::budget::Meter>,
-    private_hosts: BTreeSet<String>,
-    settings: BTreeMap<String, VaultAnalysis>,
+    settings: BTreeMap<String, ProfileAnalysis>,
     cache: ResultCache,
     key_file: ApiKeyFile,
     client: ChatClient,
@@ -167,7 +170,6 @@ impl Analyzer {
         settings: BTreeMap<String, Settings>,
         key_file: PathBuf,
         invalidate_on_change: bool,
-        remote: Option<&crate::RemoteImages>,
     ) -> Result<Self, &'static str> {
         let mut prepared = BTreeMap::new();
         for (name, Settings::OpenAi(chat)) in settings {
@@ -175,7 +177,7 @@ impl Analyzer {
                 return Err("Invalid OpenAI image analysis settings");
             }
             let keys = chat.cache_prefix(&name, invalidate_on_change);
-            prepared.insert(name, VaultAnalysis { chat, keys });
+            prepared.insert(name, ProfileAnalysis { chat, keys });
         }
         let cache =
             ResultCache::configured().map_err(|_| "Image analysis requires a Redis socket")?;
@@ -184,9 +186,6 @@ impl Analyzer {
             .read()
             .ok_or("Missing or invalid OpenAI key file")?;
         Ok(Self {
-            private_hosts: remote
-                .map(|r| r.private_hosts().clone())
-                .unwrap_or_default(),
             settings: prepared,
             meter: None,
             cache,
@@ -196,49 +195,6 @@ impl Analyzer {
         })
     }
 
-    pub fn private_hosts(&self) -> &BTreeSet<String> {
-        &self.private_hosts
-    }
-
-    pub fn enabled(&self, vault: &str) -> bool {
-        self.settings.contains_key(vault)
-    }
-
-    pub fn image_limit(&self, vault: &str) -> Option<usize> {
-        Some(
-            self.settings
-                .get(vault)?
-                .chat
-                .max_images_per_note
-                .unwrap_or(256),
-        )
-    }
-
-    pub fn describe(
-        &mut self,
-        name: &str,
-        vault: &Vault,
-        source: &Source,
-        activity: &mut Activity,
-    ) -> (Result<String, String>, Option<crate::ImageMetadata>) {
-        if !source.can_analyze(&self.private_hosts) {
-            return (Err("private_image".into()), None);
-        }
-        // Remote indexing delegates the URL to the provider. Do not introduce
-        // a reader-side network request just to obtain dimensions.
-        if let Source::Remote(url) = source {
-            return (
-                self.cached(name, url.as_bytes(), || url.clone(), activity),
-                None,
-            );
-        }
-        let Some(picture) = source.picture(vault) else {
-            return (Err("invalid_image".into()), None);
-        };
-        let metadata = picture.metadata().ok();
-        (self.describe_picture(name, &picture, activity), metadata)
-    }
-
     /// Only pass a validated public URL to the provider. Never download it locally.
     pub fn describe_url(
         &mut self,
@@ -246,7 +202,7 @@ impl Analyzer {
         url: &str,
         activity: &mut Activity,
     ) -> Result<String, String> {
-        if !Source::Remote(url.into()).can_analyze(&self.private_hosts) {
+        if !Source::Remote(url.into()).can_analyze(&BTreeSet::new()) {
             return Err("private_image".into());
         }
         self.cached(scope, url.as_bytes(), || url.into(), activity)
@@ -273,14 +229,14 @@ impl Analyzer {
         url: impl FnOnce() -> String,
         activity: &mut Activity,
     ) -> Result<String, String> {
-        let VaultAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
+        let ProfileAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
         let key = keys.key(input);
         let mut cache_hit = true;
         let mut failure = None;
         self.cache
             .get_or_compute(&key, || {
                 cache_hit = false;
-                // The shared key may be rate limited across all vaults.
+                // The shared key may be rate limited across profiles.
                 // Cache hits remain available during the cooldown.
                 if let Some((until, reason)) = &self.paused
                     && Instant::now() < *until

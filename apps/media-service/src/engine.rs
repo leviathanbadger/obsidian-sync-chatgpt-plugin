@@ -72,17 +72,13 @@ pub fn build(config: &[u8], cache: &ResultCache) -> Result<Engines, &'static str
                 BTreeMap::from([(scope.clone(), options)]),
                 openai.clone(),
                 p.invalidate_image_cache.unwrap_or(true),
-                None,
             )?;
             a.meter = Some(meter.clone());
             images = Some(a);
         }
         let mut videos = None;
         if p.youtube {
-            let mut f = Fetcher::new(
-                BTreeSet::from([scope.clone()]),
-                "/keys/youtube/apiKey".into(),
-            )?;
+            let mut f = Fetcher::new("/keys/youtube/apiKey".into())?;
             f.meter = Some(meter.clone());
             if let Some(options) = p.video {
                 let mut a = obsidian_videos::Analyzer::new(
@@ -299,5 +295,61 @@ impl Engine {
         }
         out.description = Some(description);
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn req(input: Input) -> Request {
+        Request {
+            profile: "gallery".into(),
+            priority: Default::default(),
+            input,
+            max_wait_seconds: 0,
+            moderate: false,
+        }
+    }
+    #[test]
+    fn limits_remote_inputs_and_disallows_provider_overrides() {
+        for url in [
+            "http://127.0.0.1/x",
+            "https://10.0.0.1/test",
+            "file:///tmp/test",
+            "https://name:pass@images.example.org/",
+        ] {
+            assert!(!valid(
+                Operation::Image,
+                &req(Input::Url { url: url.into() })
+            ));
+        }
+        let mut public = req(Input::Url {
+            url: "https://images.example.org/demo.png".into(),
+        });
+        assert!(valid(Operation::Image, &public));
+        assert!(!valid(Operation::Inspect, &public));
+        public.moderate = true;
+        assert!(!valid(Operation::Image, &public));
+        let mut arbitrary = json!(public);
+        arbitrary["model"] = json!("override");
+        assert!(serde_json::from_value::<Request>(arbitrary).is_err());
+    }
+
+    #[test]
+    fn metadata_batch_is_distinct_and_bounded() {
+        let ids = |n| {
+            req(Input::Youtube {
+                ids: (0..n).map(|i| format!("{i:011}")).collect(),
+            })
+        };
+        assert!(valid(Operation::Metadata, &ids(50)));
+        assert!(!valid(Operation::Metadata, &ids(51)));
+        assert!(!valid(Operation::Video, &ids(2)));
+        assert!(!valid(
+            Operation::CachedMetadata,
+            &req(Input::Youtube {
+                ids: vec!["12345678901".into(); 2]
+            })
+        ));
     }
 }

@@ -6,9 +6,10 @@ mod metrics;
 use std::{collections::BTreeSet, sync::Arc};
 
 use mcp_probe::{Probe, Receipt};
-use obsidian_images::{Analyzer, RemoteImages};
+use obsidian_images::RemoteImages;
 use obsidian_markdown::catalog::{BlockPage, ListBlocks};
 use obsidian_search::WatchedIndex;
+use obsidian_search::enrichment::Images as Analyzer;
 use obsidian_sync::StatusReader;
 use obsidian_vaults::{FileId, MountedVaults, Vault, VaultError};
 use rmcp::{
@@ -70,7 +71,7 @@ impl Server {
     pub fn with_enrichment(
         vaults: MountedVaults,
         analyzer: Option<Analyzer>,
-        videos: Option<obsidian_videos::Fetcher>,
+        videos: Option<obsidian_search::enrichment::Videos>,
     ) -> std::io::Result<Self> {
         Self::with_comments(vaults, analyzer, videos, Default::default())
     }
@@ -78,7 +79,7 @@ impl Server {
     pub fn with_comments(
         vaults: MountedVaults,
         analyzer: Option<Analyzer>,
-        videos: Option<obsidian_videos::Fetcher>,
+        videos: Option<obsidian_search::enrichment::Videos>,
         options: crate::CommentOptions,
     ) -> std::io::Result<Self> {
         let vaults = Arc::new(vaults);

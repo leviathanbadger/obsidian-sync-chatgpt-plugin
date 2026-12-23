@@ -1,0 +1,319 @@
+openapi: 3.1.0
+info:
+  title: Shared media API
+  version: 1.0.0
+  description: Internal HTTP service. Any reachable client can use the configured provider profiles.
+paths:
+  /v1/images/metadata:
+    post:
+      operationId: inspectImage
+      summary: Inspect raster bytes without a provider call
+      parameters:
+        - in: header
+          name: X-Media-Profile
+          required: false
+          description: Required for a binary body. JSON bodies carry the profile instead.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Image'
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+          image/gif: {schema: {type: string, format: binary}}
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/images/analyze:
+    post:
+      operationId: describeImage
+      summary: Describe uploaded bytes or a public URL
+      parameters:
+        - in: header
+          name: X-Media-Profile
+          required: false
+          description: Required for a binary body. JSON bodies carry the profile instead.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Image'
+                        - $ref: '#/components/schemas/Url'
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+          image/gif: {schema: {type: string, format: binary}}
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/videos/metadata:
+    post:
+      operationId: lookupVideos
+      summary: Look up YouTube metadata, including cached results
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Youtube'
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/videos/metadata/cached:
+    post:
+      operationId: cachedVideos
+      summary: Return cached metadata only, omitting misses
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Youtube'
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/videos/analyze:
+    post:
+      operationId: describeVideo
+      summary: Analyze one eligible public recording
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Youtube'
+                      properties:
+                        ids: {maxItems: 1}
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/moderate:
+    post:
+      operationId: moderate
+      summary: Screen text or validated raster bytes
+      parameters:
+        - in: header
+          name: X-Media-Profile
+          required: false
+          description: Required for a binary body. JSON bodies carry the profile instead.
+          schema: {type: string}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/Submission'
+                - type: object
+                  properties:
+                    input:
+                      oneOf:
+                        - $ref: '#/components/schemas/Text'
+                        - $ref: '#/components/schemas/Image'
+          image/png: {schema: {type: string, format: binary}}
+          image/jpeg: {schema: {type: string, format: binary}}
+          image/webp: {schema: {type: string, format: binary}}
+          image/gif: {schema: {type: string, format: binary}}
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '400': {description: Invalid input or profile}
+        '413': {description: Body exceeds the limit}
+        '429': {description: No capacity}
+        '503': {description: Job could not be persisted}
+  /v1/profiles:
+    get:
+      operationId: profiles
+      responses:
+        '200':
+          description: profiles
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: {type: object}}
+  /v1/usage:
+    get:
+      operationId: usage
+      responses:
+        '200':
+          description: usage
+          content:
+            application/json:
+              schema: {type: object, additionalProperties: {type: object}}
+  /metrics:
+    get:
+      operationId: metrics
+      responses:
+        '200':
+          description: metrics
+          content:
+            text/plain:
+              schema: {type: string}
+  /livez:
+    get:
+      operationId: liveness
+      responses:
+        '200':
+          description: liveness
+  /readyz:
+    get:
+      operationId: readiness
+      responses:
+        '200':
+          description: readiness
+  /v1/jobs/{id}:
+    get:
+      operationId: getJob
+      parameters:
+        - $ref: '#/components/parameters/Id'
+        - in: query
+          name: max_wait_seconds
+          schema: {type: integer, minimum: 0, maximum: 30, default: 0}
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '202': {$ref: '#/components/responses/Job'}
+        '404': {description: Unknown or expired job}
+  /v1/jobs/{id}/cancel:
+    post:
+      operationId: cancelJob
+      summary: Cancel queued work for all waiters or return the current state
+      parameters:
+        - $ref: '#/components/parameters/Id'
+      responses:
+        '200': {$ref: '#/components/responses/Job'}
+        '404': {description: Unknown or expired job}
+components:
+  parameters:
+    Id:
+      in: path
+      name: id
+      required: true
+      schema: {type: string, format: uuid}
+  responses:
+    Job:
+      description: Check status and result.reason. Poll the job ID after HTTP 202.
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/Job'}
+  schemas:
+    Submission:
+      type: object
+      additionalProperties: false
+      required: [profile, input]
+      properties:
+        profile: {type: string, pattern: '^[A-Za-z0-9_.-]{1,96}$'}
+        priority: {type: string, enum: [background, normal, interactive], default: normal}
+        max_wait_seconds: {type: integer, minimum: 0, maximum: 30, default: 0}
+        moderate:
+          type: boolean
+          default: false
+          description: Optional for image bytes and video analyses. Always applied on /v1/moderate.
+        input: {type: object}
+    Image:
+      type: object
+      additionalProperties: false
+      required: [type, mime, base64]
+      properties:
+        type: {const: image}
+        mime: {enum: [image/png, image/jpeg, image/webp, image/gif]}
+        base64: {type: string, contentEncoding: base64, maxLength: 11184812}
+    Url:
+      type: object
+      additionalProperties: false
+      required: [type, url]
+      properties:
+        type: {const: url}
+        url: {type: string, format: uri, maxLength: 8192, description: Public HTTP or HTTPS URL forwarded to the provider}
+    Text:
+      type: object
+      additionalProperties: false
+      required: [type, text]
+      properties:
+        type: {const: text}
+        text: {type: string, description: Up to 16384 UTF-8 bytes}
+    Youtube:
+      type: object
+      additionalProperties: false
+      required: [type, ids]
+      properties:
+        type: {const: youtube}
+        ids:
+          type: array
+          minItems: 1
+          maxItems: 50
+          uniqueItems: true
+          items: {type: string, pattern: '^[A-Za-z0-9_-]{11}$'}
+    Job:
+      type: object
+      required: [id, status]
+      properties:
+        id: {type: string, format: uuid}
+        status: {enum: [queued, running, ready, failed, cancelled]}
+        result:
+          type: object
+          properties:
+            description: {type: [string, 'null']}
+            reason: {type: [string, 'null']}
+            image: {type: [object, 'null']}
+            videos: {type: object, additionalProperties: {type: [object, 'null']}}
+            categories: {type: [array, 'null'], items: {type: string}}
+            screening: {type: [string, 'null']}
+            requested: {type: boolean}
+            cache_hits: {type: integer}
+            seconds: {type: [integer, 'null']}
+            tokens: {type: integer}
+            retry_after: {type: [integer, 'null']}

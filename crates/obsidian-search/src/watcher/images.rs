@@ -19,11 +19,16 @@ struct Job {
 fn retry_delay(reason: &str) -> Duration {
     // Redis can still be loading when the reader starts. No provider call
     // was made if we couldn't reserve the key.
-    Duration::from_secs(if reason == "cache_unavailable_or_busy" {
-        15
-    } else {
-        900
-    })
+    Duration::from_secs(
+        if matches!(
+            reason,
+            "cache_unavailable_or_busy" | "service_unavailable" | "queue_full"
+        ) {
+            15
+        } else {
+            900
+        },
+    )
 }
 
 #[derive(Default)]
@@ -38,16 +43,16 @@ pub(super) struct Queue {
 pub(super) fn start(
     state: &Arc<RwLock<State>>,
     vaults: Arc<MountedVaults>,
-    mut analyzer: Analyzer,
+    analyzer: Analyzer,
 ) -> io::Result<()> {
     state
         .write()
         .unwrap()
         .images
         .private_hosts
-        .clone_from(analyzer.private_hosts());
+        .clone_from(&analyzer.private_hosts);
     for name in vaults.keys() {
-        let Some(limit) = analyzer.image_limit(name) else {
+        let Some(limit) = analyzer.limits.get(name).copied() else {
             continue;
         };
         state
@@ -63,9 +68,10 @@ pub(super) fn start(
     thread::Builder::new()
         .name("image-analysis".into())
         .spawn(move || {
+            let mut checked = Instant::now();
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                let rotated = analyzer.key_rotated();
+                let rotated = crate::enrichment::retry_credentials(&mut checked);
                 let work = {
                     let mut state = state.write().unwrap();
                     if rotated {
@@ -105,6 +111,8 @@ pub(super) fn start(
 
 fn failure_reason(code: &str) -> &'static str {
     match code {
+        "service_unavailable" | "queue_full" => "service_unavailable",
+        "daily_limit" => "daily_limit",
         "invalid_image" => "invalid_image",
         "private_image" => "private_image",
         "missing_key" => "missing_key",
@@ -238,7 +246,7 @@ impl Queue {
         let now = Instant::now();
         for (id, job) in &mut self.jobs {
             if let Some((_, reason)) = &job.failure
-                && Analyzer::credential_failure(reason)
+                && obsidian_images::Analyzer::credential_failure(reason)
                 && let Some(old) = job.next
             {
                 self.order.remove(&(old, id.clone()));

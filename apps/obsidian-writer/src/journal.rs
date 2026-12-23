@@ -400,7 +400,7 @@ impl Config {
     }
 
     pub fn submit(&self, id: &str) -> Result<Receipt> {
-        self.submit_with(id, obsidian_review::send)
+        self.submit_with(id, |job| media::send(self, job))
     }
 
     fn check_submission(&self, record: &Record) -> Result<Vec<queue::Summary>> {

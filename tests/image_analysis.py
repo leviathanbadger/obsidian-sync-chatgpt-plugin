@@ -11,6 +11,7 @@ import tempfile
 import time
 import uuid
 
+import media_fixture
 from helm_sidecars import KUBE, deploy, fixture_png, smoke
 
 
@@ -82,7 +83,10 @@ def check(release, png, live=False, expected=None, comments=True):
                          **key)["structuredContent"]["media"]
             assert media["ready"] == 1 and media["pending"] == 0
             assert media["analysis"] == [dict(kind="image", index=0, status="ready",
-                                              description=expected, reason=None)]
+                                              description=expected, reason=None,
+                                              metadata=dict(format="png", mime_type="image/png",
+                                                            width=128, height=128, size_bytes=len(png),
+                                                            sha256=hashlib.sha256(png).hexdigest()))]
             assert "analysis" not in call("get_comment", **key)["structuredContent"]["media"]
             for tool, params in [
                 ("read_file", {"path": hit["path"]}), ("read_files", {"paths": [hit["path"]]}),
@@ -155,7 +159,7 @@ def seed(release, png, settings, reuse):
         digest.update(struct.pack(">Q", len(part)))
         digest.update(part)
     result = smoke.kube("exec", "deployment/" + release, "-c", "redis", "--", "redis-cli",
-                        "-s", "/run/obsidian-cache/redis.sock", "SET",
+                        "-s", "/socket/redis.sock", "SET",
                         "obsidian:result:v1:" + digest.hexdigest(), "ready:" + CAPTION)
     assert result.strip() == "OK"
 
@@ -190,6 +194,7 @@ def main():
         if not args.live:
             values["comments"] = {"imageAnalysis": True}
             values["openai"] = {"secretName": release}
+        configure = media_fixture.install(cleanup, helm, release, values, args.live)
         cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", release + "-redis",
                                          "--ignore-not-found", "--timeout=90s"], check=True)
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
@@ -198,7 +203,7 @@ def main():
         deployment = "deployment/" + release
         subprocess.run([*KUBE, "rollout", "status", deployment, "--timeout=90s"], check=True)
         if not args.live:
-            seed(release, png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
+            seed(release + "-api", png, values["vaults"][0]["imageAnalysis"], args.reuse_across_settings)
         note.write_text('Fixture\n![](a.png "Palette")\n')
         expected = None if args.live else CAPTION
         check(release, png, args.live, expected)
@@ -215,6 +220,7 @@ def main():
         values["comments"] = {"enabled": False}
         if args.reuse_across_settings:
             values["vaults"][0]["imageAnalysis"].update(model="fixture-model", prompt="Changed")
+        configure("upgrade")
         subprocess.run([*helm, "upgrade", release, deploy.CHART, "-f", "-", "--wait", "--timeout=90s"],
                        input=json.dumps(values), text=True, check=True)
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)

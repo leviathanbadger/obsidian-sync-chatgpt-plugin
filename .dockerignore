@@ -4,6 +4,7 @@
 !config.example.yaml
 !apps/**/Cargo.toml
 !apps/**/*.rs
+!apps/media-service/openapi.yaml
 !crates/**/Cargo.toml
 !crates/**/*.rs
 !tools/headless/author.mjs

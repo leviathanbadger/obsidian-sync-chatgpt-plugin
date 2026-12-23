@@ -215,8 +215,8 @@ def validate_chart(cli, vaults):
     moderated = writer_manifest(dict(writes,approval=conditional,
                                 moderation={"enabled":True,"images":True,"insertedText":True}))
     assert f"sha256:{digest}:conditional" in moderated
-    assert "reviewer-0" in moderated and moderated.count("mountPath: /run/obsidian-openai")==1
-    assert "openaiApiKeyFile:" in moderated and "imageAnalysis:" not in moderated
+    assert "reviewer-0" not in moderated and "/run/obsidian-openai" not in moderated
+    assert "mediaService:" in moderated and "openaiApiKeyFile:" not in moderated and "imageAnalysis:" not in moderated
     for bad in ({"enabled":True},{"enabled":True,"videoDescriptions":True},{"categories":["made-up"]}):
         assert render([dict(first,writes=dict(writes,moderation=bad))])!=0
     assert '"allowedProperties"' not in manifest
@@ -253,7 +253,7 @@ def validate_chart(cli, vaults):
         assert render([dict(first, writes={**writes, **extra})]) != 0, extra
     videos = [dict(first, videoMetadata=["youtube"]), second]
     assert render(videos) == 0
-    assert render(videos, redis={"enabled": False}) != 0
+    assert render(videos, redis={"enabled": False}) == 0
     assert render(videos, youtube={"secretName": second["headless"]["secretName"]}) != 0
     assert render(videos, youtube={"secretName": "obsidian-mcp-openai"}) != 0
     for invalid in [[], ["unknown"], ["youtube", "youtube"]]:
@@ -268,7 +268,7 @@ def validate_chart(cli, vaults):
             input=json.dumps({"vaults": [configured]}))
         assert f'"referenceMode":"{mode}"' in manifest
     assert render([dict(first, videoAnalysis=gemini)]) != 0
-    assert render(analyzed, redis={"enabled": False}) != 0
+    assert render(analyzed, redis={"enabled": False}) == 0
     for name in ["obsidian-mcp-openai", "obsidian-mcp-youtube", second["headless"]["secretName"]]:
         assert render(analyzed, gemini={"secretName": name}) != 0
     for invalid in [{}, {"provider": "other"}, {"referenceMode": "unknown"},
@@ -282,7 +282,7 @@ def validate_chart(cli, vaults):
     for limit in (0, 1, 1024, 1025):
         entry = dict(first, imageAnalysis={**analysis, "maxImagesPerNote": limit})
         assert (render([entry]) == 0) == (1 <= limit <= 1024)
-    assert render(enabled, redis={"enabled": False}) != 0
+    assert render(enabled, redis={"enabled": False}) == 0
     assert render(enabled, openai={"secretName": first["headless"]["secretName"]}) != 0
     assert render([dict(first, imageAnalysis={**analysis, "model": "example", "maxCompletionTokens": 4096})]) == 0
     for extra in ({"model": ""}, {"apiKey": "forbidden"}, {"temperature": 0.5}, {"provider": "invalid"},

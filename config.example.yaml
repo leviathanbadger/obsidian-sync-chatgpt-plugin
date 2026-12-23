@@ -52,13 +52,15 @@ vaults:
 #       historyRetentionDays: 30
 #       refreshIntervalSeconds: 300 # 0 disables periodic pulls only
 
-# Optional. Requires Redis and a YouTube Data API v3 key outside the vault.
-# youtubeApiKeyFile: /run/obsidian-youtube/apiKey
+# Optional analysis uses a standalone media profile. Provider keys and
+# analysis cache settings belong to the media service.
+# mediaService:
+#   endpoint: http://media-service:8080
+#   profiles: {Example: demo}
 # videoMetadata:
 #   Example: [youtube]
 
 # Optional paid Gemini analysis requires videoMetadata for this vault.
-# geminiApiKeyFile: /run/obsidian-gemini/apiKey
 # videoAnalysis:
 #   Example:
 #     provider: gemini
@@ -81,11 +83,6 @@ vaults:
 metrics:
   enabled: false
 
-# Set false to reuse captions across analysis setting changes in each vault.
-invalidateImageCacheOnSettingsChange: true
-
-# Optional. Mount a key file and configure OBSIDIAN_CACHE_SOCKET first.
-# openaiApiKeyFile: /run/obsidian-openai/apiKey
 # imageAnalysis:
 #   Example:
 #     provider: openai

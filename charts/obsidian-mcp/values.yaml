@@ -40,7 +40,7 @@ vaults:
 # Set false to reuse captions across analysis setting changes in each vault.
 invalidateImageCacheOnSettingsChange: true
 
-# deploy.py syncs one shared Secret per provider from secrets.yaml. The reader and opted-in reviewers mount apiKey.
+# deploy.py syncs one shared Secret per provider from secrets.yaml. Only the media service mounts apiKey.
 openai:
   secretName: obsidian-mcp-openai
 youtube:
@@ -115,3 +115,8 @@ redis:
 #       maxPending: 100
 #       historyRetentionDays: 30
 #       refreshIntervalSeconds: 300 # 0 disables periodic pulls only
+
+# Separate release. See docs/media-service.md. Set mediaProfile per vault
+# to use an explicit profile ID instead of the derived one.
+mediaService:
+  endpoint: http://media-service:8080

@@ -1419,12 +1419,11 @@ name = "obsidian-mcp"
 version = "0.1.0"
 dependencies = [
  "axum",
- "base64 0.23.1",
+ "media-client",
  "obsidian-cache",
  "obsidian-images",
- "obsidian-markdown",
  "obsidian-mcp-server",
- "obsidian-review",
+ "obsidian-search",
  "obsidian-sync",
  "obsidian-vaults",
  "obsidian-videos",
@@ -1472,7 +1471,6 @@ dependencies = [
  "obsidian-raster",
  "schemars",
  "serde",
- "serde_json",
 ]
 
 [[package]]
@@ -1480,6 +1478,7 @@ name = "obsidian-search"
 version = "0.1.0"
 dependencies = [
  "jiff",
+ "media-client",
  "moult",
  "obsidian-cache",
  "obsidian-images",
@@ -1550,8 +1549,10 @@ dependencies = [
  "cap-fs-ext",
  "cap-std",
  "libc",
+ "media-client",
  "obsidian-edits",
  "obsidian-fs",
+ "obsidian-images",
  "obsidian-markdown",
  "obsidian-raster",
  "obsidian-review",

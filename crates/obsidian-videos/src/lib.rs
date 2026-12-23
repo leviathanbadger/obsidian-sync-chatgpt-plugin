@@ -9,7 +9,7 @@ use reqwest::header::HeaderValue;
 use obsidian_cache::{CacheKey, Entry, Reservation, ResultCache};
 use obsidian_markdown::VideoId;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, num::NonZeroU64, path::PathBuf, time::Duration};
+use std::{num::NonZeroU64, path::PathBuf, time::Duration};
 
 pub const TTL: Duration = Duration::from_secs(24 * 60 * 60);
 
@@ -39,7 +39,7 @@ impl Metadata {
         .join("\n")
     }
 
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         !self.title.trim().is_empty()
             && self.tags.len() <= 512
             && self.searchable_text().len() <= 16 * 1024
@@ -93,7 +93,6 @@ fn publish(lease: Reservation, result: Lookup) -> Lookup {
 
 pub struct Fetcher {
     pub meter: Option<obsidian_cache::budget::Meter>,
-    pub vaults: BTreeSet<String>,
     pub analyzer: Option<Analyzer>,
     cache: ResultCache,
     youtube: youtube::Client,
@@ -104,12 +103,11 @@ impl Fetcher {
         self.youtube.key_rotated()
     }
 
-    pub fn new(vaults: BTreeSet<String>, key: PathBuf) -> Result<Self, &'static str> {
+    pub fn new(key: PathBuf) -> Result<Self, &'static str> {
         if !key.is_absolute() {
             return Err("Expected absolute YouTube key file path");
         }
         Ok(Self {
-            vaults,
             analyzer: None,
             meter: None,
             cache: ResultCache::configured().map_err(|_| "Video metadata requires Redis")?,

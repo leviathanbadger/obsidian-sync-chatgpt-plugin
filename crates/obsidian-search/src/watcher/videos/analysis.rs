@@ -1,6 +1,7 @@
 //! Analysis runs independently of metadata retrieval and the filesystem watcher.
 use super::*;
-use obsidian_videos::{Analyzer, Attempt};
+use crate::enrichment::VideoAnalysis as Analyzer;
+use obsidian_videos::Attempt;
 
 #[derive(Clone, Default, Serialize, JsonSchema)]
 pub struct Progress {
@@ -139,7 +140,9 @@ impl JobAnalysis {
             "daily_limit" | "daily_duration_limit" | "provider_paused" if !attempt.requested => {
                 (attempt.retry_after, code)
             }
-            "cache_unavailable" if !attempt.requested => (Some(Duration::from_secs(30)), code),
+            "cache_unavailable" | "service_unavailable" | "queue_full" if !attempt.requested => {
+                (Some(Duration::from_secs(30)), code)
+            }
             "transient_network_error" => {
                 if let Some(&seconds) = [60, 900].get(self.network_retries) {
                     self.network_retries += 1;
@@ -270,9 +273,9 @@ impl State {
     }
 }
 
-pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::Result<()> {
+pub(super) fn start(state: &Arc<RwLock<State>>, analyzer: Analyzer) -> io::Result<()> {
     for (name, jobs) in &mut state.write().unwrap().videos.0 {
-        if let Some(settings) = analyzer.settings(name) {
+        if let Some(settings) = analyzer.settings.get(name) {
             jobs.analysis = Progress {
                 enabled: true,
                 model: Some(settings.model.clone()),
@@ -289,9 +292,10 @@ pub(super) fn start(state: &Arc<RwLock<State>>, mut analyzer: Analyzer) -> io::R
     thread::Builder::new()
         .name("video-analysis".into())
         .spawn(move || {
+            let mut checked = Instant::now();
             loop {
                 let Some(state) = weak.upgrade() else { return };
-                if analyzer.key_rotated() {
+                if crate::enrichment::retry_credentials(&mut checked) {
                     for jobs in state.write().unwrap().videos.0.values_mut() {
                         for job in jobs.entries.values_mut() {
                             job.analysis.resume_after_rotation();

@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 from helm_sidecars import KUBE, deploy, start_origin, fixture_png
 import writer_bridge
+import deploy_media
+import migrate_media_cache
 
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
@@ -29,6 +31,8 @@ def cache_key(*parts):
 def main():
     release = "writer-fixture-" + uuid.uuid4().hex[:10]
     helm = [deploy.helm(), "--kube-context", "docker-desktop", "-n", "mcp"]
+    api = release + "-api"
+    image = deploy.build("media-fixture", deploy.ROOT, "--target", "media")
     reader = deploy.build("obsidian-mcp", deploy.ROOT)
     headless = deploy.build("obsidian-mcp-headless", deploy.ROOT / "tools/headless")
     puller = deploy.build("obsidian-headless-fixture", Path(__file__).parent / "headless-fixture")
@@ -40,7 +44,8 @@ def main():
 
     def execute(role, *args, data=None, fail=False):
         cmd = [*KUBE, "exec", *(["-i"] if data is not None else []),
-               "deployment/" + release, "-c", role if role == "redis" else role + "-0", "--", *args]
+               "deployment/" + (api if role == "api" else release), "-c",
+               role if role in ("api", "redis", "reader") else role + "-0", "--", *args]
         result = subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=45)
         assert (result.returncode != 0) == fail, (role, result.stderr[:300])
         return result.stdout.strip()
@@ -76,6 +81,20 @@ def main():
                              "approval": {"mode":"conditional", "simulate":True,
                                           "conditional":{"default":"automatic","rules":[]},
                                           "refreshIntervalSeconds": 0, "maxPending": 2}}}]}
+        values["mediaService"] = {"endpoint": "http://" + api + ":8080"}
+        exported = deploy_media.export(json.dumps(values).encode())
+        profile, = exported["profiles"]
+        assert "remoteImages" not in str(exported) and "headless" not in str(exported)
+        exported["profiles"]["gallery"] = {"image": {"provider": "openai"}}
+        # All providers are blocked on cache misses, including fixture mistakes.
+        exported["limits"] = dict(images=0, videos=0, metadata=0, moderation=0, classifiers=0)
+        exported.update(image=image, storage="64Mi")
+        subprocess.run([*helm, "install", api, deploy_media.CHART, "-f", "-", "--wait=hookOnly"],
+                       input=json.dumps(exported), text=True, check=True)
+        cleanup.callback(subprocess.run, [*KUBE, "delete", "pvc", api + "-data", "--timeout=90s"], check=True)
+        cleanup.callback(subprocess.run, [*helm, "uninstall", api, "--wait"], check=True)
+        subprocess.run([*KUBE, "rollout", "status", "deployment/" + api, "--timeout=100s"], check=True)
+
         def retained_replicas():
             # Run after Helm uninstall. Clean only the two claims of this unique fixture.
             claims = json.loads(subprocess.check_output([
@@ -99,16 +118,48 @@ def main():
         for folder in ["/credentials", "/run/obsidian-openai", "/run/obsidian-gemini", "/run/obsidian-cache"]:
             execute("planner", "test", "!", "-e", folder)
         for folder in ["/private", "/vaults", "/credentials"]:
-            execute("reviewer", "test", "!", "-e", folder)
-        execute("planner", "test", "-S", "/run/obsidian-review/media.sock")
-        execute("author", "test", "!", "-e", "/run/obsidian-review/media.sock")
+            execute("api", "test", "!", "-e", folder)
+        for role in ("reader", "planner", "author"):
+            for path in ("/keys", "/run/obsidian-review", "/run/obsidian-openai"):
+                execute(role, "test", "!", "-e", path)
 
-        # Exercise the real private socket, Redis keys and provider cache paths
-        # without real credentials or paid calls.
+        def http(route, data=None):
+            args = ["wget", "-qO-"]
+            if data is not None:
+                args += ["--header=Content-Type: application/json", "--post-data=" + json.dumps(data)]
+            return execute("redis", *args, f"http://{api}:8080/" + route)
+
+        assert "/v1/images/analyze:" in http("openapi.yaml")
+        assert set(json.loads(http("v1/profiles"))) == {profile, "gallery"}
+        picture = dict(profile="gallery", max_wait_seconds=5,
+                       input=dict(type="image", mime="image/png", base64=PNG))
+        result = json.loads(http("v1/images/metadata", picture))
+        assert result["result"]["image"]["width"] == 1
+        assert json.loads(http("v1/jobs/" + result["id"])) == result
+        assert json.loads(http("v1/images/analyze", picture))["result"]["reason"] == "daily_limit"
+        assert "media_" in http("metrics")
+        print("Generic gallery client inspected bytes, retrieved a job and hit its zero budget.")
+
+        # Migrate legacy media only. Do not copy pending jobs or unrelated records.
         def seed(key, value):
             assert execute("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock",
                            "SET", key, "ready:" + value) == "OK"
+            assert migrate_media_cache.migrate(True, release, api)[1] == 1
 
+        execute("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock",
+                "MSET", "comment:test", "private", cache_key(b"busy"), "pending:lease")
+        assert migrate_media_cache.migrate(False, release, api) == (0, 0)
+        mock = "daily:" + cache_key(b"legacy-count")
+        old = ("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock")
+        execute(*old, "SET", mock, "3", "EX", "300")
+        expiry = execute(*old, "PEXPIRETIME", mock)
+        assert migrate_media_cache.migrate(False, release, api) == (1, 0)
+        assert migrate_media_cache.migrate(True, release, api) == (1, 1)
+        assert migrate_media_cache.migrate(True, release, api) == (1, 0)
+        new = "/socket/redis.sock"
+        assert migrate_media_cache.redis(api, new, "PEXPIRETIME", mock).decode() == expiry
+        assert migrate_media_cache.redis(api, new, "GET", mock) == b"3"
+        assert migrate_media_cache.redis(api, new, "EXISTS", "comment:test") == b"0"
         seed(cache_key(b"image-content", b"First", base64.b64decode(PNG)), "Synthetic image analysis")
         metadata = dict(title="Sample", description="", channel="Fixture", channel_id="example",
                         published_at="", duration="PT30S", tags=[], public_recording=True)
@@ -141,7 +192,7 @@ def main():
                          "/dev/null", data="DENY\n")
         assert "Moderation checked 1 inputs" in review and "violence" in review
         assert "Synthetic video analysis" in review and "Synthetic image analysis" in review, review[:1500]
-        print("Verified private socket and both analysis results before human review.")
+        print("Verified migrated analysis results over HTTP before human review.")
 
         seed(cache_key(b"image-content", b"First", fixture_png()), "Verified remote bytes")
         for name in ["redirect", "fake", "ok"]:

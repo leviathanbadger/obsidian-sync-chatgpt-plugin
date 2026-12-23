@@ -423,7 +423,9 @@ async fn main() -> obsidian_edits::Result<()> {
             }
             let batch = serde_json::from_slice(&raw).map_err(|_| "Invalid batch JSON")?;
             let preview = config.preview(batch)?;
-            let queued = config.submit(&preview.proposal_id)?;
+            let queued = tokio::task::spawn_blocking(move || config.submit(&preview.proposal_id))
+                .await
+                .map_err(|_| "Review worker unavailable")??;
             if !matches!(
                 queued.status,
                 journal::Status::AwaitingApproval | journal::Status::Approved

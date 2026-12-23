@@ -1,10 +1,10 @@
-use obsidian_images::{Analyzer, RemoteImages, RemoteOrigin, Settings};
+use obsidian_images::{RemoteImages, RemoteOrigin, Settings};
 use std::{
     collections::{BTreeMap, BTreeSet},
     error::Error,
-    path::PathBuf,
 };
 
+use obsidian_search::enrichment::{Images, VideoAnalysis, Videos};
 use obsidian_vaults::Vaults;
 use serde::Deserialize;
 
@@ -30,34 +30,18 @@ struct Config {
     images: BTreeMap<String, Settings>,
     #[serde(default, rename = "remoteImages")]
     remote: BTreeMap<String, Vec<RemoteOrigin>>,
-    #[serde(
-        default = "default_invalidation",
-        rename = "invalidateImageCacheOnSettingsChange"
-    )]
-    invalidate_on_change: bool,
     #[serde(default, rename = "videoMetadata")]
     videos: BTreeMap<String, Vec<String>>,
     #[serde(default, rename = "videoAnalysis")]
     video_analysis: BTreeMap<String, obsidian_videos::Settings>,
-    #[serde(rename = "geminiApiKeyFile")]
-    gemini_key: Option<PathBuf>,
-    #[serde(rename = "youtubeApiKeyFile")]
-    youtube_key: Option<PathBuf>,
-    #[serde(rename = "openaiApiKeyFile")]
-    key: Option<PathBuf>,
-}
-
-fn default_invalidation() -> bool {
-    true
+    #[serde(rename = "mediaService")]
+    service: Option<media_client::Service>,
 }
 
 pub(super) struct Providers {
-    pub moderator: Option<obsidian_images::Moderator>,
-    pub screening: obsidian_vaults::write_policy::Moderation,
-    pub review_fetcher: Option<obsidian_images::ReviewFetcher>,
     pub comments: obsidian_mcp_server::CommentOptions,
-    pub images: Option<Analyzer>,
-    pub videos: Option<obsidian_videos::Fetcher>,
+    pub images: Option<Images>,
+    pub videos: Option<Videos>,
 }
 
 pub(super) struct Parsed {
@@ -68,17 +52,8 @@ pub(super) struct Parsed {
     pub remote: Option<RemoteImages>,
 }
 pub(super) fn parse(yaml: &str) -> Result<Parsed, Box<dyn Error>> {
-    build(yaml, None)
-}
-
-/// The isolated reviewer mounts only the credentials for enabled media.
-pub(super) fn review(yaml: &str, vault: &str) -> Result<Providers, Box<dyn Error>> {
-    Ok(build(yaml, Some(vault))?.providers)
-}
-
-fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
     // Keep private YAML values out of startup errors.
-    let mut config: Config = yaml_serde::from_str(yaml).map_err(|_| "Invalid config.yaml")?;
+    let config: Config = yaml_serde::from_str(yaml).map_err(|_| "Invalid config.yaml")?;
     if !config
         .headless
         .iter()
@@ -99,44 +74,6 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
             );
         }
     }
-    let mut review_fetcher = None;
-    let mut moderator = None;
-    let mut screening = obsidian_vaults::write_policy::Moderation::default();
-    if let Some(vault) = scope {
-        let writes = config
-            .writes
-            .get(vault)
-            .filter(|w| w.enabled && (!w.media_review.disabled() || w.moderation.enabled))
-            .ok_or("Media review disabled")?;
-        let review = writes.media_review;
-        if writes.moderation.enabled {
-            screening = writes.moderation.clone();
-            let key = config
-                .key
-                .clone()
-                .filter(|k| k.is_absolute())
-                .ok_or("Configure openaiApiKeyFile for moderation")?;
-            moderator = Some(obsidian_images::Moderator::new(
-                vault,
-                screening.clone(),
-                key,
-            )?);
-        }
-        config
-            .images
-            .retain(|name, _| name == vault && review.images);
-        config
-            .videos
-            .retain(|name, _| name == vault && review.videos);
-        config
-            .video_analysis
-            .retain(|name, _| name == vault && review.videos);
-        if review.allow_remote_images {
-            let origins = config.remote.remove(vault).ok_or("Missing remoteImages")?;
-            review_fetcher = Some(obsidian_images::ReviewFetcher::new(vault, origins)?);
-        }
-        config.remote.clear();
-    }
     if !config
         .images
         .keys()
@@ -151,37 +88,50 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
     {
         return Err("Video analysis requires videoMetadata on the same vault".into());
     }
+    for (vault, providers) in &config.videos {
+        if !config.vaults.contains(vault) || providers != &["youtube"] {
+            return Err("Expected videoMetadata with a configured vault and [youtube]".into());
+        }
+    }
+    if !config
+        .video_analysis
+        .values()
+        .all(|settings| settings.valid())
+    {
+        return Err("Invalid video analysis settings".into());
+    }
+    let mut required = config.images.keys().chain(config.videos.keys()).chain(
+        config
+            .writes
+            .iter()
+            .filter(|(_, p)| p.enabled && p.moderation.enabled)
+            .map(|(name, _)| name),
+    );
+    let client = if let Some(service) = config.service {
+        if !service.profiles.keys().all(|n| config.vaults.contains(n))
+            || !required.all(|n| service.profiles.get(n).is_some_and(|id| !id.is_empty()))
+        {
+            return Err("Invalid media service profile mapping".into());
+        }
+        Some(media_client::Client::new(service)?)
+    } else if required.next().is_some() {
+        return Err("Configure mediaService for analysis".into());
+    } else {
+        None
+    };
     let videos = if config.videos.is_empty() {
         None
     } else {
-        for (vault, providers) in &config.videos {
-            if !config.vaults.contains(vault) || providers != &["youtube"] {
-                return Err("Expected videoMetadata with a configured vault and [youtube]".into());
-            }
-        }
-        let key = config
-            .youtube_key
-            .ok_or("Configure youtubeApiKeyFile for video metadata")?;
-        if config.key.as_ref() == Some(&key) {
-            return Err("YouTube requires a separate API key file".into());
-        }
-        let analyzer = if config.video_analysis.is_empty() {
-            None
-        } else {
-            let gemini = config
-                .gemini_key
-                .ok_or("Configure geminiApiKeyFile for video analysis")?;
-            if gemini == key || config.key.as_ref() == Some(&gemini) {
-                return Err("Gemini requires a separate API key file".into());
-            }
-            Some(obsidian_videos::Analyzer::new(
-                config.video_analysis,
-                gemini,
-            )?)
-        };
-        let mut fetcher = obsidian_videos::Fetcher::new(config.videos.into_keys().collect(), key)?;
-        fetcher.analyzer = analyzer;
-        Some(fetcher)
+        let client = client.clone().ok_or("Missing media service")?;
+        let analyzer = (!config.video_analysis.is_empty()).then(|| VideoAnalysis {
+            client: client.clone(),
+            settings: config.video_analysis,
+        });
+        Some(Videos {
+            client,
+            vaults: config.videos.into_keys().collect(),
+            analyzer,
+        })
     };
     let remote = if config.remote.is_empty() {
         None
@@ -201,27 +151,24 @@ fn build(yaml: &str, scope: Option<&str>) -> Result<Parsed, Box<dyn Error>> {
     let analyzer = if config.images.is_empty() {
         None
     } else {
-        let key = config
-            .key
-            .ok_or("Configure openaiApiKeyFile for image analysis")?;
-        if !key.is_absolute() {
-            return Err("Expected absolute OpenAI key file path".into());
+        let mut limits = BTreeMap::new();
+        for (name, Settings::OpenAi(settings)) in config.images {
+            limits.insert(name, settings.scheduling_limit()?);
         }
-        Some(Analyzer::new(
-            config.images,
-            key,
-            config.invalidate_on_change,
-            remote.as_ref(),
-        )?)
+        Some(Images {
+            client: client.ok_or("Missing media service")?,
+            limits,
+            private_hosts: remote
+                .as_ref()
+                .map(|r| r.private_hosts().clone())
+                .unwrap_or_default(),
+        })
     };
     Ok(Parsed {
         metrics: config.metrics.enabled,
         vaults: Vaults::new(config.vaults)?,
         headless: config.headless,
         providers: Providers {
-            moderator,
-            screening,
-            review_fetcher,
             comments: config.comments,
             images: analyzer,
             videos,
@@ -273,18 +220,11 @@ mod tests {
         assert!(parse("vaults: [a]\nmetrics: {enabled: true, unknown: true}").is_err());
     }
 
-    #[test]
-    fn invalidation_defaults_to_existing_behavior_and_accepts_explicit_false() {
-        let read = |yaml| {
-            yaml_serde::from_str::<super::Config>(yaml)
-                .unwrap()
-                .invalidate_on_change
-        };
-        assert!(read("vaults: [a]"));
-        assert!(!read(
-            "vaults: [a]\ninvalidateImageCacheOnSettingsChange: false"
-        ));
-        assert!(parse("vaults: [a]\ninvalidateImageCacheOnSettingsChange: invalid").is_err());
+    #[tokio::test]
+    async fn media_profiles_must_cover_enabled_consumers() {
+        let base = "vaults: [a,b]\nvideoMetadata: {a: [youtube]}\nmediaService: {endpoint: 'http://media:8080', profiles: ";
+        assert!(parse(&format!("{base}{{a: demo}}}}")).is_ok());
+        assert!(parse(&format!("{base}{{b: demo}}}}")).is_err());
     }
 
     #[test]

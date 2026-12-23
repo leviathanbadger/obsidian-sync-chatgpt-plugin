@@ -1,6 +1,8 @@
 """Exercise the comment API with a disposable reader, Unix-socket Redis and fake credentials."""
 from contextlib import ExitStack
 import hashlib
+import json
+import uuid
 from pathlib import Path
 import re
 import struct
@@ -32,8 +34,7 @@ def exercise():
         (vault / "Source.md").write_text("[[Anchor]]", encoding="utf8")
         (root / "config.yaml").write_text("""vaults: [Fixture, Other]
 comments: {imageAnalysis: true}
-invalidateImageCacheOnSettingsChange: false
-openaiApiKeyFile: /run/fixture
+mediaService: {endpoint: "http://processor:8080", profiles: {Fixture: test}}
 imageAnalysis:
   Fixture: {provider: openai, model: gpt-4.1-mini}
 """, encoding="utf8")
@@ -50,12 +51,25 @@ imageAnalysis:
                 break
             time.sleep(0.1)
         seed(redis, png)
-        reader = docker("run", "--rm", "-d", "--read-only", "--cap-drop=ALL",
+        network = "comment-test-" + uuid.uuid4().hex[:10]
+        docker("network", "create", network)
+        cleanup.callback(docker, "network", "rm", network)
+        config = dict(profiles=dict(test=dict(cacheNamespace="Fixture", invalidateImageCache=False,
+                                             image=dict(provider="openai", model="gpt-4.1-mini"))),
+                      limits=dict(images=0))
+        (root / "media.json").write_text(json.dumps(config), encoding="utf8")
+        api = docker("run", "--rm", "-d", "--read-only", "--network", network,
+                     "--network-alias", "processor", "--tmpfs", "/jobs:uid=65532",
+                     "-e", "OBSIDIAN_CACHE_SOCKET=/data/cache.sock", "--volumes-from", redis + ":ro",
+                     "--mount", f"type=bind,source={root / 'media.json'},target=/etc/media/config.json,readonly",
+                     "--mount", f"type=bind,source={root / 'key'},target=/keys/openai/apiKey,readonly",
+                     "media-service:comment-qa")
+        cleanup.callback(docker, "stop", "-t", "3", api)
+        reader = docker("run", "--network", network, "--rm", "-d", "--read-only", "--cap-drop=ALL",
                         "--security-opt=no-new-privileges", "-p", "127.0.0.1::8765",
                         "-e", "MCP_BIND_IP=0.0.0.0", "-e", "OBSIDIAN_CACHE_SOCKET=/data/cache.sock",
                         "--volumes-from", redis + ":ro",
                         "--mount", f"type=bind,source={root / 'config.yaml'},target=/etc/obsidian-mcp/config.yaml,readonly",
-                        "--mount", f"type=bind,source={root / 'key'},target=/run/fixture,readonly",
                         "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly",
                         "obsidian-mcp:comment-qa")
         cleanup.callback(docker, "stop", "-t", "3", reader)

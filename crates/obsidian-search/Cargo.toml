@@ -5,6 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
+media-client.workspace = true
 jiff.workspace = true
 obsidian-cache.workspace = true
 uuid.workspace = true
