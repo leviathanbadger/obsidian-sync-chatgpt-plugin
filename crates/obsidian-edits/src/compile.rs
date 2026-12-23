@@ -4,15 +4,15 @@ use crate::blocks::{Action, Anchor, Bound, Gap, Site};
 use crate::{
     Batch, Operation, Policy, Position, Result, SectionPosition,
     request::*,
-    snapshot::{InputPair, Node},
+    snapshot::{InputPair, Node, Resolver},
     valid_id,
 };
 use obsidian_markdown::catalog::Kind;
 use std::collections::{BTreeMap, BTreeSet};
 
 struct Compiler<'a> {
-    dest: &'a InputPair,
-    sources: &'a BTreeMap<String, InputPair>,
+    dest: Resolver<'a>,
+    sources: BTreeMap<&'a str, Resolver<'a>>,
     locations: Vec<Location>,
     id: String,
 }
@@ -58,8 +58,11 @@ impl Request {
     ) -> Result<(Batch, Resolution)> {
         self.validate()?;
         let mut c = Compiler {
-            dest,
-            sources,
+            dest: Resolver::new(dest),
+            sources: sources
+                .iter()
+                .map(|(name, input)| (name.as_str(), Resolver::new(input)))
+                .collect(),
             locations: Vec::new(),
             id: String::new(),
         };
@@ -126,13 +129,17 @@ impl Request {
 impl<'a> Compiler<'a> {
     fn resolve(
         &mut self,
-        input: &'a InputPair,
+        source: Option<&str>,
         s: &Selector,
         k: Kind,
         whole: bool,
         role: &str,
     ) -> Result<(&'a Node, &'a Node)> {
-        let (old, new) = input.resolve(s, k, whole)?;
+        let resolver = match source {
+            Some(name) => self.sources.get_mut(name).ok_or("Unknown source alias")?,
+            None => &mut self.dest,
+        };
+        let (old, new) = resolver.resolve(s, k, whole)?;
         self.locations.push(Location {
             operation: self.id.clone(),
             role: role.into(),
@@ -152,15 +159,12 @@ impl<'a> Compiler<'a> {
             {
                 return Err("Use operation_ref alone for a prior result");
             }
-            if whole && self.dest.original.is_some() && k != Kind::Task {
+            if whole && self.dest.input.original.is_some() && k != Kind::Task {
                 return Err("Refresh before using an operation result for a subtree edit");
             }
             return Ok((None, Some(name)));
         }
-        Ok((
-            Some(self.resolve(self.dest, &s, k, whole, role)?.1.line),
-            None,
-        ))
+        Ok((Some(self.resolve(None, &s, k, whole, role)?.1.line), None))
     }
 
     fn section_parent(&mut self, d: Destination) -> Result<Address> {
@@ -178,9 +182,7 @@ impl<'a> Compiler<'a> {
                 place.list_ref = self.address(s, Kind::List, false, "destination")?.1;
             }
             Destination::List(s) => {
-                let list = self
-                    .resolve(self.dest, &s, Kind::List, false, "destination")?
-                    .1;
+                let list = self.resolve(None, &s, Kind::List, false, "destination")?.1;
                 place.list_member_line = Some(list.line);
                 match list.parent {
                     Some((Kind::Task, n)) => place.parent_line = Some(n),
@@ -198,7 +200,7 @@ impl<'a> Compiler<'a> {
                     self.address(s, Kind::Section, true, "destination")?
             }
             Destination::Root {} => {
-                if self.dest.original.is_some() {
+                if self.dest.input.original.is_some() {
                     return Err("Use an explicit list or refresh before inserting at root");
                 }
                 place.heading_line = Some(0)
@@ -254,9 +256,9 @@ impl<'a> Compiler<'a> {
     fn bound(&mut self, s: Selector, kind: Option<Kind>, role: &str) -> Result<Bound> {
         let k = match kind {
             Some(k) => k,
-            None => self.dest.block_kind(&s)?,
+            None => self.dest.input.block_kind(&s)?,
         };
-        let node = self.resolve(self.dest, &s, k, true, role)?.1;
+        let node = self.resolve(None, &s, k, true, role)?.1;
         if k == Kind::List && matches!(node.parent, Some((Kind::Task, _))) {
             return Err("Use task operations for nested lists");
         }
@@ -308,7 +310,7 @@ impl<'a> Compiler<'a> {
         };
         use crate::metadata::{Action as Field, Change};
         let metadata = |id, action: Field| -> Result<Operation> {
-            self.dest.check_properties(action.keys())?;
+            self.dest.input.check_properties(action.keys())?;
             Ok(Operation::Metadata { id, action })
         };
         Ok(match edit {
@@ -477,9 +479,8 @@ impl<'a> Compiler<'a> {
                 destination,
                 position,
             } => {
-                let input = self.sources.get(&source).ok_or("Unknown source alias")?;
                 let line = self
-                    .resolve(input, &target, Kind::Task, true, "source")?
+                    .resolve(Some(&source), &target, Kind::Task, true, "source")?
                     .1
                     .line;
                 let Place {
@@ -510,7 +511,7 @@ impl<'a> Compiler<'a> {
                 position,
             } => {
                 let line = self
-                    .resolve(self.dest, &target, Kind::Task, true, "target")?
+                    .resolve(None, &target, Kind::Task, true, "target")?
                     .1
                     .line;
                 let Place {
@@ -537,9 +538,7 @@ impl<'a> Compiler<'a> {
                 if target.content_hash.is_none() {
                     return Err("Confirm removal with target.content_hash");
                 }
-                let node = self
-                    .resolve(self.dest, &target, Kind::Task, true, "target")?
-                    .1;
+                let node = self.resolve(None, &target, Kind::Task, true, "target")?.1;
                 Operation::RemoveTask {
                     id,
                     line: node.line,
@@ -555,7 +554,7 @@ impl<'a> Compiler<'a> {
                 position,
             } => {
                 let (old, new) =
-                    self.resolve(self.dest, &target, Kind::Task, position.is_some(), "target")?;
+                    self.resolve(None, &target, Kind::Task, position.is_some(), "target")?;
                 if marker.is_some() && old.marker != expected_marker {
                     return Err("Incorrect expected_marker for original task");
                 }
@@ -630,14 +629,12 @@ impl<'a> Compiler<'a> {
                 old_lines,
                 new_lines,
             } => {
-                if self.dest.original.is_some() {
+                if self.dest.input.original.is_some() {
                     return Err("Stale patch. Reread and replan exact changes");
                 }
                 let start_line = match (target, start_line, line_offset) {
                     (Some(s), None, offset) => {
-                        let n = self
-                            .resolve(self.dest, &s, Kind::Paragraph, true, "target")?
-                            .1;
+                        let n = self.resolve(None, &s, Kind::Paragraph, true, "target")?.1;
                         let start = n
                             .line
                             .checked_add(offset.unwrap_or(0))
