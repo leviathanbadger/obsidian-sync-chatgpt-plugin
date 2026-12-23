@@ -56,7 +56,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Check writer permissions before planning edits. Supply a concrete note path to check source and destination grants after exclusions. Reports approval mode, queue limits, patch permission, template setting coverage and approval requirements without reading the note or listing private paths. Use check_edit_conflicts for an actual batch.",
+        description = "Check writer permissions before planning edits. Supply a concrete note path to check source and destination grants after exclusions. Reports approval mode, queue limits, template setting coverage and approval requirements without reading the note or listing private paths. Use check_edit_conflicts for an actual batch.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_policy(
@@ -87,7 +87,7 @@ impl Config {
         self.discover(query).map(Json).map_err(Into::into)
     }
     #[tool(
-        description = "Plan explicit edits to one allowlisted, existing note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Use get_note_properties before editing YAML fields, tags or aliases. Tag edits affect frontmatter only. Reserve patch for exact body text changes. Patches cannot resolve conflicts. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Use check_edit_conflicts to diagnose failures. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
+        description = "Plan explicit edits to one allowlisted, existing note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Use get_note_properties before editing YAML fields, tags or aliases. Tag edits affect frontmatter only. Inspect approval_preview before submission. Simulation requires human approval even when would_auto_approve is true. Screening can still require review. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Use check_edit_conflicts to diagnose failures. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(

@@ -302,3 +302,45 @@ fn tunnel_planner_excludes_recovery_and_superseding_tools() {
             .any(|tool| matches!(tool.name.as_ref(), "preview_undo" | "rebase_edits"))
     );
 }
+
+#[test]
+fn patch_discovery_tracks_permissions_and_previews_conditional_decisions() {
+    let (_dir, mut cfg) = fixture();
+    let advertised = |cfg: &Config, expected: bool| {
+        let router = cfg.exposed_tools();
+        for tool in ["preview_edits", "check_edit_conflicts"] {
+            let schema = serde_json::to_string(&router.get(tool).unwrap().input_schema).unwrap();
+            assert!(schema.contains("create_task"));
+            assert_eq!(schema.contains("patch"), expected);
+        }
+    };
+    advertised(&cfg, false);
+    cfg.other_planner_allows_patches = true;
+    advertised(&cfg, false);
+    cfg.tunnel_session = true;
+    advertised(&cfg, true);
+    cfg.other_planner_allows_patches = false;
+    advertised(&cfg, false);
+    cfg.allow_patches = true;
+    advertised(&cfg, true);
+    cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+        "default":"automatic","rules":[{"action":"manual","operations":["patch"]}]
+    }}))
+    .unwrap();
+    fs::write(cfg.root.join("List.md"), "Draft\n").unwrap();
+    for (key, automatic) in [("restricted", false), ("normal", true)] {
+        let batch = serde_json::from_value(json!({
+            "vault":"sample","idempotency_key":key,
+            "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+            "operations":[{"id":"edit","op":"patch","start_line":1,"old_lines":["Draft"],"new_lines":["Reviewed"]}]
+        })).unwrap();
+        let receipt = cfg.preview(batch).unwrap();
+        let forecast = receipt.approval_preview.unwrap();
+        assert_eq!(forecast.would_auto_approve, automatic);
+        assert!(receipt.approval_history.is_empty());
+        let submitted = cfg.submit(&receipt.proposal_id).unwrap();
+        assert!(submitted.approval_preview.is_none());
+        assert_eq!(submitted.last_assessment(), Some(&forecast));
+        cfg.approval.conditional.as_mut().unwrap().rules.clear();
+    }
+}

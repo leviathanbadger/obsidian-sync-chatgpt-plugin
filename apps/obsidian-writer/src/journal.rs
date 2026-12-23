@@ -100,6 +100,10 @@ pub struct Receipt {
     pub media_review: Vec<media::Review>,
     #[serde(default)]
     pub approval_history: Vec<approval::Assessment>,
+    /// Policy forecast for this preview before screening. Simulation always
+    /// requires human approval. Check approval_history after submission.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_preview: Option<approval::Assessment>,
     #[serde(default)]
     pub screening: approval::Screening,
     #[serde(default)]
@@ -287,13 +291,14 @@ impl Config {
             queued_at_unix_ms: None,
             preview_version: 1,
             approval_history: vec![],
+            approval_preview: None,
             screening: Default::default(),
             approval_since: None,
             resolution,
             media_review: media::pending(&plan.review),
             preview: plan.preview,
         };
-        let record = Record {
+        let mut record = Record {
             policy: self.policy(),
             created_at_unix: now()?,
             backup_only: false,
@@ -304,6 +309,10 @@ impl Config {
             image_digests: plan.image_digests,
             receipt,
         };
+        if record.receipt.status == Status::Preview {
+            record.receipt.approval_preview =
+                Some(self.assess(&record, Some((&plan.before, &plan.after))));
+        }
         self.save(&record)?;
         Ok(record.receipt)
     }

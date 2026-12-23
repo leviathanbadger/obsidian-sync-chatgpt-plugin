@@ -46,11 +46,7 @@ impl Receipt {
 }
 
 impl Config {
-    pub(super) fn assess(
-        &self,
-        record: &Record,
-        plan: Option<&crate::workspace::Plan>,
-    ) -> Assessment {
+    pub(super) fn assess(&self, record: &Record, documents: Option<(&str, &str)>) -> Assessment {
         let r = &record.receipt;
         let mut reasons = BTreeSet::new();
         let mut auto = self.approval.mode != ApprovalMode::Manual;
@@ -73,7 +69,7 @@ impl Config {
                 })
                 .collect();
             let headings = if rules.iter().any(|(_, rule)| rule.heading_path.is_some()) {
-                plan.map(|p| (Structure::parse(&p.before), Structure::parse(&p.after)))
+                documents.map(|(before, after)| (Structure::parse(before), Structure::parse(after)))
             } else {
                 None
             };
@@ -194,7 +190,8 @@ impl Config {
         plan: Option<&crate::workspace::Plan>,
         rebased: bool,
     ) -> bool {
-        let mut next = self.assess(record, plan);
+        let mut next = self.assess(record, plan.map(|p| (p.before.as_str(), p.after.as_str())));
+        record.receipt.approval_preview = None;
         if rebased && self.approval.reapprove_after_rebase {
             next.would_auto_approve = false;
             next.reasons

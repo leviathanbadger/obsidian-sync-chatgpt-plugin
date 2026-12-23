@@ -19,7 +19,7 @@ pub struct Request {
     pub destination: Note,
     #[serde(default)]
     pub sources: BTreeMap<String, Note>,
-    /// Prefer task and section operations. A patch has no semantic conflict resolution.
+    /// Prefer task and section operations.
     /// Check get_edit_policy for writable keys. Protected content, including templates,
     /// code and HTML, cannot be edited. Use literal ![[path.png]] or ![alt](path.png)
     /// for existing vault rasters, or Markdown base64 image data URIs up to 16 KiB.
@@ -237,8 +237,8 @@ pub enum Edit {
         destination: Option<Destination>,
         position: Option<Placement>,
     },
-    /// Last resort for exact body text. Prefer task and section operations.
-    /// No relocation on stale input. Use target plus zero-based line_offset
+    /// Last resort for exact body text. Requires allow_patches in get_edit_policy for this vault. Prefer semantic operations.
+    /// A patch has no semantic conflict resolution. No relocation on stale input. Use target plus zero-based line_offset
     /// within one paragraph, or start_line for a raw cross-block patch.
     Patch {
         id: String,

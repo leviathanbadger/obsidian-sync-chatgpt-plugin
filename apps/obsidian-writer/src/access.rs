@@ -167,10 +167,10 @@ impl Config {
             restrictions: vec![
                 "One existing Markdown destination per batch. No file creation, rename or deletion.",
                 "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
-                "Protected regions, code, templates, HTML and remote image embeds are off limits. Patch requires exact original lines.",
+                "Protected regions, code, templates and HTML are off limits. Remote image embeds require allow_remote_images.",
                 "Insert up to eight distinct existing vault PNG, JPEG, GIF or WebP files by exact root or note-relative path, or base64 image data URIs up to 16 KiB. Use ![[path.png]] or ![alt](path.png).",
                 "With review_videos, use ![](https://www.youtube.com/watch?v=VIDEO_ID) or ![](https://youtu.be/VIDEO_ID) without extra parameters. No HTML.",
-                "Review runs only on submission. Provider failures and budget limits require explicit human approval even in automatic mode.",
+                "Check approval_preview for the planned batch before submission. Media review and moderation run only on submission. Provider failures and budget limits require explicit human approval even in automatic mode.",
                 "Access is rechecked before saving. In automatic or conditional mode apply_edits can authorize unattended publication. Simulation always requires human approval. See approval_history and screening on submission.",
             ],
         })

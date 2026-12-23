@@ -19,9 +19,36 @@ const LIMIT: usize = 32;
 const PERIOD: Duration = Duration::from_secs(2);
 pub(crate) type Watches = Arc<Mutex<BTreeMap<String, AbortHandle>>>;
 
+// Both tools accept Request. Keep the shared generated schema immutable.
+fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
+    static SCHEMA: std::sync::OnceLock<Arc<JsonObject>> = std::sync::OnceLock::new();
+    SCHEMA
+        .get_or_init(|| {
+            let mut schema = (**full).clone();
+            schema
+                .get_mut("$defs")
+                .and_then(|defs| defs.pointer_mut("/Edit/oneOf"))
+                .and_then(serde_json::Value::as_array_mut)
+                .expect("Request uses a tagged Edit union")
+                .retain(|edit| {
+                    edit.pointer("/properties/op/const")
+                        .is_none_or(|op| op != "patch")
+                });
+            Arc::new(schema)
+        })
+        .clone()
+}
+
 impl Config {
     pub(crate) fn exposed_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router();
+        if !(self.allow_patches || self.tunnel_session && self.other_planner_allows_patches) {
+            for name in ["preview_edits", "check_edit_conflicts"] {
+                if let Some(route) = router.map.get_mut(name) {
+                    route.attr.input_schema = semantic_schema(&route.attr.input_schema);
+                }
+            }
+        }
         if self.tunnel_session {
             for tool in router.list_all() {
                 if !matches!(

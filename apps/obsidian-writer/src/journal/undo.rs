@@ -85,13 +85,14 @@ impl Config {
             queued_at_unix_ms: None,
             preview_version: 1,
             approval_history: vec![],
+            approval_preview: None,
             screening: Default::default(),
             approval_since: None,
             resolution: Resolution::default(),
             conflicts: vec![],
             preview: plan.preview,
         };
-        let record = Record {
+        let mut record = Record {
             policy: self.policy(),
             created_at_unix: now()?,
             backup_only: false,
@@ -102,6 +103,10 @@ impl Config {
             image_digests: plan.image_digests,
             receipt,
         };
+        if record.receipt.status == Status::Preview {
+            record.receipt.approval_preview =
+                Some(self.assess(&record, Some((&plan.before, &plan.after))));
+        }
         self.save(&record)?;
         Ok(record.receipt)
     }

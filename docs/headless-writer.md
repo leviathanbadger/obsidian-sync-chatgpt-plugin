@@ -205,13 +205,25 @@ exposed. Docker's secret scanner and local tool trace do not see these
 calls. Review proposed content for sensitive material before using the
 tunnel. The Windows checkout and kubeconfig must remain trusted.
 
+With `allowPatches: false` (the default), the planner omits `patch` from the
+edit and conflict-check schemas and rejects it even for best-effort batches.
+The tunnel uses one catalog across vaults. If any enabled planner permits
+patches, the shared schema includes the variant. Check `get_edit_policy`
+for `allow_patches` on the actual vault. A manual rule for `operations: [patch]`
+can require a person while leaving patches available. Prefer semantic edits
+for their conflict checks.
+
 Supply the same `vault` on all nine calls, including lookups by proposal ID.
 
 1. Check `get_edit_policy`, then use `list_edit_blocks` or `get_note_properties`
    on the writer replica for revision and conflict detection. The reader's
    `list_blocks` works on a different replica.
 2. Use `check_edit_conflicts` and `preview_edits` to plan one batch. Review
-   the diff and any skipped operations. A preview alone cannot publish.
+   the diff and any skipped operations. Inspect `approval_preview` for
+   `would_auto_approve`, `simulation` and the matching rule reasons before
+   submitting. Simulation always requires a human. This forecast runs before
+   screening and does not authorize a save. Check `approval_history` after
+   submission for the decision including any warnings.
 3. Submit once with `apply_edits` and the preview's `proposal_id`. Poll
    `get_edit_status` for that ID or use `list_edit_queue` for pending work.
    A timeout can leave the outcome unknown. Check status before acting.
