@@ -51,7 +51,7 @@ build-and-test:
   extends: .rust
   script:
     - cargo test --workspace --release --locked
-    - cargo build --release --locked -p obsidian-mcp
+    - cargo build --release --locked -p obsidian-mcp -p media-service
     # The second opt-in test needs the first test's data and a full cache.
     - apt-get update -qq
     - apt-get install -y --no-install-recommends redis-server
@@ -72,7 +72,7 @@ build-and-test:
       cargo test --release --locked -p obsidian-cache -- --ignored --exact tests::redis_full_cache
   artifacts:
     name: "obsidian-mcp-$CI_COMMIT_SHORT_SHA"
-    paths: [target/release/obsidian-mcp]
+    paths: [target/release/obsidian-mcp, target/release/media-service]
     expire_in: 1 week
 
 smoke:

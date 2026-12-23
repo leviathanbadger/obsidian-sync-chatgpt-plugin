@@ -332,7 +332,7 @@ async fn moderation_and_classifier_use_matching_text_and_inline_image_inputs() {
     tokio::task::spawn_blocking(move||{
         let config=serde_json::from_value(json!({"enabled":true,"images":true,"insertedText":true,"classifier":{"model":"test","prompt":"Review"}})).unwrap();
         for input in inputs {
-            assert_eq!(moderation::verdict(&client,"fixture".into(),&config,input),Some(BTreeSet::from(["custom".to_string()])));
+            assert_eq!(moderation::verdict(&client,"fixture".into(),&config,input,None),Some(BTreeSet::from(["custom".to_string()])));
         }
     }).await.unwrap();
     server.join().unwrap();

@@ -10,6 +10,17 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     cargo build --locked --release -p obsidian-mcp && \
     cp target/release/obsidian-mcp /obsidian-mcp
 
+FROM build AS media-build
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+    --mount=type=cache,target=/app/target \
+    cargo build --locked --release -p media-service && \
+    cp target/release/media-service /media-service
+
+FROM debian:bookworm-slim AS media
+COPY --from=media-build /media-service /usr/local/bin/media-service
+USER 65532:65532
+ENTRYPOINT ["media-service"]
+
 FROM build AS writer-build
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/app/target \

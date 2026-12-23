@@ -1,4 +1,5 @@
 //! Persistent memoization of bounded results for local indexing workers.
+pub mod budget;
 mod comments;
 mod key;
 mod stats;

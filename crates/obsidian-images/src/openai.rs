@@ -128,6 +128,7 @@ struct VaultAnalysis {
 }
 
 pub struct Analyzer {
+    pub meter: Option<obsidian_cache::budget::Meter>,
     private_hosts: BTreeSet<String>,
     settings: BTreeMap<String, VaultAnalysis>,
     cache: ResultCache,
@@ -187,6 +188,7 @@ impl Analyzer {
                 .map(|r| r.private_hosts().clone())
                 .unwrap_or_default(),
             settings: prepared,
+            meter: None,
             cache,
             key_file,
             client: ChatClient::new()?,
@@ -237,7 +239,19 @@ impl Analyzer {
         (self.describe_picture(name, &picture, activity), metadata)
     }
 
-    /// Use the same byte-addressed cache for an unpublished, verified raster.
+    /// Only pass a validated public URL to the provider. Never download it locally.
+    pub fn describe_url(
+        &mut self,
+        scope: &str,
+        url: &str,
+        activity: &mut Activity,
+    ) -> Result<String, String> {
+        if !Source::Remote(url.into()).can_analyze(&self.private_hosts) {
+            return Err("private_image".into());
+        }
+        self.cached(scope, url.as_bytes(), || url.into(), activity)
+    }
+
     pub fn describe_picture(
         &mut self,
         name: &str,
@@ -280,6 +294,9 @@ impl Analyzer {
                     .read()
                     .ok_or("missing_key".to_owned())
                     .and_then(|key| {
+                        if let Some(meter) = &self.meter {
+                            meter.reserve(obsidian_cache::budget::Call::Image)?;
+                        }
                         activity.provider_attempts += 1;
                         let result = self.client.complete(key, chat.request(url));
                         activity.provider_errors += u64::from(result.is_err());

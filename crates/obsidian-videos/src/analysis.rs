@@ -80,7 +80,7 @@ fn daily_seconds() -> u32 {
 }
 
 impl Settings {
-    fn valid(&self) -> bool {
+    pub fn valid(&self) -> bool {
         self.model.starts_with("gemini-")
             && (8..=128).contains(&self.model.len())
             && self
@@ -176,6 +176,7 @@ impl CachedAnalysis {
 }
 
 pub struct Analyzer {
+    pub meter: Option<obsidian_cache::budget::Meter>,
     settings: BTreeMap<String, Settings>,
     key: super::ApiKeyFile,
     cache: ResultCache,
@@ -190,6 +191,7 @@ impl Analyzer {
         }
         Ok(Self {
             settings,
+            meter: None,
             key: super::ApiKeyFile::new(key, 1024),
             cache: ResultCache::configured().map_err(|_| "Video analysis requires Redis")?,
             client: gemini::Client::new()?,
@@ -253,6 +255,12 @@ impl Analyzer {
                         };
                         activity.retry_after = Some(wait);
                         return Err(reason);
+                    }
+                    if let Some(m) = &self.meter {
+                        m.reserve(obsidian_cache::budget::Call::Video(seconds))
+                            .inspect_err(|_| {
+                                activity.retry_after = Some(Duration::from_secs(300))
+                            })?;
                     }
                     activity.requested = true;
                     match settings.provider {

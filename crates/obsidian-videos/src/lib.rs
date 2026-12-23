@@ -92,6 +92,7 @@ fn publish(lease: Reservation, result: Lookup) -> Lookup {
 }
 
 pub struct Fetcher {
+    pub meter: Option<obsidian_cache::budget::Meter>,
     pub vaults: BTreeSet<String>,
     pub analyzer: Option<Analyzer>,
     cache: ResultCache,
@@ -110,6 +111,7 @@ impl Fetcher {
         Ok(Self {
             vaults,
             analyzer: None,
+            meter: None,
             cache: ResultCache::configured().map_err(|_| "Video metadata requires Redis")?,
             youtube: youtube::Client::new(key)?,
         })
@@ -143,7 +145,10 @@ impl Fetcher {
         if let Some((first, _)) = pending.first() {
             let ids: Vec<_> = pending.iter().map(|(video, _)| video.id()).collect();
             let mut response = match first {
-                VideoId::Youtube(_) => self.youtube.fetch(&ids, &mut batch.requested),
+                VideoId::Youtube(_) => {
+                    self.youtube
+                        .fetch(&ids, &mut batch.requested, self.meter.as_ref())
+                }
             };
             for (video, lease) in pending {
                 let result = match &mut response {

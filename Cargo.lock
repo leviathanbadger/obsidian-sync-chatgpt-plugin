@@ -1200,6 +1200,40 @@ dependencies = [
 ]
 
 [[package]]
+name = "media-client"
+version = "0.1.0"
+dependencies = [
+ "obsidian-http",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+ "url",
+]
+
+[[package]]
+name = "media-service"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "media-client",
+ "obsidian-cache",
+ "obsidian-images",
+ "obsidian-markdown",
+ "obsidian-vaults",
+ "obsidian-videos",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "url",
+ "uuid",
+ "yaml_serde",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1298,6 +1332,7 @@ name = "obsidian-cache"
 version = "0.1.0"
 dependencies = [
  "redis",
+ "serde",
  "sha2",
  "thiserror",
  "uuid",

@@ -48,11 +48,15 @@ impl Client {
         &mut self,
         ids: &[&str],
         requested: &mut bool,
+        meter: Option<&obsidian_cache::budget::Meter>,
     ) -> Result<BTreeMap<String, Metadata>, &'static str> {
         if self.paused.is_some_and(|until| until > Instant::now()) {
             return Err("provider_paused");
         }
         let secret = super::read_key(&mut self.key)?;
+        if let Some(m) = meter {
+            m.reserve(obsidian_cache::budget::Call::Metadata)?;
+        }
         *requested = true;
         let result = self
             .runtime

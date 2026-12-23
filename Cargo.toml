@@ -8,6 +8,7 @@ edition = "2024"
 publish = false
 
 [workspace.dependencies]
+media-client = { path = "crates/media-client" }
 obsidian-review = { path = "crates/obsidian-review" }
 obsidian-raster = { path = "crates/obsidian-raster" }
 obsidian-edits = { path = "crates/obsidian-edits" }

@@ -1,0 +1,5 @@
+apiVersion: v2
+name: media-service
+description: Internal media processing, metadata and moderation API
+type: application
+version: 0.1.0

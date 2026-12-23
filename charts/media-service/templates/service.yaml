@@ -1,0 +1,114 @@
+{{- $claim := default (printf "%s-data" .Release.Name) .Values.existingClaim -}}
+{{- $config := dict "profiles" .Values.profiles "limits" .Values.limits | mustToJson -}}
+{{- $keys := dict -}}
+{{- range .Values.profiles -}}
+{{- if or .image (and .moderation .moderation.enabled) }}{{ $_ := set $keys "openai" true }}{{ end -}}
+{{- if .youtube }}{{ $_ := set $keys "youtube" true }}{{ end -}}
+{{- if .video }}{{ $_ := set $keys "gemini" true }}{{ end -}}
+{{- end -}}
+{{- if not .Values.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $claim | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: {{ .Values.storage | quote }}
+---
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name | quote }}
+data:
+  config.json: {{ $config | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name | quote }}
+spec:
+  type: ClusterIP
+  selector: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/name: media-service}
+  ports: [{name: http, port: 8080, targetPort: 8080}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ .Release.Name | quote }}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/name: media-service}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/instance: {{ .Release.Name | quote }}, app.kubernetes.io/name: media-service}
+      annotations:
+        checksum/config: {{ sha256sum $config }}
+    spec:
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 360
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: api
+          image: {{ .Values.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - {name: OBSIDIAN_CACHE_SOCKET, value: /socket/redis.sock}
+          securityContext: &security
+            runAsUser: 65532
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: [ALL]}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe:
+            httpGet: {path: /readyz, port: http}
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /livez, port: http}
+            timeoutSeconds: 3
+          volumeMounts:
+            - {name: config, mountPath: /etc/media, readOnly: true}
+            - {name: socket, mountPath: /socket, readOnly: true}
+            - {name: data, mountPath: /jobs, subPath: jobs}
+            {{- range $key, $_ := $keys }}
+            - {name: {{ $key }}, mountPath: /keys/{{ $key }}, readOnly: true}
+            {{- end }}
+        - name: redis
+          image: {{ .Values.redis.image | quote }}
+          command: ["redis-server"]
+          args: ["--port", "0", "--unixsocket", "/socket/redis.sock", "--unixsocketperm", "770",
+                 "--dir", "/data", "--save", "", "--appendonly", "yes", "--appendfsync", "always",
+                 "--maxmemory", {{ printf "%dmb" (int .Values.redis.maxMemoryMiB) | quote }}, "--maxmemory-policy", "noeviction"]
+          securityContext:
+            <<: *security
+            runAsUser: 999
+          readinessProbe:
+            exec:
+              command: ["sh","-ec","redis-cli -s /socket/redis.sock info persistence | grep -q '^aof_last_write_status:ok'"]
+          volumeMounts:
+            - {name: socket, mountPath: /socket}
+            - {name: data, mountPath: /data, subPath: redis}
+      volumes:
+        - name: config
+          configMap: {name: {{ .Release.Name | quote }}}
+        - name: data
+          persistentVolumeClaim: {claimName: {{ $claim | quote }}}
+        - name: socket
+          emptyDir: {medium: Memory}
+        {{- range $key, $_ := $keys }}
+        - name: {{ $key }}
+          secret:
+            secretName: {{ required (printf "Provide secrets.%s" $key) (index $.Values.secrets $key) | quote }}
+            defaultMode: 0440
+            items: [{key: apiKey, path: apiKey}]
+        {{- end }}

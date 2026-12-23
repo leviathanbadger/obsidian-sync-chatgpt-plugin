@@ -1,0 +1,23 @@
+image: media-service:local
+storage: 2Gi
+existingClaim: ""
+redis:
+  image: redis:7.4-alpine@sha256:7f7d30b7fdd09467bac58198a1f166dd69789d348d4fe859cccb20e0cf287fbe
+  maxMemoryMiB: 256
+# Existing Kubernetes Secrets with an apiKey field. Mount only active providers.
+secrets: {}
+# Daily UTC attempt limits, shared by all profiles. Zero disables paid misses.
+limits:
+  images: 200
+  videos: 60
+  videoSeconds: 21600
+  moderation: 500
+  classifiers: 100
+  metadata: 1000
+# Each profile selects its own providers. No client-supplied model or prompt.
+profiles: {}
+#  gallery:
+#    image: {provider: openai}
+#    youtube: true
+#    video: {provider: gemini}
+#    limits: {images: 40, videos: 5}

@@ -6,6 +6,7 @@ use obsidian_vaults::write_policy::{CATEGORIES, Moderation};
 use serde_json::Value;
 
 pub struct Moderator {
+    pub meter: Option<obsidian_cache::budget::Meter>,
     config: Moderation,
     client: ChatClient,
     cache: ResultCache,
@@ -41,6 +42,7 @@ impl Moderator {
         key.read().ok_or("Missing moderation key")?;
         Ok(Self {
             config,
+            meter: None,
             client: ChatClient::new()?,
             cache: ResultCache::configured().map_err(|_| "Moderation requires Redis")?,
             key,
@@ -66,7 +68,13 @@ impl Moderator {
         let raw = self
             .cache
             .get_or_compute_with_ttl(&key, std::num::NonZeroU64::new(7 * 86400), || {
-                let result = verdict(&self.client, self.key.read()?, &self.config, input)?;
+                let result = verdict(
+                    &self.client,
+                    self.key.read()?,
+                    &self.config,
+                    input,
+                    self.meter.as_ref(),
+                )?;
                 serde_json::to_string(&result).ok()
             })
             .ok()?;
@@ -79,7 +87,11 @@ pub(super) fn verdict(
     token: String,
     config: &Moderation,
     input: Value,
+    meter: Option<&obsidian_cache::budget::Meter>,
 ) -> Option<BTreeSet<String>> {
+    if let Some(m) = meter {
+        m.reserve(obsidian_cache::budget::Call::Moderation).ok()?;
+    }
     let response = client.moderate(token.clone(), json!({"model":config.model,"input":input}))?;
     let mut result = labels(response)?;
     if !config.categories.is_empty() {
@@ -95,6 +107,9 @@ pub(super) fn verdict(
             "messages":[{"role":"system","content":instructions},{"role":"user","content":input}]
         }))
         .ok()?;
+        if let Some(m) = meter {
+            m.reserve(obsidian_cache::budget::Call::Classifier).ok()?;
+        }
         match client.complete(token, request).ok()?.as_str() {
             "SAFE" => {}
             "REVIEW" => {
