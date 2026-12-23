@@ -163,7 +163,7 @@ mod tests {
             let mut calls = Vec::new();
             let result = cfg.review_inner(
                 &id,
-                |_, _| true,
+                |_, _| Ok(true),
                 true,
                 |phase| {
                     calls.push(phase);

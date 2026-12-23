@@ -167,6 +167,17 @@ def main():
         assert call("list_edit_blocks", path="Plan.md")["revision"] == revision
         assert call("get_note_properties", path="Plan.md")["properties"] == {}
         assert not call("check_edit_conflicts", **request)["conflicts"]
+        selection = r'jsonpath={range .spec.template.spec.containers[*]}{.name}{"\t"}{.env[?(@.name=="VAULT")].value}{"\n"}{end}'
+        names = subprocess.check_output([*KUBE, "get", "deployment", release, "-o", selection], text=True)
+        assert "author-0\tFirst" in names.splitlines()
+
+        def desktop(kind, **params):
+            query = json.dumps({"vault": "First", "action": {"kind": kind, **params}})
+            return json.loads(execute("author", writer, "desktop-review", policy, data=query))
+
+        execute("planner", writer, "desktop-review", policy, data="{}", fail=True)
+        execute("author", writer, "desktop-review", policy,
+                data='{"vault":"Wrong","action":{"kind":"list"}}', fail=True)
         proposal = call("preview_edits", **request)["proposal_id"]
         assert call("apply_edits", proposal_id=proposal)["status"] == "awaiting_approval"
         assert call("list_edit_queue")["pending"][0]["proposal_id"] == proposal
@@ -176,9 +187,18 @@ def main():
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
         execute("author", writer, "refresh", policy)
         assert json.loads(execute("author", writer, "pending", policy))["pending"][0]["proposal_id"] == proposal
-        result = execute("author", "script", "-qec", f"{writer} review {policy} {proposal}",
-                         "/dev/null", data="APPROVE\n")
-        assert "Published" in result
+        queue = desktop("list")["result"]["pending"]
+        assert len(queue) == 1 and queue[0]["proposal_id"] == proposal
+        detail = desktop("inspect", proposal_id=proposal)["result"]
+        assert detail["path"] == "Plan.md" and "status: done" in detail["receipt"]["preview"]["inserted"]
+        version = detail["receipt"]["preview_version"]
+        decision = dict(proposal_id=proposal, status="awaiting_approval", decision="approve")
+        assert "error" in desktop("decide", **decision, preview_version=version + 1)
+        assert execute("author", "cat", "/tmp/remote") == "## Tasks"
+        result = desktop("decide", **decision, preview_version=version)["result"]
+        assert result["transfer"]["state"] == "published"
+        assert not desktop("list")["result"]["pending"]
+        print("Desktop approval rejected stale versions and published the exact reviewed change.")
         assert execute("author", "cat", "/tmp/remote") == "---\nstatus: done\n---\n## Tasks"
         # The simulated puller has a different export. Never infer confirmation.
         execute("author", writer, "verify-sync", policy, proposal, fail=True)

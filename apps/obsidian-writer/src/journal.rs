@@ -1,4 +1,5 @@
 //! Persist proposals independently. Only the author can serialize a save and Sync publication.
+mod desktop;
 mod notifications;
 use crate::media;
 mod queue;
@@ -460,6 +461,14 @@ impl Config {
         id: &str,
         approve: impl FnOnce(&Batch, &Receipt) -> bool,
     ) -> Result<Receipt> {
+        self.review_checked(id, |batch, receipt| Ok(approve(batch, receipt)))
+    }
+
+    fn review_checked(
+        &self,
+        id: &str,
+        approve: impl FnOnce(&Batch, &Receipt) -> Result<bool>,
+    ) -> Result<Receipt> {
         self.review_inner(id, approve, self.headless, |phase| {
             headless::run(phase, self.exclude_templates)
         })
@@ -468,7 +477,7 @@ impl Config {
     fn review_inner(
         &self,
         id: &str,
-        approve: impl FnOnce(&Batch, &Receipt) -> bool,
+        approve: impl FnOnce(&Batch, &Receipt) -> Result<bool>,
         sync: bool,
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
@@ -483,13 +492,15 @@ impl Config {
         ) {
             return Ok(shown.receipt);
         }
-        let accepted = approve(&shown.batch, &shown.receipt);
+        let accepted = approve(&shown.batch, &shown.receipt)?;
         let _guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if !record.receipt.status.pending() {
             return Ok(record.receipt);
         }
-        if record.receipt.preview_version != shown.receipt.preview_version {
+        if record.receipt.status != shown.receipt.status
+            || record.receipt.preview_version != shown.receipt.preview_version
+        {
             return Err("Proposal changed. Inspect the current preview");
         }
         if !accepted {

@@ -314,8 +314,8 @@ async fn main() -> obsidian_edits::Result<()> {
             | (
                 "author",
                 Some(
-                    "worker" | "pending" | "refresh" | "review" | "recover" | "verify-sync"
-                    | "reconcile-headless" | "revision",
+                    "worker" | "pending" | "refresh" | "desktop-review" | "review" | "recover"
+                    | "verify-sync" | "reconcile-headless" | "revision",
                 ),
             ) => {}
             _ => return Err("Use planner for proposals and author for Sync or terminal review"),
@@ -404,6 +404,19 @@ async fn main() -> obsidian_edits::Result<()> {
                 return Err("No pending change to approve");
             }
             println!("{}", queued.proposal_id)
+        }
+        [cmd, path] if cmd == "desktop-review" => {
+            if std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("author") {
+                return Err("Desktop approval requires the private author");
+            }
+            let cfg = Config::load(Path::new(path))?;
+            let mut raw = Vec::new();
+            io::stdin()
+                .take(4097)
+                .read_to_end(&mut raw)
+                .map_err(|_| "Cannot read decision")?;
+            let response = cfg.desktop_review(&raw)?;
+            println!("{response}");
         }
         [cmd, path] if cmd == "worker" => Config::load(Path::new(path))?.worker().await?,
         [cmd, path] if cmd == "pending" => {
