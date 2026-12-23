@@ -1,3 +1,4 @@
+# Optional external storage for headless.claimName. Helm provisions a claim by default.
 # Create one dedicated claim per worker. Protect it like a password.
 apiVersion: v1
 kind: PersistentVolumeClaim

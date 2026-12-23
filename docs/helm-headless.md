@@ -66,13 +66,14 @@ with account access. Selecting a vault does not restrict its account permissions
    in a private signed-in session. Follow the [example](../secrets.example.yaml)
    and set `encryptionPassword` independently for each remote,
    leaving it empty for standard encryption.
-2. Create a new claim for each worker using the
-   [storage example](../kubernetes/headless-storage.example.yaml). Adjust its
-   name and capacity for each replica. Only the worker mounts this claim.
-   Keep both the claim and the Secret outside Helm so upgrades and uninstalls
-   leave them in place. The example uses the default storage class.
+2. Helm provisions one private `ReadWriteOnce` claim per Headless worker
+   using the default storage class. The default is `2Gi`. Set
+   `headless.storage` before provisioning to change the size. Only the
+   worker mounts this claim. To supply a dedicated external claim, set
+   `headless.claimName` instead of `storage`. See the optional
+   [storage example](../kubernetes/headless-storage.example.yaml).
 3. In `values.local.yaml`, replace the selected entry's `hostPath` with
-   `headless`. Use the exact Secret and claim names. Retain any other vaults
+   `headless`. Use the exact Secret name. Retain any other vaults
    you want to keep serving. The list replaces the chart default.
 
 ```yaml
@@ -80,7 +81,6 @@ vaults:
   - name: Proof
     headless:
       secretName: obsidian-headless-proof
-      claimName: obsidian-headless-proof
 ```
 
 4. For the single Proof example, after the [normal deployment](../README.md#run-and-verify)
@@ -90,7 +90,6 @@ vaults:
    Helm or put passwords on a command line.
 
 ```bash
-kubectl --context docker-desktop -n mcp create -f kubernetes/headless-storage.example.yaml
 python tools/deploy.py
 python -B tests/smoke.py
 ```
@@ -119,6 +118,31 @@ the reader. The pinned Node bootstrap supplies CLI flags in process memory
 and suppresses CLI output. A trusted sidecar can reach the reader on pod
 loopback. Pods are not an isolation boundary between their containers.
 
+## Changing replica storage
+
+The release name, exact vault name and role determine each generated PVC
+name. Reordering vaults preserves their storage. Renaming a vault or release
+selects new storage. An explicit `claimName` always references an existing
+claim in the release namespace. Helm neither creates nor adopts that claim.
+
+Generated claims have `helm.sh/resource-policy: keep`. Uninstalling the
+release or disabling a writer can leave claims behind with private data.
+Back them up and check bindings before reuse. Each remote and role needs its
+own claim. Never share a reader replica with an author or Redis.
+
+When migrating from external claims, record the previous reader claim names
+privately before removing `headless.claimName`. Remove `writes.claimName`
+only for a fresh author. **Keep an existing author claim with its journal,
+backups and recovery state** unless you have separately migrated them.
+Make sure each fresh replica can authenticate and decrypt on first pull.
+Allow room for both sets of replicas during migration.
+
+After a successful upgrade, `tools/deploy.py` reports the number of previous
+reader claims no longer mounted. Check `get_sync_status` and `get_index_status`
+for each vault, confirm expected note reads and check the new volume mounts.
+Once rollback is no longer needed, delete only the old reader claims you
+verified are unused. The deploy script never deletes PVCs.
+
 ## Daily note layout
 
 Enable **Settings → Sync → Vault configuration sync → Core plugin settings**
@@ -141,7 +165,6 @@ vaults:
   - name: Proof
     headless:
       secretName: obsidian-headless-proof
-      claimName: obsidian-headless-proof
       dailyNotes:
         folder: Daily Notes
         format: YYYY-MM-DD

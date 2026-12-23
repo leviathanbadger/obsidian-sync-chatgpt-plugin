@@ -29,15 +29,17 @@ timeoutSeconds: 3
 {{- if and .writes .writes.enabled .writes.moderation .writes.moderation.enabled }}{{ $moderation = true }}{{ end }}
 {{- if .remoteImages }}{{ $remote = true }}{{ end }}
 {{- if and .writes .writes.enabled }}
-{{- if hasKey $claims .writes.claimName }}{{ fail "Each author needs a distinct private claim" }}{{ end }}
-{{- $_ := set $claims .writes.claimName true }}
+{{- $authorClaim := include "obsidian-mcp.claim" (list $.Release.Name . "author") }}
+{{- if hasKey $claims $authorClaim }}{{ fail "Each author needs a distinct private claim" }}{{ end }}
+{{- $_ := set $claims $authorClaim true }}
 {{- end }}
-{{- with .headless }}
-{{- if or (hasKey $claims .claimName) (hasKey $secrets .secretName) }}
+{{- if .headless }}
+{{- $readerClaim := include "obsidian-mcp.claim" (list $.Release.Name . "reader") }}
+{{- if or (hasKey $claims $readerClaim) (hasKey $secrets .headless.secretName) }}
 {{- fail "Each Headless vault needs a distinct private claim and Secret" }}
 {{- end }}
-{{- $_ := set $claims .claimName true }}
-{{- $_ := set $secrets .secretName true }}
+{{- $_ := set $claims $readerClaim true }}
+{{- $_ := set $secrets .headless.secretName true }}
 {{- end }}
 {{- end }}
 {{- if $gemini }}
@@ -353,7 +355,7 @@ spec:
         {{- end }}
         - name: author-{{ $i }}
           persistentVolumeClaim:
-            claimName: {{ $vault.writes.claimName | quote }}
+            claimName: {{ include "obsidian-mcp.claim" (list $.Release.Name $vault "author") | quote }}
         - name: author-tmp-{{ $i }}
           emptyDir: {}
         {{- end }}
@@ -361,7 +363,7 @@ spec:
           emptyDir: {}
         - name: private-{{ $i }}
           persistentVolumeClaim:
-            claimName: {{ $vault.headless.claimName | quote }}
+            claimName: {{ include "obsidian-mcp.claim" (list $.Release.Name $vault "reader") | quote }}
         - name: credentials-{{ $i }}
           secret:
             secretName: {{ $vault.headless.secretName | quote }}

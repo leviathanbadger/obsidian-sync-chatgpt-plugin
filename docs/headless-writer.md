@@ -25,24 +25,12 @@ with `authToken`, `remoteVaultId` and, for end-to-end encryption,
 The reader's Secret may use password login, but an author requires a token.
 Never put credentials in either values file or ConfigMap.
 
-Provision **one additional, empty, persistent claim** per author in `mcp`.
-Use the same storage sizing as the reader replica plus room for the private
-journal and backups. Keep the claim across updates. Example for a small test
-vault, using the cluster default storage class.
-
-```bash
-kubectl --context docker-desktop -n mcp create -f - <<'YAML'
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: example-author
-spec:
-  accessModes: [ReadWriteOnce]
-  resources:
-    requests:
-      storage: 2Gi
-YAML
-```
+When `writes.enabled` is true, Helm provisions a separate `4Gi` private
+claim for the author using the default storage class. Size `writes.storage`
+for the replica, journal and backups. To reuse a dedicated author claim,
+set `writes.claimName` instead of `storage`. A first-time author needs empty
+storage. Helm retains generated claims on uninstall. Preserve the journal
+when [changing storage](helm-headless.md#changing-replica-storage).
 
 Add `writes` beside `headless` on the existing entry in the ignored
 `values.local.yaml`. Keep the other entries and settings. Helm replaces lists.
@@ -52,10 +40,9 @@ vaults:
   - name: Example
     headless:
       secretName: example-sync
-      claimName: example-reader
     writes:
       enabled: true
-      claimName: example-author
+      storage: 4Gi
       destinations: ["Plans.md", "Daily Notes/*.md"]
       sources: ["Archive/**/*.md"]
       exclusions: ["**/Private/**"]

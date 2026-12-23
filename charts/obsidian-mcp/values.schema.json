@@ -156,9 +156,11 @@
             "additionalProperties": false,
             "required": ["enabled"],
             "if": { "properties": { "enabled": { "const": true } } },
-            "then": { "required": ["claimName", "destinations"] },
+            "then": { "required": ["destinations"] },
+            "not": { "required": ["claimName", "storage"] },
             "properties": {
               "enabled": { "type": "boolean" },
+              "storage": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" },
               "claimName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" },
               "destinations": { "type": "array", "uniqueItems": true, "minItems": 1,
                 "items": { "type": "string", "minLength": 1, "maxLength": 4096 } },
@@ -235,7 +237,8 @@
           "headless": {
             "type": "object",
             "additionalProperties": false,
-            "required": ["secretName", "claimName"],
+            "required": ["secretName"],
+            "not": { "required": ["claimName", "storage"] },
             "properties": {
               "dailyNotes": {
                 "type": "object",
@@ -254,6 +257,7 @@
                 }
               },
               "secretName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" },
+              "storage": { "type": "string", "pattern": "^[1-9][0-9]*(Mi|Gi|Ti)$" },
               "claimName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" }
             }
           },

@@ -3,6 +3,7 @@ from contextlib import ExitStack
 import base64
 import hashlib
 import json
+import re
 import struct
 import zlib
 from pathlib import Path
@@ -135,7 +136,44 @@ def validate_chart(cli, vaults):
             input=json.dumps({"vaults": entries, **values}), capture_output=True,
         ).returncode
 
+    def replica_manifest(entries, release="fixture"):
+        return subprocess.check_output(
+            [cli, "template", release, deploy.CHART, "-f", "-"], encoding="utf-8",
+            input=json.dumps({"vaults": entries, "redis": {"enabled": False}}))
+
+    def storage_names(manifest):
+        names = re.findall(r'^  name: "([^"]+-(?:reader|author)-[0-9a-f]{20})"$', manifest, re.M)
+        assert len(names) == len(set(names)) == manifest.count("kind: PersistentVolumeClaim")
+        assert len(names) == manifest.count("helm.sh/resource-policy: keep")
+        assert all(len(name) <= 63 and manifest.count(f'claimName: "{name}"') == 1 for name in names)
+        return set(names)
+
+    managed = {"name": "A Test Vault", "headless": {"secretName": "test-sync"},
+               "writes": {"enabled": True, "destinations": ["Plan.md"]}}
+    other = {"name": "Other", "headless": {"secretName": "other-sync", "storage": "512Mi"},
+             "writes": {"enabled": False}}
+    manifest = replica_manifest([managed, other])
+    names = storage_names(manifest)
+    assert len(names) == 3 and all(f'storage: "{s}"' in manifest for s in ["2Gi", "4Gi", "512Mi"])
+    assert not any("test" in name or "other" in name for name in names)
+    assert names == storage_names(replica_manifest([other, managed]))
+    assert names.isdisjoint(storage_names(replica_manifest([managed, other], "x" * 53)))
+    reader, = storage_names(replica_manifest([dict(managed, writes={"enabled": False})]))
+    assert reader in names
+    assert render([dict(managed, writes=dict(managed["writes"], claimName=reader))]) != 0
+    assert render([managed], redis={"existingClaim": reader}) != 0
+    for role in ("writes", "headless"):
+        override = dict(managed, **{role: dict(managed[role], claimName="external-claim")})
+        mixed = replica_manifest([override])
+        assert len(storage_names(mixed)) == 1 and 'claimName: "external-claim"' in mixed
+        for bad in [{"storage": "0Gi"}, {"storage": 2}, {"claimName": ""},
+                    {"storage": "2Gi", "claimName": "external-claim"}]:
+            assert render([dict(managed, **{role: {**managed[role], **bad}})]) != 0
+    sized = replica_manifest([dict(managed, writes=dict(managed["writes"], storage="5Gi"))])
+    assert 'storage: "5Gi"' in sized and '"storage":' not in sized
+    assert not storage_names(replica_manifest(vaults))
     desktop = [{"name": "Example", "hostPath": "/tmp/example"}]
+    assert not storage_names(replica_manifest(desktop))
     origin = {"origin": "https://images.example.org"}
     remote = [dict(desktop[0], remoteImages=[origin])]
     assert render(remote, redis={"enabled": False}, kube_version="1.28.0") == 0

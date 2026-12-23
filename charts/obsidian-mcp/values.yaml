@@ -62,20 +62,22 @@ redis:
   existingClaim: ""
 
 # To use a replica, replace hostPath on that entry with this mapping.
-# Each worker requires its own Secret and pre-created private claim.
+# Each worker requires its own Secret. Helm keeps generated PVCs on uninstall.
 #   headless:
 #     secretName: obsidian-headless-proof
-#     claimName: obsidian-headless-proof
+#     storage: 2Gi # Optional. Omit when using claimName.
+#     # claimName: existing-reader # Use an existing claim instead of provisioning.
 #     # Optional fallback only when Sync has no daily-notes.json.
 #     dailyNotes:
 #       folder: Daily Notes
 #       format: YYYY-MM-DD
 # Optional sibling of headless. Omit or disable to keep the vault read-only.
-# Requires authToken and a new private PVC. Manual approval is the default.
+# Requires authToken and a separate replica. Manual approval is the default.
 #   writes:
 #     enabled: false
 #     # Enabling writes also exposes planner tools through the private tunnel.
-#     claimName: obsidian-example-author
+#     storage: 4Gi # Optional. Includes journal and backups. Omit when using claimName.
+#     # claimName: existing-author # Must be dedicated to this author.
 #     destinations: ["Plans.md", "Daily Notes/*.md"]
 #     sources: ["Archive/**/*.md"] # Extra read-only inputs. Destinations already qualify.
 #     exclusions: ["**/Private/**"] # Overrides both lists.

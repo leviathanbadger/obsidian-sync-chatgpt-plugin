@@ -1192,8 +1192,11 @@ affected vault and searches spanning all vaults. Use `get_sync_status`
 and `get_index_status` to investigate, or scope a request to a healthy vault.
 See [probe timing and recovery](docs/helm-headless.md#health-checks).
 
-The [optional Helm sidecar](docs/helm-headless.md) uses one private claim
-and one [Secret](secrets.example.yaml) per remote vault. Its Markdown and image export
+Helm provisions a retained 2 GiB private claim for each
+[Headless sidecar](docs/helm-headless.md) and a separate 4 GiB claim for
+each enabled author. Use `storage` to size a claim or `claimName` to
+[reuse existing storage](docs/helm-headless.md#changing-replica-storage).
+Each remote vault needs one [Secret](secrets.example.yaml). Its Markdown and image export
 and status are mounted read-only into MCP. Keep one document per vault in
 the gitignored `secrets.yaml`. Run `python tools/headless_login.py` in a
 private terminal to [sign in for a selected vault](docs/helm-headless.md#sign-in-for-one-vault).

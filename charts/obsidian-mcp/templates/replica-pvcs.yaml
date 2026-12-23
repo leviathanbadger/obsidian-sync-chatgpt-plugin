@@ -1,0 +1,23 @@
+{{- range $vault := .Values.vaults }}
+{{- if $vault.headless }}
+{{- range $role, $settings := dict "reader" $vault.headless "author" $vault.writes }}
+{{- if and $settings (or (eq $role "reader") $settings.enabled) (not $settings.claimName) }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "obsidian-mcp.claim" (list $.Release.Name $vault $role) | quote }}
+  labels:
+    app.kubernetes.io/instance: {{ $.Release.Name | quote }}
+    app.kubernetes.io/component: {{ $role | quote }}
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  accessModes: ["ReadWriteOnce"]
+  resources:
+    requests:
+      storage: {{ default (ternary "2Gi" "4Gi" (eq $role "reader")) $settings.storage | quote }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- end }}

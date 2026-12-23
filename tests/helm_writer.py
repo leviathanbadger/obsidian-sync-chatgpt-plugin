@@ -51,8 +51,8 @@ def main():
               for name in ("gemini", "youtube", "openai")),
             ("Secret", release, {"stringData": {"authToken": "session-First",
                 "remoteVaultId": "remote-First", "encryptionPassword": "key-First"}}),
-            *(("PersistentVolumeClaim", release + suffix, {"spec": {"accessModes": ["ReadWriteOnce"],
-               "resources": {"requests": {"storage": "64Mi"}}}}) for suffix in ["-reader", "-author", "-cache"]),
+            ("PersistentVolumeClaim", release + "-cache", {"spec": {"accessModes": ["ReadWriteOnce"],
+               "resources": {"requests": {"storage": "64Mi"}}}}),
         ]:
             doc = {"apiVersion": "v1", "kind": kind, "metadata": {"name": name}, **spec}
             subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(doc), text=True, check=True)
@@ -67,8 +67,8 @@ def main():
                   "imageAnalysis": {"provider": "openai", "maxImagesPerNote": 1},
                   "videoMetadata": ["youtube"],
                   "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
-                  "headless": {"secretName": release, "claimName": release + "-reader"},
-                  "writes": {"enabled": True, "claimName": release + "-author",
+                  "headless": {"secretName": release, "storage": "64Mi"},
+                  "writes": {"enabled": True, "storage": "64Mi",
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
@@ -76,6 +76,22 @@ def main():
                              "approval": {"mode":"conditional", "simulate":True,
                                           "conditional":{"default":"automatic","rules":[]},
                                           "refreshIntervalSeconds": 0, "maxPending": 2}}}]}
+        def retained_replicas():
+            # Run after Helm uninstall. Clean only the two claims of this unique fixture.
+            claims = json.loads(subprocess.check_output([
+                *KUBE, "get", "pvc", "-l", "app.kubernetes.io/instance=" + release, "-o", "json"
+            ]))["items"]
+            roles = set()
+            for claim in claims:
+                meta = claim["metadata"]
+                match = re.fullmatch(re.escape(release) + r"-(reader|author)-[a-f0-9]{20}", meta["name"])
+                assert match and meta["annotations"]["meta.helm.sh/release-name"] == release
+                roles.add(match[1])
+                subprocess.run([*KUBE, "delete", "pvc", meta["name"], "--timeout=90s"], check=True)
+            assert roles == {"reader", "author"}
+            print("Both generated private claims survived uninstall and were cleaned up.")
+
+        cleanup.callback(retained_replicas)
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
