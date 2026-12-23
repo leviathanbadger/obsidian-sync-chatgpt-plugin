@@ -1,6 +1,6 @@
 # Obsidian MCP contributor guide
 
-This Rust workspace exposes read-only vault access and optional Redis-backed
+This Rust workspace provides a reader, optional edit planner and Redis-backed
 [agent comments](README.md#agent-comments) to ChatGPT. Start with
 [README.md](README.md) for commands and [the roadmap](docs/roadmap.md) for
 planned work. Keep working changes in focused local commits.
@@ -8,7 +8,8 @@ planned work. Keep working changes in focused local commits.
 ## Runtime boundaries
 
 - The [Helm chart](charts/obsidian-mcp) runs a single reader in namespace
-  `mcp` on Docker Desktop. Use `python tools/deploy.py` for upgrades.
+  `mcp` on Docker Desktop, with Redis in the reader pod and a separate optional
+  writer Deployment. Use `python tools/deploy.py` for upgrades.
   Compose remains available for fallback and the isolated Sync proof.
 - Each vault uses either a read-only desktop directory or a pull-only
   [Headless sidecar](docs/helm-headless.md). Each sidecar owns a separate
@@ -20,10 +21,13 @@ planned work. Keep working changes in focused local commits.
   resolved path and contents with `read_file` when testing changes.
 - The Windows port-forward exposes `127.0.0.1:8765/mcp` without HTTP auth.
   Keep both ends on loopback. The [Gateway](tools/toolkit_gateway.py) exposes
-  every Obsidian tool and an explicit Kubernetes allowlist through the outbound
-  tunnel. A tool annotation alone cannot prevent writes. Keep future
-  [limited writes](docs/limited-writes.md) to vault files separate from this
-  reader. Only the four comment mutations may write agent annotations.
+  reader tools, an explicit Kubernetes allowlist and nine planner tools on
+  authenticated loopback port 8766 when writes are enabled. Keep approval
+  and publication private to the [author](docs/headless-writer.md). The
+  signed verification API on 9092 is internal. A tool annotation alone
+  cannot prevent writes. Keep [limited writes](docs/limited-writes.md)
+  to vault files separate from this reader.
+  Only the four comment mutations may write agent annotations.
   Use synthetic, isolated Redis fixtures to test them.
 - Keep private names, paths, note contents, tokens, kubeconfigs and actual
   IDs out of tracked files, logs, test fixtures and chat. Use synthetic notes

@@ -14,11 +14,11 @@ Obsidian Sync  →  pull-only worker  →  private PVC (keys, raw replica)
 ```
 
 [Optional reviewed writes](headless-writer.md) use a separate author claim
-and a separate stdio planner. They never change the pull direction above.
+and an authenticated planner in the writer Deployment. They never change the pull direction above.
 
-Use Kubernetes 1.29+ with native sidecars enabled. A single pod and
-`Recreate` avoid concurrent workers during normal upgrades. Never scale this
-deployment above one, force-delete active workers or share a claim across
+Use Kubernetes 1.29+ with native sidecars enabled. One pod per Deployment and
+`Recreate` avoid concurrent workers during normal upgrades. Never scale either
+Deployment above one, force-delete active workers or share a claim across
 releases. The Toolkit account's scale permission in `default` does not extend
 to `mcp`.
 

@@ -1,6 +1,6 @@
 # obsidian-sync-chatgpt-plugin
 
-A Rust MCP server with read-only access to Obsidian vaults. Each installation specifies
+A Rust MCP reader and optional edit planner for Obsidian vaults. Each installation specifies
 its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
@@ -1335,7 +1335,7 @@ HTTP dependency.
 | Member | Responsibility |
 | --- | --- |
 | [apps/obsidian-reader-mcp](apps/obsidian-reader-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
-| [apps/obsidian-writer-mcp](apps/obsidian-writer-mcp/src) | Queue batches over stdio with manual or automatic approval, offline or via a dedicated Headless author. |
+| [apps/obsidian-writer-mcp](apps/obsidian-writer-mcp/src) | Plan batches through Docker Gateway or stdio with manual or automatic approval, offline or via a dedicated Headless author. |
 | [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits, [section edits](docs/limited-writes.md#position-move-and-rename-sections) and [opt-in text patches](docs/limited-writes.md#exact-body-patches), then validate the resulting Markdown structure. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
@@ -1483,7 +1483,7 @@ run these commands with your operator context.
 
 ```bash
 kubectl --context=docker-desktop -n mcp get pvc obsidian-mcp-redis
-kubectl --context=docker-desktop -n mcp exec deployment/obsidian-mcp -c redis -- \
+kubectl --context=docker-desktop -n mcp exec deployment/obsidian-reader-mcp -c redis -- \
   redis-cli -s /run/obsidian-cache/redis.sock info memory
 ```
 
@@ -1512,7 +1512,21 @@ python -B tests/smoke.py
 ```
 
 The helper targets Docker Desktop and the `obsidian-mcp` release in namespace
-`mcp`. Before building, it checks the chart's required Secret mounts and
+`mcp`. The reader Deployment is `obsidian-reader-mcp`. Redis stays with the
+reader. Enabling writes adds `obsidian-writer-mcp` with the planner and
+private authors. See [Gateway setup](docs/headless-writer.md#gateway-setup)
+for the one-time profile change and access credentials.
+
+For the first upgrade from the combined Deployment, pin existing claims
+with `headless.claimName` and `writes.claimName` where necessary. The helper
+refuses to disconnect old claims, scales the legacy Deployment to zero and
+waits for termination before upgrading. During this rename it disables
+automatic rollback to prevent simultaneous access to the same volumes.
+If the upgrade fails, fix the configuration and rerun the helper. Before
+a manual rollback across the rename, stop the replacement pods and verify
+termination. Preserve the release and all PVCs.
+
+Before building, it checks the chart's required Secret mounts and
 creates the namespace if needed. **Every deploy creates or updates all
 Secrets listed in the gitignored `secrets.yaml`**, including unused ones.
 Copy only filled-in Opaque Secret documents from
@@ -1542,7 +1556,7 @@ Edit the existing documents in `secrets.yaml` and run this from the repository r
 python tools/deploy.py --secrets-only
 ```
 
-This checks the running Deployment's mounts and syncs **all** listed Secrets.
+This checks both running Deployments' mounts and syncs **all** listed Secrets.
 It skips builds, Helm and port forwarding. Keep the Secret names and key
 paths unchanged. Use a full deploy for configuration changes.
 
@@ -1569,7 +1583,7 @@ python tools/forward.py start
 To inspect the reader logs, run this in WSL.
 
 ```bash
-kubectl --context docker-desktop -n mcp logs deployment/obsidian-mcp -c reader
+kubectl --context docker-desktop -n mcp logs deployment/obsidian-reader-mcp -c reader
 ```
 
 To uninstall, stop the forward and remove the release in Git Bash.
@@ -1790,9 +1804,9 @@ Desktop's **ChatGPT Tunnel** profile (`chatgpt-tunnel`). The separate
 read configured vaults, inspect the Kubernetes resources described above,
 and scale Deployments in `default`, including to zero.
 
-The optional [writer bridge](docs/headless-writer.md#tunnel-access) runs in
-the Windows launcher, outside Docker's Gateway and its secret scanning.
-It leaves the HTTP reader and Kubernetes tool allowlist unchanged.
+The [writer planner](docs/headless-writer.md#tunnel-access) uses a separate
+authenticated Gateway connection on loopback. The Gateway exposes nine
+planner tools and keeps the Kubernetes allowlist unchanged.
 With `writes.enabled: true`, every authorized tunnel caller can submit
 proposals for that vault. **Automatic approval permits unattended publication.**
 
@@ -1835,7 +1849,7 @@ The worker restores a missing loopback forward, runs the client doctor
 check and polls the reader's `tools/list` about every 15 seconds. Two
 consecutive matching discoveries of a changed tool set, description,
 annotation or schema trigger a client and Gateway restart. The worker also
-watches the enabled planner routes, approval modes and writer image tag
+watches the planner configuration and image digest
 recorded by `tools/deploy.py`. A failed
 discovery interrupts that count. A stopped worker is relaunched within
 about 15 seconds while signed in. Six consecutive failed tunnel readiness
@@ -1907,6 +1921,9 @@ cp tools/obsidian-mcp.yaml tools/kubernetes-mcp.yaml "$catalog/"
 python tools/set_toolkit_secret.py
 docker mcp profile create --id chatgpt-tunnel --name "ChatGPT Tunnel" \
   --server file://kubernetes-mcp.yaml --server file://obsidian-mcp.yaml
+# Only for deployments with writes enabled
+cp tools/obsidian-writer-mcp.yaml "$catalog/"
+docker mcp profile server add chatgpt-tunnel --server file://obsidian-writer-mcp.yaml
 python tests/toolkit_gateway.py
 ```
 

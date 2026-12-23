@@ -173,13 +173,13 @@ before a human approves. Once synced, the reader's usual analysis settings apply
 ## Keep the reader read-only
 
 The [Gateway launcher](../tools/toolkit_gateway.py) publishes `obsidian-mcp:*`.
-The local HTTP listener is unauthenticated. Leave write handlers and Sync
+The reader HTTP listener is unauthenticated. Leave write handlers and Sync
 controls out of the reader. Keep vault mounts read-only, replicas pull-only
 and credentials and plugin code outside the reader.
 
-The separate `obsidian-writer-mcp` runs over stdio. For the Headless pilot,
-authenticated operator access through Kubernetes exec starts the planner.
-The optional [tunnel bridge](headless-writer.md#tunnel-access) offers nine
+The `obsidian-writer-mcp` Deployment serves authenticated HTTP to Docker
+Gateway. Direct operator access over stdio remains available through
+Kubernetes exec. The [Gateway planner](headless-writer.md#tunnel-access) offers nine
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.
 The dedicated author owns the isolated writable replica, serializes Sync
 and edits, and defaults to human approval of the planned operations. Never grant

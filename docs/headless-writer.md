@@ -1,9 +1,9 @@
 # Queued writes through Obsidian Sync
 
 This opt-in pilot uses the official [Headless client](https://obsidian.md/help/sync/headless).
-The HTTP reader and Docker Gateway remain read-only for notes.
-The separate writer runs over stdio through authenticated Kubernetes exec.
-The [private tunnel](#tunnel-access) can expose selected planner tools per vault.
+The HTTP reader can only read notes. Docker MCP Gateway connects separately
+to the authenticated writer planner. The [private tunnel](#tunnel-access)
+exposes nine planner tools for enabled vaults. Only the author can publish.
 Manual approval is the default. Automatic or [conditional](#conditional-approval) mode
 authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
@@ -92,7 +92,7 @@ raster images in the author replica. Include attachment folders in
 
 The reader validates this configuration but gains no write handlers.
 Editing a local Compose reader config alone cannot enable publication.
-Run `python tools/deploy.py --no-forward` for an upgrade. Keep one pod.
+Run `python tools/deploy.py --no-forward` for an upgrade. Keep one replica per Deployment.
 Changing policy while proposals are outstanding can invalidate journal
 access. Reconcile outstanding writes first. Preserve the old configuration
 and claim for recovery.
@@ -168,29 +168,49 @@ With `automatic` or `conditional`, submitting a proposal can publish to Sync wit
 confirmation. Required media review can incur charges in any mode. A
 review warning still requires human approval.
 
-Use `python tools/deploy.py --no-forward` from the tunnel service checkout.
-After a successful upgrade the script atomically records planner indexes,
-vault name hashes, modes, patch capabilities and the writer image tag under the ignored
-`target/tunnel-probe/writer-routes.json`. Treat hashes as private.
-Direct Helm upgrades and `--secrets-only` do not update this file.
-On the first upgrade from a worker without writer support, run
-`python -I -B tools/tunnel_service.py restart`. Later route, patch permission and writer image
-changes trigger the normal worker reload. Check `python -I -B tools/tunnel_service.py status`
-and [refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With
-event diagnostics enabled, look for nine planner tools in the latest
-complete discovery receipt. To revoke access, set `writes.enabled: false` and
-redeploy. This stops the writer too. Review pending work before disabling
-it. The persistent queue can resume when writes are enabled again.
+### Gateway setup
 
-The [Windows bridge](../tools/writer_bridge.py) uses the signed-in user's
-Docker Desktop kubeconfig for a fixed `kubectl exec -i` into a planner.
-Only the deployment-derived container index and binding vary. Each
-connection checks the actual vault and approval mode against the pod and
-mounted policy. MCP arguments travel over stdin. No writer HTTP port,
-Kubernetes exec tool, human decision, rebase, undo or recovery command is
-exposed. Docker's secret scanner and local tool trace do not see these
-calls. Review proposed content for sensitive material before using the
-tunnel. The Windows checkout and kubeconfig must remain trusted.
+The `obsidian-mcp` release creates `obsidian-reader-mcp` and, when writes
+are enabled, `obsidian-writer-mcp`. The reader keeps the original Redis and
+pull-only replicas. The writer pod contains one planner and a private
+author per enabled vault. No Redis connection is required by the writer.
+The journal, approval queue, backups and author replica stay on that
+vault's author PVC.
+
+Run `python tools/deploy.py --no-forward` with the Windows service installed.
+On first setup the deploy helper generates two independent credentials in
+`obsidian-mcp-writer-access` in `mcp`. It reuses them on subsequent upgrades
+and copies only the planner token to Docker MCP's local secret store over
+stdin. Do not add this Secret to `secrets.yaml`. For direct Helm installs,
+pre-provision `<release>-writer-access` with distinct `token` and
+`verification` keys, each 32 random bytes encoded as 64 lowercase hex
+characters. Keep them out of Helm values, environment files and shell history.
+
+For an existing reader-only Toolkit profile, add the server once in Git Bash.
+
+```bash
+cp tools/obsidian-writer-mcp.yaml "$HOME/.docker/mcp/catalogs/"
+docker mcp profile server add chatgpt-tunnel --server file://obsidian-writer-mcp.yaml
+python -I -B tools/tunnel_service.py restart
+python -I -B tools/tunnel_service.py status
+```
+
+The worker verifies both loopback forwards before starting the Gateway.
+The planner listens at `127.0.0.1:8766/mcp` and requires a bearer token.
+Docker's tool allowlist and the planner each restrict discovery and calls.
+Human approval, rebase, undo and recovery remain private. Gateway secret
+scanning applies to planner traffic. Keep both the Windows checkout and
+the operator's kubeconfig trusted.
+
+After a successful deployment, `tools/deploy.py` records a digest of the
+rendered configuration and writer image in the ignored
+`target/tunnel-probe/planner-version`. This triggers discovery reloads.
+Direct Helm upgrades and `--secrets-only` do not update the marker.
+[Refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With event
+diagnostics enabled, check the latest receipt for nine planner tools.
+To revoke access, set `writes.enabled: false` and redeploy. Review pending
+work before disabling writes. The persistent queue can resume when writes
+are enabled again.
 
 With `allowPatches: false` (the default), the planner omits `patch` from the
 edit and conflict-check schemas and rejects it even for best-effort batches.
@@ -214,7 +234,6 @@ Supply the same `vault` on all nine calls, including lookups by proposal ID.
 3. Submit once with `apply_edits` and the preview's `proposal_id`. Poll
    `get_edit_status` for that ID or use `list_edit_queue` for pending work.
    A timeout can leave the outcome unknown. Check status before acting.
-   The bridge never retries a submission.
 4. Use `cancel_edits` on an unapproved preview, pending request or conflict.
    This shared queue has no caller ownership. Cancellation is final and
    retries are safe. Replan with a new key. Approved work cannot be
@@ -465,7 +484,7 @@ setting affects new submissions. A rebase in the queue preserves the deadline.
 Use `list_edit_queue` with the vault name to inspect pending proposals.
 Page using `offset` and `limit` (default 50, maximum 100). Use
 `get_edit_status` for the latest diff, version, diagnostics and transfer.
-Connected writer clients can subscribe to
+Direct stdio clients can subscribe to
 `obsidian-edit://proposal/{proposal_id}` using MCP resource subscriptions.
 The notification identifies the resource. Read it for current status or
 retrieve the full receipt. Delivery is best effort, coalesces changes and
@@ -518,7 +537,7 @@ numbers are the zero-based positions in `vaults`. The example uses entry 0.
 
 ```bash
 k=(kubectl --context docker-desktop -n mcp)
-app=deployment/obsidian-mcp
+app=deployment/obsidian-writer-mcp
 policy=/etc/obsidian-mcp/config.yaml
 "${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp refresh "$policy"
 ```
@@ -534,7 +553,7 @@ Configure the local MCP client with this stdio command and argument list
 (no TTY). Use writer discovery for revisions and block references.
 
 ```bash
-kubectl --context docker-desktop -n mcp exec -i deployment/obsidian-mcp -c planner-0 -- obsidian-writer-mcp serve /etc/obsidian-mcp/config.yaml
+kubectl --context docker-desktop -n mcp exec -i deployment/obsidian-writer-mcp -c planner -- env VAULT=Example obsidian-writer-mcp serve /etc/obsidian-mcp/config.yaml
 ```
 
 Follow [the proposal workflow](limited-writes.md#local-mcp-client).
@@ -559,6 +578,17 @@ The remote service cannot lock out edits on another device.
 ## Verify and recover
 
 Check `get_edit_status`. `saved_locally` alone is insufficient.
+
+With writes enabled the reader serves `POST /v1/verify` on the cluster-only
+`obsidian-mcp-verification:9092` Service. The author checks its local copy,
+then sends the vault, path, expected revision, publication time and a random
+nonce. Request and success proof use HMAC-SHA256 with different prefixes.
+The reader checks a clean export, a newer successful Headless pull, index
+agreement and the exact file revision. A missing or invalid proof leaves
+the transfer outstanding. The API returns no note content. The planner
+mounts neither the verification key nor the Sync credentials. The signatures
+authenticate these messages. Cluster HTTP still exposes path metadata to
+anyone who can observe the traffic. Use a trusted network.
 
 | `transfer.state` | Meaning |
 | --- | --- |
@@ -601,13 +631,10 @@ exercise automatic publication against a real remote.
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
 fake credentials, seeded Redis descriptions and moderation labels, and
 simulated clients. It checks
-socket isolation, media descriptions, conditional simulation, the bound
-tunnel transport, rejection of
-a stale approval mode, terminal denial, stale desktop decision rejection and
+socket isolation, media descriptions, conditional simulation, authenticated
+planner discovery, rejection of unauthorized and stale verification requests,
+signed confirmation, terminal denial, stale desktop decision rejection and
 publication of the reviewed version through the desktop command.
-Run `cargo build --locked -p obsidian-writer-mcp` and then
-`python -B tests/test_writer_bridge.py` for isolated relay, manual and
-automatic submission tests with synthetic local files.
 The network-disabled Docker fixture
 in `tests/writer-headless` also covers stale review, a rejected conflict
 strategy, token rotation, missing confirmation and retry suppression.
