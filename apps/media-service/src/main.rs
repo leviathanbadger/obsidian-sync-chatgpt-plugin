@@ -127,8 +127,6 @@ async fn usage(app: Arc<App>, metrics: bool) -> Response {
 }
 fn routes(app: Arc<App>) -> Router {
     let mut router = Router::new()
-        .route("/livez", get(|| async { StatusCode::OK }))
-        .route("/readyz", get(health))
         .route("/metrics", get(|State(a)| usage(a, true)))
         .route("/v1/usage", get(|State(a)| usage(a, false)))
         .route(
@@ -166,6 +164,7 @@ fn routes(app: Arc<App>) -> Router {
         Operation::Image,
         Operation::Inspect,
         Operation::Metadata,
+        Operation::CachedMetadata,
         Operation::Video,
         Operation::Moderate,
     ] {
@@ -190,6 +189,8 @@ fn routes(app: Arc<App>) -> Router {
                 }
             },
         ))
+        .route("/livez", get(|| async { StatusCode::OK }))
+        .route("/readyz", get(health))
         .with_state(app)
 }
 

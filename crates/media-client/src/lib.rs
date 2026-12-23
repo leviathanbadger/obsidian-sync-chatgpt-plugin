@@ -20,6 +20,7 @@ pub enum Operation {
     Image,
     Inspect,
     Metadata,
+    CachedMetadata,
     Video,
     Moderate,
 }
@@ -29,6 +30,7 @@ impl Operation {
         match self {
             Self::Image => "images/analyze",
             Self::Inspect => "images/metadata",
+            Self::CachedMetadata => "videos/metadata/cached",
             Self::Metadata => "videos/metadata",
             Self::Video => "videos/analyze",
             Self::Moderate => "moderate",

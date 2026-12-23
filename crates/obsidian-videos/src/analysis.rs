@@ -239,28 +239,22 @@ impl Analyzer {
                     }
                     let secret = read_key(&mut self.key)?;
                     let budget = CacheKey::new(vault, "video-analysis-daily", "v1", b"");
-                    if let Some(limit) = self
-                        .cache
-                        .spend_daily(
-                            &budget,
-                            settings.max_videos_per_day,
-                            seconds,
-                            Some(settings.max_video_seconds_per_day),
-                        )
-                        .map_err(|_| "cache_unavailable")?
-                    {
+                    let count = settings.max_videos_per_day;
+                    let duration = settings.max_video_seconds_per_day;
+                    let limit = if let Some(m) = &self.meter {
+                        m.reserve_video(seconds, &budget, count, duration)?
+                    } else {
+                        self.cache
+                            .spend_daily(&budget, count, seconds, Some(duration))
+                            .map_err(|_| "cache_unavailable")?
+                    };
+                    if let Some(limit) = limit {
                         let (wait, reason) = match limit {
                             DailyLimit::Attempts(delay) => (delay, "daily_limit"),
                             DailyLimit::Units(delay) => (delay, "daily_duration_limit"),
                         };
                         activity.retry_after = Some(wait);
                         return Err(reason);
-                    }
-                    if let Some(m) = &self.meter {
-                        m.reserve(obsidian_cache::budget::Call::Video(seconds))
-                            .inspect_err(|_| {
-                                activity.retry_after = Some(Duration::from_secs(300))
-                            })?;
                     }
                     activity.requested = true;
                     match settings.provider {

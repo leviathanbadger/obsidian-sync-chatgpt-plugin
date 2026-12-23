@@ -126,6 +126,14 @@ pub fn valid(op: Operation, request: &Request) -> bool {
     if request.max_wait_seconds > 30 || !valid_profile(&request.profile) {
         return false;
     }
+    if request.moderate
+        && !matches!(
+            op,
+            Operation::Image | Operation::Video | Operation::Moderate
+        )
+    {
+        return false;
+    }
     match (&request.input, op) {
         (Input::Text { text }, Operation::Moderate) => {
             !text.trim().is_empty() && text.len() <= 16384
@@ -151,7 +159,10 @@ pub fn valid(op: Operation, request: &Request) -> bool {
                             .can_analyze(&Default::default())
                 })
         }
-        (Input::Youtube { ids }, Operation::Video | Operation::Metadata) => {
+        (
+            Input::Youtube { ids },
+            Operation::Video | Operation::Metadata | Operation::CachedMetadata,
+        ) => {
             (1..=if op == Operation::Video { 1 } else { 50 }).contains(&ids.len())
                 && ids.iter().enumerate().all(|(i, id)| {
                     id.len() == 11
@@ -240,6 +251,15 @@ impl Engine {
     ) -> Result<(), String> {
         let f = self.videos.as_mut().ok_or("disabled")?;
         f.key_rotated();
+        if op == Operation::CachedMetadata {
+            for id in ids {
+                if let Some(value) = f.cached(&self.scope, &VideoId::Youtube(id.clone())) {
+                    out.videos.insert(id, value?.map(|v| json!(v)));
+                    out.cache_hits += 1;
+                }
+            }
+            return Ok(());
+        }
         let batch = f.fetch_batch(&self.scope, ids.into_iter().map(VideoId::Youtube).collect());
         if op == Operation::Metadata {
             out.requested = batch.requested;
@@ -265,9 +285,7 @@ impl Engine {
             .settings(&self.scope)
             .ok_or("disabled")?
             .max_duration_seconds;
-        let seconds = item?
-            .ok_or("metadata_unavailable")?
-            .eligible_seconds(limit)?;
+        let seconds = item?.ok_or("video_unavailable")?.eligible_seconds(limit)?;
         out.seconds = Some(seconds);
         let mut activity = Attempt::default();
         let result = a.analyze(&self.scope, &id, seconds, &mut activity);

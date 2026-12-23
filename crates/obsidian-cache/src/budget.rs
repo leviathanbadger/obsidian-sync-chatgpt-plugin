@@ -84,21 +84,57 @@ impl Meter {
     }
 
     pub fn reserve(&self, call: Call) -> Result<(), &'static str> {
+        match self.reserve_inner(call, None)? {
+            Some(DailyLimit::Units(_)) => Err("daily_duration_limit"),
+            Some(DailyLimit::Attempts(_)) => Err("daily_limit"),
+            None => Ok(()),
+        }
+    }
+
+    /// Preserve the per-source counters used before service extraction.
+    /// A rejection at any level must leave all other levels unchanged.
+    pub fn reserve_video(
+        &self,
+        seconds: u32,
+        legacy: &CacheKey,
+        attempts: u32,
+        units: u32,
+    ) -> Result<Option<DailyLimit>, &'static str> {
+        self.reserve_inner(Call::Video(seconds), Some((legacy, attempts, units)))
+    }
+
+    fn reserve_inner(
+        &self,
+        call: Call,
+        legacy: Option<(&CacheKey, u32, u32)>,
+    ) -> Result<Option<DailyLimit>, &'static str> {
         const RESERVE: &str = r#"
 local now=tonumber(redis.call('TIME')[1])
 local field=ARGV[1]
-for i,k in ipairs(KEYS) do
+local wait=86400-now%86400
+for i=1,2 do
+  local k=KEYS[i]
+  if tonumber(ARGV[2])>0 and tonumber(redis.call('HGET',k,'video_seconds') or '0') + tonumber(ARGV[2]) > tonumber(ARGV[5+i]) then return -wait end
   if tonumber(redis.call('HGET',k,field) or '0') >= tonumber(ARGV[3+i]) or
-     tonumber(redis.call('HGET',k,'video_seconds') or '0') + tonumber(ARGV[2]) > tonumber(ARGV[5+i]) or
-     tonumber(redis.call('HGET',k,'estimated_micros') or '0') + tonumber(ARGV[3]) > tonumber(ARGV[7+i]) then return 0 end
+     tonumber(redis.call('HGET',k,'estimated_micros') or '0') + tonumber(ARGV[3]) > tonumber(ARGV[7+i]) then return wait end
 end
-for _,k in ipairs(KEYS) do
+if #KEYS==4 then
+  local n=tonumber(redis.call('GET',KEYS[3]) or '0')
+  local total=tonumber(redis.call('GET',KEYS[4]) or '0')+tonumber(ARGV[2])
+  if n>=tonumber(ARGV[10]) then return wait end
+  if total>tonumber(ARGV[11]) then return -wait end
+  redis.call('MSET',KEYS[3],n+1,KEYS[4],total)
+  redis.call('EXPIREAT',KEYS[3],now+wait)
+  redis.call('EXPIREAT',KEYS[4],now+wait)
+end
+for i=1,2 do
+  local k=KEYS[i]
   redis.call('HINCRBY',k,field,1)
   redis.call('HINCRBY',k,'video_seconds',ARGV[2])
   redis.call('HINCRBY',k,'estimated_micros',ARGV[3])
   redis.call('EXPIREAT',k,now+86400-now%86400)
 end
-return 1
+return 0
 "#;
         let (g, p, r) = (self.global, self.limits, self.rates);
         let (field, seconds, cost, a, b) = match call {
@@ -110,11 +146,18 @@ return 1
         };
         let cost = u64::from(cost) + u64::from(seconds) * u64::from(r.video_second);
         let mut conn = self.cache.connect().map_err(|_| "cache_unavailable")?;
-        let ok = cmd("EVAL")
+        let mut command = cmd("EVAL");
+        command
             .arg(RESERVE)
-            .arg(2)
+            .arg(if legacy.is_some() { 4 } else { 2 })
             .arg(GLOBAL)
-            .arg(&self.scope)
+            .arg(&self.scope);
+        if let Some((key, _, _)) = legacy {
+            command
+                .arg(format!("daily:{}", key.0))
+                .arg(format!("daily-units:{}", key.0));
+        }
+        command
             .arg(field)
             .arg(seconds)
             .arg(cost)
@@ -123,9 +166,18 @@ return 1
             .arg(g.video_seconds)
             .arg(p.video_seconds)
             .arg(g.estimated_micros)
-            .arg(p.estimated_micros)
-            .query::<i32>(&mut conn)
+            .arg(p.estimated_micros);
+        if let Some((_, attempts, units)) = legacy {
+            command.arg(attempts).arg(units);
+        }
+        let wait = command
+            .query::<i64>(&mut conn)
             .map_err(|_| "cache_unavailable")?;
-        if ok == 1 { Ok(()) } else { Err("daily_limit") }
+        let delay = Duration::from_secs(wait.unsigned_abs());
+        Ok(match wait {
+            0 => None,
+            1.. => Some(DailyLimit::Attempts(delay)),
+            _ => Some(DailyLimit::Units(delay)),
+        })
     }
 }

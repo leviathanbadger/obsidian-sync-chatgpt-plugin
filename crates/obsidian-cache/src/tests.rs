@@ -38,6 +38,37 @@ fn redis_reservations_and_results() {
     let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
     let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
     assert!(cache.healthy());
+    {
+        use budget::{Call, Limits, Meter, Rates};
+        let limits = Limits {
+            images: 1,
+            video_seconds: 25,
+            estimated_micros: 110,
+            ..Default::default()
+        };
+        let rates = Rates {
+            image: 10,
+            video_second: 4,
+            ..Default::default()
+        };
+        let a = Meter::new(cache.clone(), "a", limits, limits, rates);
+        let b = Meter::new(cache.clone(), "b", limits, limits, rates);
+        let legacy = CacheKey::new("Example", "legacy", "v1", b"");
+        assert_eq!(a.reserve(Call::Image), Ok(()));
+        assert_eq!(b.reserve(Call::Image), Err("daily_limit"));
+        assert!(matches!(
+            b.reserve_video(26, &legacy, 1, 30),
+            Ok(Some(DailyLimit::Units(_)))
+        ));
+        assert!(b.usage(false).unwrap().is_empty());
+        assert_eq!(b.reserve_video(25, &legacy, 1, 30), Ok(None));
+        assert_eq!(a.usage(true).unwrap()["estimated_micros"], 110);
+        assert_eq!(b.usage(false).unwrap()["videos"], 1);
+        assert!(matches!(
+            cache.spend_daily(&legacy, 1, 1, None),
+            Ok(Some(DailyLimit::Attempts(_)))
+        ));
+    }
     let budget = CacheKey::new("Example", "analysis-budget", "v1", b"");
     // One minute left after a 14-minute tutorial. A rejected video must
     // leave the remaining seconds and request slots usable by short clips.
