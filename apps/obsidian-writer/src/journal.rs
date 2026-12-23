@@ -1,5 +1,11 @@
-//! Private offline journal. Only terminal review can transition a queued
-//! proposal to a saved edit. Preserve the semantic request for fresh previews.
+//! Persist proposals independently. Only the author can serialize a save and Sync publication.
+mod notifications;
+mod queue;
+pub(crate) use notifications::Watches;
+#[cfg(test)]
+mod queue_tests;
+mod worker;
+pub use queue::{QueuePage, QueueQuery};
 mod conflict;
 mod headless;
 use headless::{Phase, Transfer};
@@ -25,8 +31,7 @@ use std::{
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-const TTL: u64 = 600;
-const MAX_RECORDS: usize = 256;
+const MAX_PREVIEWS: usize = 256;
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -40,6 +45,10 @@ pub enum Status {
     Preview,
     Unchanged,
     AwaitingApproval,
+    /// Submitted under automatic policy. Publication still requires author preflight.
+    Approved,
+    /// Cannot safely refresh this proposal. Replan or deny it.
+    Conflicted,
     Denied,
     Expired,
     Superseded,
@@ -69,7 +78,13 @@ pub struct Receipt {
     #[serde(default)]
     pub conflicts: Vec<Conflict>,
     pub proposal_id: String,
-    pub expires_at_unix: u64,
+    /// Null for queued proposals retained indefinitely.
+    pub expires_at_unix: Option<u64>,
+    #[serde(default)]
+    pub queued_at_unix_ms: Option<u64>,
+    /// Increments when the queued diff is recomputed. Review the latest preview.
+    #[serde(default)]
+    pub preview_version: u64,
     pub status: Status,
     #[serde(default)]
     pub resolution: Resolution,
@@ -79,6 +94,8 @@ pub struct Receipt {
 #[derive(Serialize, Deserialize)]
 struct Record {
     policy: String,
+    #[serde(default)]
+    created_at_unix: u64,
     // Durable distinction between a crash before save intent and a
     // potentially interrupted mutation, including on repeated recovery.
     #[serde(default)]
@@ -143,8 +160,8 @@ impl Config {
             return Err("Policy changed. Review the original journal");
         }
         let receipt = &mut record.receipt;
-        if matches!(receipt.status, Status::Preview | Status::AwaitingApproval)
-            && now()? >= receipt.expires_at_unix
+        if (receipt.status == Status::Preview || receipt.status.pending())
+            && receipt.expired(now()?)
         {
             receipt.status = Status::Expired;
         }
@@ -175,7 +192,7 @@ impl Config {
         let next = self.propose(request, Some(&original))?;
         if matches!(
             original.receipt.status,
-            Status::Preview | Status::Expired | Status::AwaitingApproval
+            Status::Preview | Status::Expired | Status::AwaitingApproval | Status::Conflicted
         ) {
             original.receipt.status = Status::Superseded;
             original.receipt.superseded_by = Some(next.proposal_id.clone());
@@ -219,7 +236,7 @@ impl Config {
         if let Some(old) = original
             && !matches!(
                 old.receipt.status,
-                Status::Preview | Status::AwaitingApproval | Status::Expired
+                Status::Preview | Status::AwaitingApproval | Status::Conflicted | Status::Expired
             )
         {
             return Err("Only an unsaved, active or expired proposal can be rebased");
@@ -242,12 +259,15 @@ impl Config {
             } else {
                 Status::Preview
             },
-            expires_at_unix: now()? + TTL,
+            expires_at_unix: self.preview_expiry()?,
+            queued_at_unix_ms: None,
+            preview_version: 1,
             resolution,
             preview: plan.preview,
         };
         let record = Record {
             policy: self.policy(),
+            created_at_unix: now()?,
             backup_only: false,
             digest,
             request: Some(request),
@@ -263,7 +283,7 @@ impl Config {
         let mut record = self.lookup(id)?;
         if matches!(
             record.receipt.status,
-            Status::Preview | Status::AwaitingApproval
+            Status::Preview | Status::AwaitingApproval | Status::Approved
         ) {
             self.check_workspace()?;
             for note in record
@@ -299,30 +319,20 @@ impl Config {
     }
 
     fn check_capacity(&self) -> Result<()> {
-        let mut total = 0;
+        self.prune_history()?;
+        let mut previews = 0;
         let mut recent = 0;
-        for entry in self
-            .state
-            .read_dir()
-            .map_err(|_| "Cannot inspect private journal")?
-        {
-            let entry = entry.map_err(|_| "Cannot inspect journal")?;
-            if !entry.file_name().to_string_lossy().starts_with("request-") {
-                continue;
+        self.each_record(|r| {
+            if r.receipt.status == Status::Preview {
+                previews += 1;
             }
-            total += 1;
-            let modified = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
-                .map_err(|_| "Cannot check request age")?;
-            if modified.elapsed().unwrap_or_default().as_secs() < 60 {
-                recent += 1
+            if now()?.saturating_sub(r.created_at_unix) < 60 {
+                recent += 1;
             }
-        }
-        if total >= MAX_RECORDS {
-            return Err(
-                "Offline journal full. Review and archive it before starting another fixture",
-            );
+            Ok(())
+        })?;
+        if previews >= MAX_PREVIEWS {
+            return Err("Too many unsubmitted previews");
         }
         if recent >= 20 {
             return Err("Too many previews. Wait a minute before retrying");
@@ -352,23 +362,39 @@ impl Config {
                     return Err("Incomplete rebase. Retry rebase_edits with the original key");
                 }
             }
-            self.check_pending(None)?;
-            record.receipt.status = Status::AwaitingApproval;
+            self.check_pending()?;
+            let pending = self.queued()?;
+            if pending.len() >= self.approval.max_pending {
+                return Err("Approval queue full. Review or deny pending edits");
+            }
+            let at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "Invalid clock")?
+                .as_millis() as u64;
+            let next = pending
+                .last()
+                .and_then(|r| r.queued_at_unix_ms)
+                .unwrap_or(0)
+                .saturating_add(1);
+            record.receipt.queued_at_unix_ms = Some(at.max(next));
+            record.receipt.expires_at_unix = self.expiration(now()?);
+            record.receipt.status = if self.automatic() {
+                Status::Approved
+            } else {
+                Status::AwaitingApproval
+            };
             self.save(&record)?;
         }
         Ok(record.receipt)
     }
 
-    fn check_pending(&self, approval: Option<&str>) -> Result<()> {
+    fn check_pending(&self) -> Result<()> {
         self.each_record(|record| match record.receipt.status {
             _ if record.receipt.transfer.is_some_and(Transfer::outstanding) => {
                 Err("Resolve pending Headless Sync first")
             }
             _ if record.receipt.diverged() => Err("Reconcile Sync divergence first"),
             Status::RecoveryRequired => Err("Reconcile interrupted save first"),
-            Status::AwaitingApproval if approval != Some(&record.receipt.proposal_id) => {
-                Err("Another proposal awaits review")
-            }
             _ => Ok(()),
         })
     }
@@ -390,20 +416,56 @@ impl Config {
         sync: bool,
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
+        // A person reading a diff must never hold the vault lock.
+        let shown = {
+            let _guard = self.lock()?;
+            self.lookup(id)?
+        };
+        if !matches!(
+            shown.receipt.status,
+            Status::AwaitingApproval | Status::Conflicted
+        ) {
+            return Ok(shown.receipt);
+        }
+        let accepted = approve(&shown.batch, &shown.receipt);
         let _guard = self.lock()?;
         let mut record = self.lookup(id)?;
-        if record.receipt.status != Status::AwaitingApproval {
+        if !record.receipt.status.pending() {
             return Ok(record.receipt);
         }
-        if !approve(&record.batch, &record.receipt) {
+        if record.receipt.preview_version != shown.receipt.preview_version {
+            return Err("Proposal changed. Inspect the current preview");
+        }
+        if !accepted {
             record.receipt.status = Status::Denied;
             self.save(&record)?;
             return Ok(record.receipt);
         }
-        self.check_pending(Some(id))?;
+        if record.receipt.status != Status::AwaitingApproval {
+            return Err("Proposal changed or conflicted. Inspect the current preview");
+        }
+        self.check_pending()?;
         if sync {
             execute(Phase::Pull)?;
         }
+        self.reassess_pending()?;
+        let current = self.lookup(id)?;
+        if current.receipt.status != Status::AwaitingApproval
+            || current.receipt.preview_version != shown.receipt.preview_version
+        {
+            return Err("Inputs changed. Inspect the updated proposal before approving");
+        }
+        self.publish(current, sync, execute)
+    }
+
+    // Caller holds the journal lock through preflight and publication.
+    fn publish(
+        &self,
+        mut record: Record,
+        sync: bool,
+        mut execute: impl FnMut(Phase) -> Result<()>,
+    ) -> Result<Receipt> {
+        let id = &record.receipt.proposal_id;
         let plan = match &record.receipt.origin {
             Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
             _ => self.plan(&record.batch)?,
@@ -413,7 +475,7 @@ impl Config {
         }
         let path = &record.batch.destination.path;
         let mut file = self.locked_destination(path, &plan.identities[path])?;
-        if read(&file)? != plan.before || now()? >= record.receipt.expires_at_unix {
+        if read(&file)? != plan.before || record.receipt.expired(now()?) {
             return Err("Stale or expired approval");
         }
         let backup = self.state.join(format!("before-{}.bak", key(id)?));
@@ -458,6 +520,12 @@ impl Config {
                 record.receipt.transfer = Some(Transfer::Published { since: now()? });
                 self.save(&record)?;
             }
+        }
+        // A follow-up refresh failure must not turn a completed save into a retry.
+        if (!sync || matches!(record.receipt.transfer, Some(Transfer::Published { .. })))
+            && self.reassess_pending().is_err()
+        {
+            eprintln!("Queue reassessment deferred until the next refresh");
         }
         Ok(record.receipt)
     }

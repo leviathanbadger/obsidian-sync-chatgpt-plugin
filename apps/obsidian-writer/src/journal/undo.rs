@@ -71,13 +71,16 @@ impl Config {
                 proposal_id: id.into(),
             }),
             status: Status::Preview,
-            expires_at_unix: now()? + TTL,
+            expires_at_unix: self.preview_expiry()?,
+            queued_at_unix_ms: None,
+            preview_version: 1,
             resolution: Resolution::default(),
             conflicts: vec![],
             preview: plan.preview,
         };
         let record = Record {
             policy: self.policy(),
+            created_at_unix: now()?,
             backup_only: false,
             digest,
             batch,

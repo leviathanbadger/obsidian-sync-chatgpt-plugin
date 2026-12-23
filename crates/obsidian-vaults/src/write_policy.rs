@@ -1,6 +1,6 @@
 //! Shared configuration only. The reader never opens a writable vault.
 use crate::{is_markdown, visible_path};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 mod pattern;
 pub use pattern::{matches_any, valid_pattern};
@@ -9,10 +9,52 @@ pub fn default_exclude_templates() -> bool {
     true
 }
 
+#[derive(Default, Debug, Copy, Clone, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ApprovalMode {
+    #[default]
+    Manual,
+    Automatic,
+}
+
+#[derive(Debug, Copy, Clone, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Approval {
+    pub mode: ApprovalMode,
+    pub expiration_hours: u32,
+    pub max_pending: usize,
+    pub history_retention_days: u32,
+    pub refresh_interval_seconds: u32,
+}
+
+impl Default for Approval {
+    fn default() -> Self {
+        Self {
+            mode: ApprovalMode::Manual,
+            expiration_hours: 168,
+            max_pending: 100,
+            history_retention_days: 30,
+            refresh_interval_seconds: 300,
+        }
+    }
+}
+
+impl Approval {
+    pub fn valid(&self) -> bool {
+        self.expiration_hours <= 87600
+            && (1..=1000).contains(&self.max_pending)
+            && (1..=3650).contains(&self.history_retention_days)
+            && (self.refresh_interval_seconds == 0
+                || (30..=86400).contains(&self.refresh_interval_seconds))
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WritePolicy {
     pub enabled: bool,
+    #[serde(default)]
+    pub approval: Approval,
     #[serde(default)]
     pub destinations: BTreeSet<String>,
     #[serde(default)]
@@ -54,6 +96,9 @@ pub fn validate(
             || vault.contains('/')
         {
             return Err("Write policies require a configured Headless vault");
+        }
+        if !policy.approval.valid() {
+            return Err("Invalid approval queue settings");
         }
         if policy.enabled && policy.destinations.is_empty()
             || policy.verification_wait_seconds.is_some_and(|s| s > 120)

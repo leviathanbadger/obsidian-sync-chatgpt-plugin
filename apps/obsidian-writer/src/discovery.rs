@@ -45,14 +45,14 @@ const PREFIX: &str = "blocks-v1-";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
 
 impl Config {
-    fn snapshot_path(&self, path: &str, revision: &str, identity: &Identity) -> PathBuf {
+    pub(crate) fn snapshot_path(&self, path: &str, revision: &str, identity: &Identity) -> PathBuf {
         let key = content_revision(
             &serde_json::to_string(&(self.policy(), path, revision, identity)).unwrap(),
         );
         self.state.join(format!("{PREFIX}{}.json", &key[7..]))
     }
 
-    fn prune(&self) -> Result<()> {
+    pub(crate) fn prune(&self) -> Result<()> {
         let mut entries = Vec::new();
         for entry in fs::read_dir(&self.state).map_err(|_| "Cannot inspect snapshots")? {
             let entry = entry.map_err(|_| "Cannot inspect snapshot")?;
@@ -75,8 +75,19 @@ impl Config {
             entries.push((age, entry.path(), meta.len()));
         }
         entries.sort_unstable();
+        if entries.len() <= 32
+            && entries.last().is_none_or(|(age, _, _)| *age < LIFETIME)
+            && entries.iter().map(|(_, _, size)| size).sum::<u64>() <= MAX_BYTES
+        {
+            return Ok(());
+        }
+        let pins = self.pinned_snapshots()?;
         let mut total = 0;
-        for (i, (age, path, size)) in entries.into_iter().enumerate() {
+        for (i, (age, path, size)) in entries
+            .into_iter()
+            .filter(|(_, path, _)| !pins.contains(path))
+            .enumerate()
+        {
             total += size;
             if age >= LIFETIME || i >= 32 || total > MAX_BYTES {
                 fs::remove_file(path).map_err(|_| "Cannot expire snapshot")?;
@@ -147,7 +158,6 @@ impl Config {
             let path = self.snapshot_path(&note.path, &current.revision, &id);
             if !path.try_exists().map_err(|_| "Cannot check snapshot")? {
                 self.store_snapshot(&current, path)?;
-                self.prune()?;
             }
             None
         } else if policy == ConflictPolicy::Strict {

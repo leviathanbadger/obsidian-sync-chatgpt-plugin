@@ -71,7 +71,7 @@ redis:
 #       folder: Daily Notes
 #       format: YYYY-MM-DD
 # Optional sibling of headless. Omit or disable to keep the vault read-only.
-# Requires authToken, a new private PVC and separate terminal approval.
+# Requires authToken and a new private PVC. Manual approval is the default.
 #   writes:
 #     enabled: false
 #     claimName: obsidian-example-author
@@ -82,3 +82,9 @@ redis:
 #     headingLevels: [2, 3, 4, 5, 6]
 #     allowPatches: false
 #     verificationWaitSeconds: 60
+#     approval:
+#       mode: manual # automatic publishes submitted batches without a prompt
+#       expirationHours: 168 # 0 keeps queued proposals indefinitely
+#       maxPending: 100
+#       historyRetentionDays: 30
+#       refreshIntervalSeconds: 300 # 0 disables periodic pulls only

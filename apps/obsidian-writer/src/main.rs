@@ -7,15 +7,11 @@ mod tests;
 mod workspace;
 use access::{PolicyQuery, PolicyReport};
 use discovery::{Properties, ReadProperties};
-use journal::{Conflict, Receipt};
+use journal::{Conflict, QueuePage, QueueQuery, Receipt};
 use obsidian_edits::{Batch, request::Request};
 use obsidian_markdown::catalog::{BlockPage, ListBlocks};
 use rmcp::{
-    Json, ServerHandler, ServiceExt,
-    handler::server::wrapper::Parameters,
-    model::{ServerCapabilities, ServerConfig},
-    tool, tool_handler, tool_router,
-    transport::stdio,
+    Json, ServiceExt, handler::server::wrapper::Parameters, tool, tool_router, transport::stdio,
 };
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -47,7 +43,18 @@ struct ConflictReport {
 #[tool_router]
 impl Config {
     #[tool(
-        description = "Check writer permissions before planning edits. Supply a concrete note path to check source and destination grants after exclusions. Reports patch permission, template setting coverage and approval requirements without reading the note or listing private paths. Use check_edit_conflicts for an actual batch.",
+        description = "List pending, approved and conflicted edit proposals in submission order. Check get_edit_status for the latest diff and its preview_version. Conflicts require a new preview or operator dismissal.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn list_edit_queue(
+        &self,
+        Parameters(query): Parameters<QueueQuery>,
+    ) -> std::result::Result<Json<QueuePage>, String> {
+        self.queue_page(query).map(Json).map_err(Into::into)
+    }
+
+    #[tool(
+        description = "Check writer permissions before planning edits. Supply a concrete note path to check source and destination grants after exclusions. Reports approval mode, queue limits, patch permission, template setting coverage and approval requirements without reading the note or listing private paths. Use check_edit_conflicts for an actual batch.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_policy(
@@ -132,7 +139,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Queue this exact preview for separate local human review. Awaiting approval does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
+        description = "Submit this proposal once. Check get_edit_policy first. Automatic mode authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
@@ -148,7 +155,7 @@ impl Config {
             .map_err(Conflict::error)
     }
     #[tool(
-        description = "Get the historical proposal, active input conflicts and local save status. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Published needs independent verification. Uncertain requires operator attention. Never retry a save.",
+        description = "Get the latest proposal version, active input conflicts and local save status. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Published needs independent verification. Uncertain requires operator attention. Never retry a save.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_status(
@@ -156,13 +163,6 @@ impl Config {
         Parameters(p): Parameters<Proposal>,
     ) -> std::result::Result<Json<Receipt>, String> {
         self.status(&p.proposal_id).map(Json).map_err(Into::into)
-    }
-}
-
-#[tool_handler]
-impl ServerHandler for Config {
-    fn get_info(&self) -> ServerConfig {
-        ServerConfig::new(ServerCapabilities::builder().enable_tools().build())
     }
 }
 
@@ -215,7 +215,14 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
             writeln!(out, "{prefix} {line:?}")?;
         }
     }
-    writeln!(out, "Type APPROVE to save this exact edit.")?;
+    if receipt.status == journal::Status::Conflicted {
+        writeln!(
+            out,
+            "Conflicted. Type DENY to dismiss this proposal or leave it pending."
+        )?;
+    } else {
+        writeln!(out, "Type APPROVE to save this exact edit.")?;
+    }
     out.flush()
 }
 
@@ -226,7 +233,11 @@ fn confirm(batch: &Batch, receipt: &Receipt) -> bool {
         return false;
     }
     let mut answer = String::new();
-    io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "APPROVE"
+    let read = io::stdin().read_line(&mut answer).is_ok();
+    if receipt.status == journal::Status::Conflicted {
+        return !(read && answer.trim() == "DENY");
+    }
+    read && answer.trim() == "APPROVE"
 }
 
 fn compare_sync(path: &str, id: &str, revision: Option<&str>) -> obsidian_edits::Result<()> {
@@ -258,8 +269,8 @@ async fn main() -> obsidian_edits::Result<()> {
             | (
                 "author",
                 Some(
-                    "refresh" | "review" | "recover" | "verify-sync" | "reconcile-headless"
-                    | "revision",
+                    "worker" | "pending" | "refresh" | "review" | "recover" | "verify-sync"
+                    | "reconcile-headless" | "revision",
                 ),
             ) => {}
             _ => return Err("Use planner for proposals and author for Sync or terminal review"),
@@ -317,10 +328,33 @@ async fn main() -> obsidian_edits::Result<()> {
             let batch = serde_json::from_slice(&raw).map_err(|_| "Invalid batch JSON")?;
             let preview = config.preview(batch)?;
             let queued = config.submit(&preview.proposal_id)?;
-            if queued.status != journal::Status::AwaitingApproval {
+            if !matches!(
+                queued.status,
+                journal::Status::AwaitingApproval | journal::Status::Approved
+            ) {
                 return Err("No pending change to approve");
             }
             println!("{}", queued.proposal_id)
+        }
+        [cmd, path] if cmd == "worker" => Config::load(Path::new(path))?.worker().await?,
+        [cmd, path] if cmd == "pending" => {
+            let cfg = Config::load(Path::new(path))?;
+            let mut offset = None;
+            loop {
+                let page = cfg.queue_page(QueueQuery {
+                    vault: cfg.vault.clone(),
+                    offset,
+                    limit: Some(100),
+                })?;
+                println!(
+                    "{}",
+                    serde_json::to_string(&page).map_err(|_| "Cannot serialize queue")?
+                );
+                offset = page.next_offset;
+                if offset.is_none() {
+                    break;
+                }
+            }
         }
         [cmd, path] if cmd == "refresh" => Config::load(Path::new(path))?.refresh()?,
         [cmd, path, id] if cmd == "verify-sync" => {
@@ -353,7 +387,7 @@ async fn main() -> obsidian_edits::Result<()> {
         }
         _ => {
             return Err(
-                "Use serve POLICY, refresh POLICY, verify-sync POLICY ID, reconcile-headless POLICY ID REVISION, recover POLICY, observe-sync POLICY ID, reconcile-sync POLICY ID REVISION, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
+                "Use serve POLICY, worker POLICY, pending POLICY, refresh POLICY, verify-sync POLICY ID, reconcile-headless POLICY ID REVISION, recover POLICY, observe-sync POLICY ID, reconcile-sync POLICY ID REVISION, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
             );
         }
     }

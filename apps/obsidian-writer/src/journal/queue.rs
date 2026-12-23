@@ -1,0 +1,267 @@
+//! The operator can review independent proposals in any order. Only a
+//! successful submission under automatic policy authorizes unattended work.
+use super::*;
+use obsidian_vaults::write_policy::ApprovalMode;
+use std::collections::BTreeSet;
+
+impl Status {
+    pub(super) fn pending(self) -> bool {
+        matches!(
+            self,
+            Self::AwaitingApproval | Self::Approved | Self::Conflicted
+        )
+    }
+}
+
+impl Receipt {
+    pub(super) fn expired(&self, at: u64) -> bool {
+        self.expires_at_unix.is_some_and(|expires| expires <= at)
+    }
+}
+
+#[derive(Default, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct QueueQuery {
+    pub vault: String,
+    pub offset: Option<usize>,
+    /// 1 to 100. Defaults to 50.
+    pub limit: Option<usize>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct QueuePage {
+    pub pending: Vec<Summary>,
+    pub total: usize,
+    pub next_offset: Option<usize>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct Summary {
+    pub proposal_id: String,
+    pub path: String,
+    pub status: Status,
+    pub queued_at_unix_ms: Option<u64>,
+    pub expires_at_unix: Option<u64>,
+    pub preview_version: u64,
+    pub rebased: bool,
+    pub conflicts: Vec<Conflict>,
+}
+
+impl Config {
+    pub fn automatic(&self) -> bool {
+        self.approval.mode == ApprovalMode::Automatic
+    }
+
+    pub(super) fn expiration(&self, start: u64) -> Option<u64> {
+        let hours = self.approval.expiration_hours;
+        (hours != 0).then_some(start + u64::from(hours) * 3600)
+    }
+
+    pub(super) fn preview_expiry(&self) -> Result<Option<u64>> {
+        let start = now()?;
+        // Never let abandoned, unsubmitted previews fill the journal forever.
+        Ok(self.expiration(start).or(Some(start + 7 * 86400)))
+    }
+
+    pub fn queue_page(&self, query: QueueQuery) -> Result<QueuePage> {
+        let limit = query.limit.unwrap_or(50);
+        if query.vault != self.vault || !(1..=100).contains(&limit) {
+            return Err("Expected the configured vault and limit 1 to 100");
+        }
+        let _guard = self.lock()?;
+        let mut pending = self.queued()?;
+        let total = pending.len();
+        let offset = query.offset.unwrap_or_default().min(total);
+        let end = (offset + limit).min(total);
+        pending.truncate(end);
+        pending.drain(..offset);
+        Ok(QueuePage {
+            pending,
+            total,
+            next_offset: (end < total).then_some(end),
+        })
+    }
+
+    pub(super) fn queued(&self) -> Result<Vec<Summary>> {
+        let mut items = Vec::new();
+        self.each_record(|record| {
+            let r = record.receipt;
+            if r.status.pending() {
+                items.push(Summary {
+                    proposal_id: r.proposal_id,
+                    path: record.batch.destination.path,
+                    status: r.status,
+                    queued_at_unix_ms: r.queued_at_unix_ms,
+                    expires_at_unix: r.expires_at_unix,
+                    preview_version: r.preview_version,
+                    rebased: r.resolution.rebased,
+                    conflicts: r.conflicts,
+                });
+            }
+            Ok(())
+        })?;
+        items.sort_by(|a, b| {
+            (a.queued_at_unix_ms, &a.proposal_id).cmp(&(b.queued_at_unix_ms, &b.proposal_id))
+        });
+        Ok(items)
+    }
+
+    // Keep the original request and structural baseline across multiple
+    // re-plans. Never turn a changed identity into a new target.
+    fn reassess(&self, record: &mut Record) -> Result<bool> {
+        let mut changed = false;
+        for note in record
+            .batch
+            .sources
+            .values()
+            .chain([&record.batch.destination])
+        {
+            let (text, identity) = self.snapshot(&note.path)?;
+            if record.identities.get(&note.path) != Some(&identity) {
+                return Err("Input identity changed");
+            }
+            changed |= content_revision(&text) != note.revision;
+        }
+        if !changed {
+            return Ok(false);
+        }
+        let request = record.request.as_ref().ok_or("Cannot relocate an undo")?;
+        if request.conflict_policy != ConflictPolicy::RebaseSafe {
+            return Err("Strict or preview-only revision changed");
+        }
+        let (batch, resolution) = self.compile(request.clone())?;
+        let plan = self.plan(&batch)?;
+        if plan.identities != record.identities {
+            return Err("Input identity changed");
+        }
+        // A best-effort batch must never gain or lose operations under
+        // an earlier submission. Convergence to unchanged is harmless.
+        for (old, new) in record
+            .receipt
+            .preview
+            .outcomes
+            .iter()
+            .zip(&plan.preview.outcomes)
+        {
+            if (old.status == "skipped") != (new.status == "skipped")
+                || old.status == "unchanged" && new.status == "planned"
+            {
+                return Err("Operation eligibility changed. Replan the batch");
+            }
+        }
+        if plan.before == plan.after {
+            record.receipt.status = Status::Unchanged;
+        }
+        record.batch = batch;
+        record.receipt.resolution = resolution;
+        record.receipt.conflicts = Conflict::skipped(&plan.preview);
+        record.receipt.preview = plan.preview;
+        Ok(true)
+    }
+
+    pub(super) fn demote_automatic(&self) -> Result<()> {
+        for entry in self.queued()? {
+            if entry.status == Status::Approved {
+                let mut record = self.lookup(&entry.proposal_id)?;
+                record.receipt.status = Status::AwaitingApproval;
+                record.receipt.preview_version += 1;
+                self.save(&record)?;
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn reassess_pending(&self) -> Result<()> {
+        for item in self.queued()? {
+            let mut record = self.lookup(&item.proposal_id)?;
+            if !matches!(
+                record.receipt.status,
+                Status::AwaitingApproval | Status::Approved
+            ) {
+                continue;
+            }
+            match self.reassess(&mut record) {
+                Ok(false) => continue,
+                Ok(_) => {}
+                Err(reason) => {
+                    record.receipt.status = Status::Conflicted;
+                    record.receipt.conflicts = vec![Conflict::new(None, reason)];
+                }
+            }
+            record.receipt.preview_version += 1;
+            self.save(&record)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn pinned_snapshots(&self) -> Result<BTreeSet<PathBuf>> {
+        let mut pins = BTreeSet::new();
+        self.each_record(|record| {
+            if (record.receipt.status.pending() || record.receipt.status == Status::Preview)
+                && let Some(request) = record.request
+            {
+                for note in request.sources.values().chain([&request.destination]) {
+                    if let Some(id) = record.identities.get(&note.path) {
+                        pins.insert(self.snapshot_path(&note.path, &note.revision, id));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+        Ok(pins)
+    }
+
+    pub(super) fn prune_history(&self) -> Result<()> {
+        let cutoff = now()?.saturating_sub(u64::from(self.approval.history_retention_days) * 86400);
+        let mut keep = BTreeSet::new();
+        let mut expired = Vec::new();
+        self.each_record(|record| {
+            let r = &record.receipt;
+            if r.status.pending()
+                || matches!(r.status, Status::Preview | Status::RecoveryRequired)
+                || r.diverged()
+                || r.transfer.is_some_and(Transfer::outstanding)
+            {
+                if let Some(Origin::Undo { proposal_id } | Origin::Rebase { proposal_id }) =
+                    &r.origin
+                {
+                    keep.insert(proposal_id.clone());
+                }
+                return Ok(());
+            }
+            let k = key(&r.proposal_id)?;
+            let backup = self.state.join(format!("before-{k}.bak"));
+            if r.status == Status::Expired
+                && (r.expires_at_unix.is_none_or(|at| at >= cutoff)
+                    || backup
+                        .try_exists()
+                        .map_err(|_| "Cannot check recovery backup")?)
+            {
+                return Ok(());
+            }
+            let path = self.record_path(k);
+            let updated = path
+                .metadata()
+                .and_then(|m| m.modified())
+                .map_err(|_| "Cannot check history")?
+                .duration_since(UNIX_EPOCH)
+                .map_err(|_| "Invalid clock")?
+                .as_secs();
+            if updated < cutoff {
+                expired.push((r.proposal_id.clone(), path, backup));
+            }
+            Ok(())
+        })?;
+        for (id, path, backup) in expired {
+            if !keep.contains(&id) {
+                std::fs::remove_file(path).map_err(|_| "Cannot expire history")?;
+                if let Err(e) = std::fs::remove_file(backup)
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err("Cannot expire backup");
+                }
+            }
+        }
+        Ok(())
+    }
+}

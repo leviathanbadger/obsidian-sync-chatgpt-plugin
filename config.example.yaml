@@ -8,7 +8,7 @@ vaults:
   - Example
 
 # Optional per-vault Headless author policy. The reader never gains write access.
-# The writer requires a separate author replica and terminal approval.
+# The writer requires a separate author replica. Manual approval is the default.
 # headless: [Example]
 # writes:
 #   Example:
@@ -20,6 +20,12 @@ vaults:
 #     headingLevels: [2, 3, 4, 5, 6]
 #     allowPatches: false
 #     verificationWaitSeconds: 60
+#     approval:
+#       mode: manual # automatic publishes submitted batches without a prompt
+#       expirationHours: 168 # 0 keeps queued proposals indefinitely
+#       maxPending: 100
+#       historyRetentionDays: 30
+#       refreshIntervalSeconds: 300 # 0 disables periodic pulls only
 
 # Optional. Requires Redis and a YouTube Data API v3 key outside the vault.
 # youtubeApiKeyFile: /run/obsidian-youtube/apiKey

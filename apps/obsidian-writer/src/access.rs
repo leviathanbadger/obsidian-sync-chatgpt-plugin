@@ -38,6 +38,11 @@ pub struct PolicyReport {
     pub template_settings_found: Vec<&'static str>,
     pub can_queue: bool,
     pub requires_operator_approval: bool,
+    pub approval_mode: &'static str,
+    pub expiration_hours: u32,
+    pub max_pending: usize,
+    pub history_retention_days: u32,
+    pub refresh_interval_seconds: u32,
     pub restrictions: Vec<&'static str>,
 }
 
@@ -106,12 +111,21 @@ impl Config {
             .filter_map(|(found, name)| found.then_some(name))
             .collect(),
             can_queue: self.headless || self.allow_offline_writes,
-            requires_operator_approval: true,
+            requires_operator_approval: !self.automatic(),
+            approval_mode: if self.automatic() {
+                "automatic"
+            } else {
+                "manual"
+            },
+            expiration_hours: self.approval.expiration_hours,
+            max_pending: self.approval.max_pending,
+            history_retention_days: self.approval.history_retention_days,
+            refresh_interval_seconds: self.approval.refresh_interval_seconds,
             restrictions: vec![
                 "One existing Markdown destination per batch. No file creation, rename or deletion.",
                 "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
                 "Avoid executable markup, templates, HTML, embeds and code. Patch requires exact original lines.",
-                "Access is rechecked during review. A queued proposal does not save the note.",
+                "Access is rechecked before saving. In automatic mode apply_edits authorizes publication without a human prompt.",
             ],
         })
     }

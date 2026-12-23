@@ -42,7 +42,8 @@ def main():
                   "redis": {"enabled": False}, "vaults": [{"name": "First",
                   "headless": {"secretName": release, "claimName": release + "-reader"},
                   "writes": {"enabled": True, "claimName": release + "-author",
-                             "verificationWaitSeconds": 0, "destinations": ["Plan.md"]}}]}
+                             "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
+                             "approval": {"refreshIntervalSeconds": 0, "maxPending": 2}}}]}
         subprocess.run([*helm, "install", release, deploy.CHART, "-f", "-", "--wait=hookOnly"],
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
@@ -58,6 +59,8 @@ def main():
                        {"op": "set_property", "id": "state", "key": "status", "value": "done"}]}
         proposal = execute("planner", writer, "queue", policy, data=json.dumps(request))
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
+        execute("author", writer, "refresh", policy)
+        assert json.loads(execute("author", writer, "pending", policy))["pending"][0]["proposal_id"] == proposal
         result = execute("author", "script", "-qec", f"{writer} review {policy} {proposal}",
                          "/dev/null", data="APPROVE\n")
         assert "Published" in result

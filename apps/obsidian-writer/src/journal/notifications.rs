@@ -1,0 +1,176 @@
+//! Per-connection MCP subscriptions. Report receipt transitions only, never
+//! poll the vault or include a private path, user text or a diff in a notice.
+use super::Config;
+use rmcp::{
+    ErrorData, RoleServer, ServerHandler,
+    model::*,
+    service::{RequestContext, SubscriptionContext},
+    tool_handler,
+};
+use std::{
+    collections::BTreeMap,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::task::AbortHandle;
+
+const PREFIX: &str = "obsidian-edit://proposal/";
+const LIMIT: usize = 32;
+const PERIOD: Duration = Duration::from_secs(2);
+pub(crate) type Watches = Arc<Mutex<BTreeMap<String, AbortHandle>>>;
+
+impl Config {
+    fn resource(&self, uri: &str) -> Result<String, ErrorData> {
+        let r = uri
+            .strip_prefix(PREFIX)
+            .and_then(|id| self.lookup(id).ok())
+            .ok_or_else(|| ErrorData::invalid_params("Proposal unavailable", None))?
+            .receipt;
+        Ok(serde_json::json!({
+            "status":r.status,"preview_version":r.preview_version,"expires_at_unix":r.expires_at_unix,
+            "transfer":r.transfer,"rebased":r.resolution.rebased,"conflicts":r.conflicts
+        }).to_string())
+    }
+}
+
+#[tool_handler]
+impl ServerHandler for Config {
+    fn get_info(&self) -> ServerConfig {
+        ServerConfig::new(
+            ServerCapabilities::builder()
+                .enable_tools()
+                .enable_resources()
+                .enable_resources_subscribe()
+                .build(),
+        )
+    }
+
+    async fn list_resource_templates(
+        &self,
+        _: Option<PaginatedRequestParams>,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ListResourceTemplatesResult, ErrorData> {
+        let mut result = ListResourceTemplatesResult::default();
+        result.resource_templates.push(ResourceTemplate::new(
+            format!("{PREFIX}{{proposal_id}}"),
+            "Writer proposal status",
+        ));
+        Ok(result)
+    }
+
+    async fn read_resource(
+        &self,
+        request: ReadResourceRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<ReadResourceResponse, ErrorData> {
+        Ok(ReadResourceResult::new(vec![ResourceContents::text(
+            self.resource(&request.uri)?,
+            request.uri,
+        )])
+        .into())
+    }
+
+    fn accepted_subscription_filter(
+        &self,
+        requested: &SubscriptionFilter,
+    ) -> Option<SubscriptionFilter> {
+        let mut accepted = SubscriptionFilter::new();
+        if let Some(uris) = &requested.resource_subscriptions {
+            accepted.resource_subscriptions = Some(
+                uris.iter()
+                    .take(LIMIT)
+                    .filter(|uri| self.resource(uri).is_ok())
+                    .cloned()
+                    .collect(),
+            );
+        }
+        Some(accepted)
+    }
+
+    async fn listen(&self, ctx: SubscriptionContext) -> Result<(), ErrorData> {
+        let mut seen = ctx
+            .accepted()
+            .resource_subscriptions
+            .iter()
+            .flatten()
+            .map(|uri| (uri, self.resource(uri).ok()))
+            .collect::<BTreeMap<_, _>>();
+        loop {
+            tokio::select! {
+                _=ctx.cancelled()=>return Ok(()),
+                _=tokio::time::sleep(PERIOD)=>{}
+            }
+            for (uri, last) in &mut seen {
+                let current = self.resource(uri).ok();
+                if *last != current {
+                    if ctx
+                        .sink()
+                        .notify_resource_updated((*uri).clone())
+                        .await
+                        .is_err()
+                    {
+                        return Ok(());
+                    }
+                    *last = current;
+                }
+            }
+        }
+    }
+
+    // Clients using an initialize handshake use the older subscription pair.
+    async fn subscribe(
+        &self,
+        request: SubscribeRequestParams,
+        ctx: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        let uri = request.uri;
+        let mut last = self.resource(&uri)?;
+        let mut watches = self.watches.lock().unwrap();
+        if watches.contains_key(&uri) {
+            return Ok(());
+        }
+        if watches.len() >= LIMIT {
+            return Err(ErrorData::invalid_params(
+                "Too many active proposal watches",
+                None,
+            ));
+        }
+        let cfg = self.clone();
+        let name = uri.clone();
+        let task = tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(PERIOD).await;
+                let Ok(current) = cfg.resource(&name) else {
+                    break;
+                };
+                if last != current {
+                    if ctx
+                        .peer
+                        .notify_resource_updated(ResourceUpdatedNotificationParam::new(
+                            name.clone(),
+                        ))
+                        .await
+                        .is_err()
+                    {
+                        break;
+                    }
+                    last = current;
+                }
+            }
+            cfg.watches.lock().unwrap().remove(&name);
+        });
+        watches.insert(uri, task.abort_handle());
+        Ok(())
+    }
+
+    async fn unsubscribe(
+        &self,
+        request: UnsubscribeRequestParams,
+        _: RequestContext<RoleServer>,
+    ) -> Result<(), ErrorData> {
+        if let Some(task) = self.watches.lock().unwrap().remove(&request.uri) {
+            task.abort();
+        }
+        Ok(())
+    }
+}

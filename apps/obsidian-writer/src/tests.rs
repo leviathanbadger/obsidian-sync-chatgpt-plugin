@@ -55,7 +55,7 @@ fn patch_requires_permission_and_fresh_approval_even_for_best_effort() {
     fs::write(&path, "Draft\nAdded elsewhere\n").unwrap();
     assert!(matches!(
         cfg.review(&id, |_, _| true),
-        Err("Stale destination revision")
+        Err("Inputs changed. Inspect the updated proposal before approving")
     ));
     assert_eq!(
         fs::read_to_string(&path).unwrap(),
@@ -175,20 +175,21 @@ fn rejects_stale_source_target_or_removed_file_after_review() {
 }
 
 #[test]
-fn deny_preview_only_and_block_competing_approvals() {
-    let (_base, mut cfg) = fixture();
+fn deny_preview_only_and_preserve_independent_approvals() {
+    let (_base, cfg) = fixture();
     let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
     cfg.submit(&id).unwrap();
     let mut second = request(&cfg);
     second.idempotency_key = "b".into();
     let next = cfg.preview(second).unwrap().proposal_id;
-    assert!(cfg.submit(&next).is_err());
+    assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
     assert_eq!(
         cfg.review(&id, |_, _| false).unwrap().status,
         Status::Denied
     );
     assert_eq!(cfg.submit(&id).unwrap().status, Status::Denied);
     assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
+    let (_base, mut cfg) = fixture();
     cfg.allow_offline_writes = false;
     let mut third = request(&cfg);
     third.idempotency_key = "c".into();

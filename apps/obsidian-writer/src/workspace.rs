@@ -20,13 +20,19 @@ fn is_true(value: &bool) -> bool {
     *value
 }
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(skip)]
+    pub watches: crate::journal::Watches,
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub headless: bool,
     #[serde(skip)]
     pub verification_wait_seconds: u8,
+    // Queue tuning is not a path grant. Existing receipts retain their
+    // own expiry and manual submissions never become automatic.
+    #[serde(default, skip_serializing)]
+    pub approval: write_policy::Approval,
     pub vault: String,
     pub root: PathBuf,
     pub state: PathBuf,
@@ -77,9 +83,11 @@ impl Deployment {
             .filter(|p| p.enabled)
             .ok_or("Headless writes disabled")?;
         Ok(Config {
+            watches: Default::default(),
             vault,
             root: "/private/replica".into(),
             state: "/private/journal".into(),
+            approval: policy.approval,
             destinations: policy.destinations,
             sources: policy.sources,
             exclusions: policy.exclusions,
@@ -126,7 +134,8 @@ impl Config {
             .state
             .canonicalize()
             .map_err(|_| "Private state directory missing")?;
-        if config.root.starts_with(&config.state)
+        if !config.approval.valid()
+            || config.root.starts_with(&config.state)
             || config.state.starts_with(&config.root)
             || config.vault.trim().is_empty()
             || config.destinations.is_empty()

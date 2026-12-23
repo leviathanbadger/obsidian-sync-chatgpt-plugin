@@ -26,6 +26,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
         .unwrap();
     let mut input = server.stdin.take().unwrap();
     let mut output = BufReader::new(server.stdout.take().unwrap());
+    let mut notices = Vec::new();
     let mut call = |id: u32, method: &str, params: Value| {
         let mut request = json!({"jsonrpc":"2.0","method":method,"params":params});
         if id != 0 {
@@ -35,9 +36,15 @@ fn stdio_client_can_queue_but_cannot_approve() {
         if id == 0 {
             return Value::Null;
         }
-        let mut s = String::new();
-        output.read_line(&mut s).unwrap();
-        let response: Value = serde_json::from_str(&s).unwrap();
+        let response = loop {
+            let mut s = String::new();
+            output.read_line(&mut s).unwrap();
+            let message: Value = serde_json::from_str(&s).unwrap();
+            if message["method"] != "notifications/resources/updated" {
+                break message;
+            }
+            notices.push(message["params"]["uri"].clone());
+        };
         assert_eq!(response["id"], id);
         assert!(
             response["error"].is_null() && response["result"]["isError"] != true,
@@ -53,7 +60,13 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 9);
+    assert_eq!(list.len(), 10);
+    let queue = call(
+        99,
+        "tools/call",
+        json!({"name":"list_edit_queue","arguments":{"vault":"fixture"}}),
+    );
+    assert_eq!(queue["structuredContent"]["total"], 0);
     let policy_tool = list
         .iter()
         .find(|t| t["name"] == "get_edit_policy")
@@ -191,6 +204,16 @@ fn stdio_client_can_queue_but_cannot_approve() {
         receipt["preview"]["inserted"],
         "New plan\nFurther details\n\n## Tasks\n- [ ] Priority\n"
     );
+    let uri = format!(
+        "obsidian-edit://proposal/{}",
+        receipt["proposal_id"].as_str().unwrap()
+    );
+    let resource = call(111, "resources/read", json!({"uri":uri}));
+    let status: Value =
+        serde_json::from_str(resource["contents"][0]["text"].as_str().unwrap()).unwrap();
+    assert_eq!(status["status"], "preview");
+    assert!(!resource.to_string().contains("Earlier plan"));
+    call(112, "resources/subscribe", json!({"uri":uri}));
     let args = json!({"proposal_id":receipt["proposal_id"]});
     for (id, name) in [(4, "apply_edits"), (5, "get_edit_status")] {
         let response = call(id, "tools/call", json!({"name":name,"arguments":args}));
@@ -244,6 +267,9 @@ fn stdio_client_can_queue_but_cannot_approve() {
     );
     assert_eq!(rebased["structuredContent"]["status"], "preview");
     assert_eq!(rebased["structuredContent"]["origin"]["kind"], "rebase");
+    std::thread::sleep(std::time::Duration::from_millis(2300));
+    call(113, "resources/unsubscribe", json!({"uri":uri}));
+    assert_eq!(notices, vec![json!(uri)]);
     drop(input);
     assert!(server.wait().unwrap().success());
     let review = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))

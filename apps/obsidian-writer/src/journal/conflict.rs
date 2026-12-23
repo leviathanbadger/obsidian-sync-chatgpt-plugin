@@ -48,7 +48,10 @@ impl Conflict {
                 "recovery_required",
                 "Stop submitting edits and request local reconciliation",
             ),
-            "Another proposal awaits review" => ("pending_review", "Wait for the pending review"),
+            "Approval queue full. Review or deny pending edits" => (
+                "queue_full",
+                "Inspect list_edit_queue and wait for an available slot",
+            ),
             _ if reason.contains("marker") => (
                 "marker_changed",
                 "Check the current task and expected marker",

@@ -105,8 +105,9 @@ impl Config {
             return Err("Headless writes disabled");
         }
         let _guard = self.lock()?;
-        self.check_pending(None)?;
-        run(Phase::Pull, self.exclude_templates)
+        self.check_pending()?;
+        run(Phase::Pull, self.exclude_templates)?;
+        self.reassess_pending()
     }
 
     // The reader's pull-only export is an independent observation. Do not

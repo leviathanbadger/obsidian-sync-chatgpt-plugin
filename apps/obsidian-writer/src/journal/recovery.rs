@@ -97,7 +97,7 @@ impl Config {
             let status = record.receipt.status;
             let id = &record.receipt.proposal_id;
             if status != Status::RecoveryRequired
-                && !(matches!(status, Status::AwaitingApproval | Status::Expired)
+                && !((status.pending() || status == Status::Expired)
                     && self
                         .state
                         .join(format!("before-{}.bak", key(id)?))
