@@ -438,6 +438,9 @@ example, find open tasks due in the first week of April in a project folder.
 
 - `[ ]` is `open` and `[x]` or `[X]` is `completed`. Other single characters
   are `custom`. Use `"marker":"/"` for exactly `[/]`. Omit both filters for all.
+- `delete_on_completion` identifies the Tasks fields `🏁 delete` and
+  `[onCompletion:: delete]`. The optional writer requires `content_hash`
+  and zero subtasks to complete these tasks.
 - `path` selects one exact note. `folder` includes descendants. Each of up
   to 16 `tags` must occur on the task line or in the note's frontmatter.
   Nested tags match by default. Set `include_subtags` to false for exact tags.

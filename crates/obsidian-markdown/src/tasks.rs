@@ -12,10 +12,84 @@ pub struct Task {
     pub parent_line: Option<usize>,
     pub depth: usize,
     pub child_count: usize,
+    /// A trailing Obsidian Tasks delete action on the checkbox line.
+    pub delete_on_completion: bool,
     /// The first line after the checkbox, excluding line endings.
     pub body: Range<usize>,
     pub tags: BTreeSet<String>,
     pub dates: TaskDates,
+}
+
+/// Only recognize an action in the trailing Tasks fields. A description
+/// discussing an action, an inline example or a link must not cause deletion.
+pub fn deletes_on_completion(body: &str) -> bool {
+    if !body.contains('🏁') && !body.contains("onCompletion::") {
+        return false;
+    }
+    let mut rest = body.trim_end();
+    while !rest.is_empty() {
+        let (prefix, token) = rest.rsplit_once(char::is_whitespace).unwrap_or(("", rest));
+        let prefix = prefix.trim_end();
+        if token.starts_with(['#', '^']) && token.len() > 1
+            || matches!(token, "🔺" | "⏫" | "🔼" | "🔽" | "⏬")
+        {
+            rest = prefix;
+            continue;
+        }
+        if let Some(inner) = rest.strip_suffix([']', ')']) {
+            let open = if rest.ends_with(']') { '[' } else { '(' };
+            let Some((before, field)) = inner.rsplit_once(open) else {
+                return false;
+            };
+            if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+                return false;
+            }
+            let Some((name, value)) = field.trim().split_once("::") else {
+                return false;
+            };
+            match name {
+                "onCompletion" => return value.trim().eq_ignore_ascii_case("delete"),
+                "due" | "scheduled" | "start" | "created" | "completion" | "cancelled"
+                | "priority" | "repeat" | "id" | "dependsOn"
+                    if !value.contains(['[', ']', '(', ')']) =>
+                {
+                    rest = before.trim_end();
+                    continue;
+                }
+                _ => return false,
+            }
+        }
+        let Some((at, symbol)) = rest
+            .rmatch_indices(['🏁', '📅', '⏳', '🛫', '➕', '✅', '❌', '🔁', '🆔', '⛔'])
+            .next()
+        else {
+            return false;
+        };
+        let before = &rest[..at];
+        if !before.is_empty() && !before.ends_with(char::is_whitespace) {
+            return false;
+        }
+        let value = rest[at + symbol.len()..]
+            .trim_start_matches('\u{fe0f}')
+            .trim_start();
+        let trailing_field = match symbol {
+            "🏁" => return value.eq_ignore_ascii_case("delete"),
+            "🔁" => value.starts_with("every "),
+            "🆔" | "⛔" => value.split(',').all(|id| {
+                let id = id.trim();
+                !id.is_empty()
+                    && id
+                        .chars()
+                        .all(|c| c.is_ascii_alphanumeric() || "-_".contains(c))
+            }),
+            _ => value.len() == 10 && date(value).is_some(),
+        };
+        if !trailing_field {
+            return false;
+        }
+        rest = before.trim_end();
+    }
+    false
 }
 
 #[derive(Debug, Default)]
@@ -124,6 +198,7 @@ impl Structure {
             parent_line,
             depth,
             child_count: 0,
+            delete_on_completion: deletes_on_completion(body),
             body: end - body.trim_start_matches([' ', '\t']).len()..end,
             tags: BTreeSet::new(),
             dates: TaskDates::default(),
@@ -135,6 +210,34 @@ impl Structure {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn completion_action_is_a_trailing_field_on_the_task_itself() {
+        for field in [
+            "🏁 delete",
+            "🏁 DELETE #home ^one",
+            "🏁delete 📅 2025-01-01 ⏫",
+            "[onCompletion:: delete] [due:: 2025-01-01]",
+            "(onCompletion:: Delete)",
+        ] {
+            let note = Structure::parse(&format!("- [ ] Parent\n\t- [ ] Child {field}\r\n"));
+            assert!(!note.tasks[0].delete_on_completion);
+            assert!(note.tasks[1].delete_on_completion, "{field}");
+        }
+        for body in [
+            "🏁 keep",
+            "🏁 deleted",
+            "🏁 delete this",
+            "Explain `🏁 delete`",
+            "[onCompletion:: delete](https://example.org)",
+            "[[onCompletion:: delete]]",
+            "\\[onCompletion:: delete]",
+            "![onCompletion:: delete]",
+            "🏁 delete 🏁 keep",
+        ] {
+            assert!(!deletes_on_completion(body), "{body}");
+        }
+    }
 
     #[test]
     fn nested_tasks_keep_their_own_lines_bodies_tags_and_dates() {

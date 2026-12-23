@@ -8,7 +8,7 @@ mod tags;
 mod tasks;
 mod video;
 pub use tags::normalize_tag;
-pub use tasks::{Task, TaskDates};
+pub use tasks::{Task, TaskDates, deletes_on_completion};
 pub use video::{Video, VideoId};
 mod spans;
 

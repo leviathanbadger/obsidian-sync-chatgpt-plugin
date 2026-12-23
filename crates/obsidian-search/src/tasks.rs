@@ -240,6 +240,8 @@ pub struct Item {
     pub depth: usize,
     /// Direct child checkboxes before filtering or pagination.
     pub child_count: usize,
+    /// Completing with x or X removes this task. Requires its content_hash and no subtasks.
+    pub delete_on_completion: bool,
     /// Innermost heading's start_line from get_outline. Null before the first heading.
     pub heading_line: Option<usize>,
     pub heading_path: Vec<String>,
@@ -303,6 +305,7 @@ impl Item {
             parent_line: task.parent_line,
             depth: task.depth,
             child_count: task.child_count,
+            delete_on_completion: task.delete_on_completion,
             heading_line: note
                 .heading_index(task.line)
                 .map(|i| note.headings[i].lines.start),
