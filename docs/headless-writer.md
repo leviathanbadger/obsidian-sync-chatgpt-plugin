@@ -1,9 +1,10 @@
 # Queued writes through Obsidian Sync
 
 This opt-in pilot uses the official [Headless client](https://obsidian.md/help/sync/headless).
-The usual HTTP reader, Docker Gateway and tunnel remain read-only for notes.
-The separate writer runs over local stdio through authenticated Kubernetes
-exec. Manual approval of the exact diff is the default. Automatic mode
+The HTTP reader and Docker Gateway remain read-only for notes.
+The separate writer runs over stdio through authenticated Kubernetes exec.
+The [private tunnel](#tunnel-access) can expose selected planner tools per vault.
+Manual approval of the exact diff is the default. Automatic mode
 authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
 also permits arbitrary commands in the author container. Never grant agents
@@ -54,6 +55,7 @@ vaults:
       claimName: example-reader
     writes:
       enabled: true
+      tunnel: false
       claimName: example-author
       destinations: ["Plans.md", "Daily Notes/*.md"]
       sources: ["Archive/**/*.md"]
@@ -83,6 +85,7 @@ headless: [Example]
 writes:
   Example:
     enabled: true
+    tunnel: false
     destinations: ["Plans.md", "Daily Notes/*.md"]
     sources: ["Archive/**/*.md"]
     exclusions: ["**/Private/**"]
@@ -161,6 +164,57 @@ Check `access.source`, `access.destination`, `allow_patches`, `allowed_propertie
 private paths or confirming file existence. Use `preview_edits` for operation
 schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`,
 `review_images` and `review_videos` before calling `apply_edits`. Every save requires a fresh path check.
+
+## Tunnel access
+
+Enable `writes.tunnel: true` only on the intended `vaults` entries in
+`values.local.yaml`. It defaults to false and requires `writes.enabled: true`.
+This admits **every caller of the private tunnel** to the same planner,
+including its shared queue, proposal diffs, note content and media review.
+There is no per-agent ownership. Keep the tunnel restricted to trusted users.
+
+The vault's `writes.approval.mode` applies unchanged. With `manual` the
+operator reviews and approves the exact diff in a [terminal](#operate).
+With `automatic`, submitting a proposal can publish to Sync without another
+confirmation. Required media review can incur charges in either mode. A
+review warning still requires human approval.
+
+Use `python tools/deploy.py --no-forward` from the tunnel service checkout.
+After a successful upgrade the script atomically records planner indexes,
+vault name hashes, modes and the writer image tag under the ignored
+`target/tunnel-probe/writer-routes.json`. Treat hashes as private.
+Direct Helm upgrades and `--secrets-only` do not update this file.
+On the first upgrade from a worker without writer support, run
+`python -I -B tools/tunnel_service.py restart`. Later route and writer image
+changes trigger the normal worker reload. Check `python -I -B tools/tunnel_service.py status`
+and [refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With
+event diagnostics enabled, look for eight planner tools in the latest
+complete discovery receipt. To revoke access, set `tunnel: false` and
+redeploy. Review pending work separately. Revocation does not cancel
+submitted proposals or stop an automatic worker.
+
+The [Windows bridge](../tools/writer_bridge.py) uses the signed-in user's
+Docker Desktop kubeconfig for a fixed `kubectl exec -i` into a planner.
+Only the deployment-derived container index and binding vary. Each
+connection checks the actual vault and approval mode against the pod and
+mounted policy. MCP arguments travel over stdin. No writer HTTP port,
+Kubernetes exec tool, human decision, rebase, undo or recovery command is
+exposed. Docker's secret scanner and local tool trace do not see these
+calls. Review proposed content for sensitive material before using the
+tunnel. The Windows checkout and kubeconfig must remain trusted.
+
+Supply the same `vault` on all eight calls, including lookups by proposal ID.
+
+1. Check `get_edit_policy`, then use `list_edit_blocks` or `get_note_properties`
+   on the writer replica for revision and conflict detection. The reader's
+   `list_blocks` works on a different replica.
+2. Use `check_edit_conflicts` and `preview_edits` to plan one batch. Review
+   the diff and any skipped operations. A preview alone cannot publish.
+3. Submit once with `apply_edits` and the preview's `proposal_id`. Poll
+   `get_edit_status` for that ID or use `list_edit_queue` for pending work.
+   A timeout can leave the outcome unknown. Check status before acting.
+   The bridge never retries a submission. `approved` still needs the author
+   worker and publication still needs [verification](#verify-and-recover).
 
 ## Media review before approval
 
@@ -403,7 +457,11 @@ exercise automatic publication against a real remote.
 
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
 fake credentials, seeded Redis descriptions and simulated clients. It checks
-socket isolation and the image and video descriptions shown to the operator.
+socket isolation, media descriptions, the bound tunnel transport, rejection of
+a stale approval mode and a manual proposal through terminal approval.
+Run `cargo build --locked -p obsidian-writer` and then
+`python -B tests/test_writer_bridge.py` for isolated relay, manual and
+automatic submission tests with synthetic local files.
 The network-disabled Docker fixture
 in `tests/writer-headless` also covers stale review, a rejected conflict
 strategy, token rotation, missing confirmation and retry suppression.

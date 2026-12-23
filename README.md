@@ -8,8 +8,9 @@ See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [queued Headless writes](docs/headless-writer.md). The separate writer
 defaults to [manual approval](docs/headless-writer.md#approval-queue) and
 also supports [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
-The reader indexes
-local files and can report observations from an independent Sync worker.
+The [private tunnel can expose eight planner tools](docs/headless-writer.md#tunnel-access)
+with a separate opt-in for each writable vault.
+The reader indexes local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
 
@@ -1751,6 +1752,12 @@ Desktop's **ChatGPT Tunnel** profile (`chatgpt-tunnel`). The separate
 read configured vaults, inspect the Kubernetes resources described above,
 and scale Deployments in `default`, including to zero.
 
+The optional [writer bridge](docs/headless-writer.md#tunnel-access) runs in
+the Windows launcher, outside Docker's Gateway and its secret scanning.
+It leaves the HTTP reader and Kubernetes tool allowlist unchanged.
+With `writes.tunnel: true`, every authorized tunnel caller can submit
+proposals for that vault. **Automatic approval permits unattended publication.**
+
 ### Automatic startup on Windows
 
 The `ObsidianMcpTunnel` Windows service starts at boot as LocalService.
@@ -1789,7 +1796,9 @@ the change. Revoke retired keys separately in the OpenAI dashboard.
 The worker restores a missing loopback forward, runs the client doctor
 check and polls the reader's `tools/list` about every 15 seconds. Two
 consecutive matching discoveries of a changed tool set, description,
-annotation or schema trigger a client and Gateway restart. A failed
+annotation or schema trigger a client and Gateway restart. The worker also
+watches the enabled planner routes, approval modes and writer image tag
+recorded by `tools/deploy.py`. A failed
 discovery interrupts that count. A stopped worker is relaunched within
 about 15 seconds while signed in. Six consecutive failed tunnel readiness
 checks also trigger recovery. To force a reload, for example after
