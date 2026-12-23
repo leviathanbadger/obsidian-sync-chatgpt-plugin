@@ -164,19 +164,22 @@ schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`,
 
 ## Media review before approval
 
-Opt in per vault. The two flags are independent and default to false. Each
+Opt in per vault. Image and video review are independent and default to false. Each
 requires Redis and the corresponding existing provider settings on that vault.
 For example, merge these fields into a vault entry that already has writes
 enabled and the appropriate provider Secrets configured.
 
 ```yaml
 imageAnalysis: {provider: openai}
+remoteImages:
+  - origin: https://images.example.org
 videoMetadata: [youtube]
 videoAnalysis: {provider: gemini}
 writes:
   # Keep the other writer settings here.
   mediaReview:
     images: true
+    allowRemoteImages: true  # Optional. Defaults to false.
     videos: true
 ```
 
@@ -192,11 +195,12 @@ remains available while analysis runs. On a client timeout, check
   Video review handles YouTube links and additionally permits literal
   `![](https://www.youtube.com/watch?v=VIDEO_ID)` and
   `![label](https://youtu.be/VIDEO_ID)` with an exact eleven-character ID.
-  Extra parameters, fragments, HTML players and remote images remain blocked
+  Extra parameters, fragments and HTML players remain blocked
   as embeds. Ordinary links still follow the reader's YouTube recognition rules.
 - Each batch can add or replace up to eight distinct images and eight
   distinct reviewed video IDs. A lower `maxImagesPerNote` also limits images
-  sent per batch. Additional images require human inspection.
+  sent per batch. Excess local or inline images require human inspection.
+  Split batches if remote images exceed this limit.
   Repeated IDs share a metadata request and
   result. Removals and unchanged references need no new analysis. Undo
   checks restored media. Changes to pending media or pinned attachment bytes
@@ -210,11 +214,42 @@ remains available while analysis runs. On a client timeout, check
 - Media can leave the vault and incur charges **before a human approves**
   even if the proposal is later denied. A dedicated reviewer sidecar per
   opted-in vault uses the same settings, Redis entries, public recording
-  checks and Gemini daily limits as indexing. Only validated raster bytes
-  and YouTube IDs cross its private Unix socket. It has no vault, journal
+  checks and Gemini daily limits as indexing. The reader runs its own background
+  workers using those same libraries. The private review socket accepts raster
+  bytes, YouTube IDs and explicitly permitted image URLs. The reviewer checks
+  URLs against its own vault configuration. It has no vault, journal
   or Sync credential mounts. The planner and author receive no provider
   keys or Redis socket. The offline writer uses `media_review` in JSON
-  and falls back to a warning without a reviewer socket.
+  and falls back to a warning without a reviewer socket for local media.
+  A remote embed always needs a successful download through the reviewer.
+
+### Remote image writes
+
+Set both `writes.mediaReview.images` and `writes.mediaReview.allowRemoteImages`
+and configure [remoteImages](../README.md#remote-image-reads) on the same vault.
+Check `get_edit_policy.allow_remote_images` before submitting. Only enable this
+for dedicated, trusted image origins. Prefer HTTPS. The grant covers the
+**entire origin**, including any private pinned hosts in that list.
+
+- Use a literal Markdown embed such as `![Map](https://images.example.org/maps/park.png)`.
+  Use a canonical URL up to 2,048 bytes. Path segments accept ASCII letters,
+  numbers, hyphens, underscores, dots, tildes and `%20` for spaces. Empty and
+  dot-prefixed segments, credentials, queries, fragments and other escapes
+  are rejected. The extension must be PNG, JPEG, JPG, WebP or GIF.
+- Preview does no network I/O. On submission the reviewer verifies the origin
+  and route again and makes a fresh bounded request with the reader's download
+  safeguards. It rejects redirects, mismatched types, invalid raster data,
+  oversized images and network failures before queueing. The explicit read
+  cache cannot substitute for this check.
+- The reviewer uses the downloaded bytes for the shared caption cache and
+  sends them to OpenAI on a miss. **This includes private-network images
+  before approval.** Private addresses and provider failures require human
+  approval even in automatic mode. Review the metadata and SHA-256 on the
+  receipt. Removing the grant or changing the address pin invalidates the proposal.
+- The note stores the URL. Obsidian can request it again from another device
+  and the host can change the bytes. The receipt identifies only the reviewed
+  download. Normal indexing of public URLs after Sync can cause a separate
+  provider request because it caches by URL.
 
 ## Approval queue
 

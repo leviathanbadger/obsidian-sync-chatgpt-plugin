@@ -180,6 +180,7 @@
               "mediaReview": {
                 "type": "object", "additionalProperties": false,
                 "properties": {
+                  "allowRemoteImages": { "type": "boolean" },
                   "images": { "type": "boolean" },
                   "videos": { "type": "boolean" }
                 }

@@ -21,6 +21,7 @@ data:
     {{- if not .headless }}{{ fail "Writes require a Headless vault" }}{{ end }}
     {{- if .writes.enabled }}
     {{- if not (and .writes.claimName .writes.destinations) }}{{ fail "Writes require a separate author claim and destination patterns" }}{{ end }}
+    {{- if and .writes.mediaReview .writes.mediaReview.allowRemoteImages (or (not .writes.mediaReview.images) (not .remoteImages)) }}{{ fail "allowRemoteImages requires mediaReview.images and remoteImages on the same vault" }}{{ end }}
     {{- if and .writes.mediaReview .writes.mediaReview.images (not .imageAnalysis) }}{{ fail "Image review requires imageAnalysis on the same vault" }}{{ end }}
     {{- if and .writes.mediaReview .writes.mediaReview.videos (not .videoAnalysis) }}{{ fail "Video review requires videoAnalysis on the same vault" }}{{ end }}
     {{- $level := 0 }}

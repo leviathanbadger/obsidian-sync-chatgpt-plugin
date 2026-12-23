@@ -8,7 +8,7 @@ import re
 import subprocess
 import uuid
 
-from helm_sidecars import KUBE, deploy
+from helm_sidecars import KUBE, deploy, start_origin, fixture_png
 
 
 PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC"
@@ -54,18 +54,19 @@ def main():
             doc = {"apiVersion": "v1", "kind": kind, "metadata": {"name": name}, **spec}
             subprocess.run([*KUBE, "create", "-f", "-"], input=json.dumps(doc), text=True, check=True)
             cleanup.callback(subprocess.run, [*KUBE, "delete", kind, name, "--timeout=90s"], check=True)
+        address = start_origin(release + "-origin", puller, cleanup)
         values = {"image": reader, "writerImage": author, "headlessImage": puller,
                   **{name: {"secretName": release + "-" + name} for name in ("gemini", "youtube", "openai")},
                   "redis": {"enabled": True, "existingClaim": release + "-cache", "maxMemoryMiB": 32},
                   "invalidateImageCacheOnSettingsChange": False,
                   "vaults": [{"name": "First",
-                  "remoteImages": [{"origin": "http://images.test:8080", "privateAddress": "10.0.0.15"}],
+                  "remoteImages": [{"origin": "http://images.test:8080", "privateAddress": address}],
                   "imageAnalysis": {"provider": "openai", "maxImagesPerNote": 1},
                   "videoMetadata": ["youtube"],
                   "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
                   "headless": {"secretName": release, "claimName": release + "-reader"},
                   "writes": {"enabled": True, "claimName": release + "-author",
-                             "mediaReview": {"images": True, "videos": True},
+                             "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
                              "approval": {"refreshIntervalSeconds": 0, "maxPending": 2}}}]}
@@ -113,6 +114,18 @@ def main():
                          "/dev/null", data="DENY\n")
         assert "Synthetic video analysis" in review and "Synthetic image analysis" in review, review[:1500]
         print("Verified private socket and both analysis results before human review.")
+
+        seed(cache_key(b"image-content", b"First", fixture_png()), "Verified remote bytes")
+        for name in ["redirect", "fake", "ok"]:
+            remote = dict(request, idempotency_key="remote-" + name, operations=[
+                {"op": "insert_block", "id": "remote", "destination": {"kind": "root"},
+                 "block": {"kind": "paragraph", "text": f"![photo](http://images.test:8080/{name}.png)"}}])
+            rid = execute("planner", writer, "queue", policy, data=json.dumps(remote), fail=name != "ok")
+            if name == "ok":
+                result = execute("author", "script", "-qec", f"{writer} review {policy} {rid}",
+                                 "/dev/null", data="DENY\n")
+                assert "Verified remote bytes" in result and "private network" in result and "128 x 128" in result
+        print("Verified remote byte review, private host warning and rejection of redirects and fake images.")
 
         # An unavailable video must still reach the human with a warning.
         missing = "abc_123-457"

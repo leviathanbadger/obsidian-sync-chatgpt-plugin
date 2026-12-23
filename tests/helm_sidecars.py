@@ -1,6 +1,7 @@
 """Deploy two isolated synthetic Headless clients in mcp without any real secrets."""
 from contextlib import ExitStack
 import base64
+import hashlib
 import json
 import struct
 import zlib
@@ -71,6 +72,7 @@ def verify_health(test, call, port, pod, metrics_port):
             ("read_daily_notes", {"start_date": "2024-02-28", "end_date": "2024-03-01"}),
             ("get_video_metadata", {"path": path, "video_index": 0}),
             ("get_image_description", {"path": path, "image_index": 0}),
+            ("get_image_metadata", {"path": "Notes/Test.png"}),
             ("read_image", {"path": "Notes/Test.png"}), ("get_outline", {"path": path}), ("read_section", {"path": path, "start_line": 1}),
         ]:
             result = call(tool, vault="First", **args)
@@ -163,7 +165,7 @@ def validate_chart(cli, vaults):
     for bad in (["*"], ["tag"], ["stat?s"], ["aliases", "aliases"], "status", [False]):
         assert render([dict(first, writes={**writes, "allowedProperties": bad})]) != 0, bad
     assert "reviewer-0" not in manifest and "obsidian-review" not in manifest
-    for bad in [{"videos": True}, {"images": True}, {"images": "yes"}, {"unknown": True}]:
+    for bad in [{"allowRemoteImages": True}, {"images": True, "allowRemoteImages": True}, {"videos": True}, {"images": True}, {"images": "yes"}, {"unknown": True}]:
         assert render([dict(first, writes={**writes, "mediaReview": bad})]) != 0
     auto = writer_manifest({**writes, "approval": {"mode": "automatic", "expirationHours": 0,
                            "maxPending": 3, "historyRetentionDays": 7, "refreshIntervalSeconds": 30}})
@@ -298,7 +300,13 @@ def verify_remote_images(call, origin):
     assert fetch(0, vault="Second")["isError"]
     assert fetch(0, revision="stale")["isError"]
     assert call("read_image", vault="First", path="http://images.test:8080/ok")["isError"]
+    for args in [dict(path="http://images.test:8080/ok"), dict(path=path,image_index=0,revision="stale")]:
+        assert call("get_image_metadata", vault="First", **args)["isError"]
     assert not smoke.kube("logs", origin).strip()
+    data = fixture_png()
+    metadata = call("get_image_metadata", vault="First",path=path,image_index=0)["structuredContent"]
+    assert metadata == dict(format="png",mime_type="image/png",width=128,height=128,
+                            size_bytes=len(data),sha256=hashlib.sha256(data).hexdigest())
     for _ in range(2):
         result = fetch(0)
         assert not result.get("isError"), result["content"][0].get("text")

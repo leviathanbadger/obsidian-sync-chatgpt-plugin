@@ -23,7 +23,7 @@ vaults:
 #     allowPatches: false
 #     # Paid analysis on submission. Requires the matching provider on this vault.
 #     # Failures require human review even with automatic approvals.
-#     mediaReview: {images: false, videos: false}
+#     mediaReview: {images: false, videos: false, allowRemoteImages: false}
 #     verificationWaitSeconds: 60
 #     approval:
 #       mode: manual # automatic publishes without a prompt unless media review warns

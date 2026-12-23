@@ -69,6 +69,7 @@ of `python` so the hidden prompt can read from the console.
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
 | `get_video_metadata` | `{"vault":"Example","path":"Notes/Plan.md","video_index":0}` | Return [indexed video metadata](#optional-video-metadata) and the AI description or processing status. Accepts a note revision. |
+| `get_image_metadata` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Inspect original raster format, dimensions, byte size and SHA-256 without returning pixels or calling AI. |
 | `get_image_description` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Read the full indexed AI caption for a note embed without fetching the image or running analysis. |
 | `read_image` | `{"vault":"Example","path":"Notes/Plan.md","image_index":0}` | Return native MCP image content, including [approved remote embeds](#remote-image-reads). Omit `image_index` for a direct attachment. The default `auto` mode previews images over 5 MiB. |
 | `read_file` | `{"vault":"Example","path":"Notes/Plan.md"}` | The relative path and full text in `content`. |
@@ -696,6 +697,21 @@ previews over 24 million source pixels, 16,384 pixels per side or 128 MiB
 of decoded pixels. It returns a tool error if preview generation fails.
 Previews leave the vault, original image analysis inputs and cache keys unchanged.
 
+### Image metadata
+
+`get_image_metadata` accepts the same target as `read_image`. Pass a local
+attachment path or a note path with `image_index` and optional note `revision`.
+It returns `format`, `mime_type`, `width`, `height`, `size_bytes` and `sha256`
+from the original encoded image, before display rotation or resizing. It
+works independently of AI settings. Remote embeds use the same origin checks
+and temporary cache as `read_image`. Direct URLs are rejected.
+
+`get_image_description` and bundled analysis results also include `metadata`
+when local or inline image bytes were available during indexing. Automatic
+remote indexing sends the URL to the provider and has no local bytes to
+inspect. Use the metadata tool for an approved remote embed. The URL might
+have changed since the caption was generated.
+
 ### Remote image reads
 
 Remote fetching is **off by default**. To opt in, add `remoteImages` to
@@ -1022,8 +1038,8 @@ the complete HTTP(S) URL including query parameters, plus the prompt.
 For automatic analysis the provider fetches remote images. The worker
 skips hostnames with a configured private pin across all vaults, nonpublic
 IP literals and common local names. Other hostnames can still resolve
-privately, so check their suitability before opting in. The read tool's
-origin allowlist controls only explicit reads.
+privately, so check their suitability before opting in. The origin allowlist controls
+explicit reads and [opt-in remote writes](docs/headless-writer.md#remote-image-writes).
 Only enable analysis for vaults whose images and URLs you can share.
 URLs may include access tokens. No surrounding note text is included.
 Requests set `store: false`. Each uncached image can incur a charge.

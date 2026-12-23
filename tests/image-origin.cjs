@@ -11,9 +11,12 @@ http.createServer((request, response) => {
   const path = request.url.split("?")[0].slice(1);
   const type = { "Content-Type": "image/png" };
   switch (path) {
+    case "ok.png":
     case "ok": response.writeHead(200, type).end(png); break;
     case "missing": response.writeHead(404).end("sensitive"); break;
+    case "redirect.png":
     case "redirect": response.writeHead(302, { Location: "/ok" }).end(); break;
+    case "fake.png":
     case "fake": response.writeHead(200, type).end(png.subarray(0, 12)); break;
     case "wrong": response.writeHead(200, { "Content-Type": "image/jpeg" }).end(png); break;
     case "big": response.writeHead(200, { ...type, "Content-Length": 9000000 }).end(); break;
