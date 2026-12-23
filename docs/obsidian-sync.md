@@ -139,6 +139,7 @@ for a known date. Test Sync freshness independently of search freshness.
 On failure, preserve the private claim for diagnosis and restore the prior
 reader configuration. Never upload the replica as a recovery step.
 
-Pull-only mode cannot publish edits. Future [approved writes](limited-writes.md)
-should first run through the desktop that already owns Sync. Keep the replica
-pull-only even if a separate device gains write capability.
+Keep the reader's replicas pull-only. The [proposed task writer](limited-writes.md)
+would use a separate private bidirectional replica or a paired desktop
+companion per opted-in vault. Neither option requires changing the reader's
+mounts or granting it access to Sync credentials.

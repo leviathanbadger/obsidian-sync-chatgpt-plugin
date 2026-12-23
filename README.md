@@ -5,7 +5,7 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
-[limited writes with Templater](docs/limited-writes.md). The reader indexes
+[proposed batch edits to existing notes](docs/limited-writes.md). The reader indexes
 local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.

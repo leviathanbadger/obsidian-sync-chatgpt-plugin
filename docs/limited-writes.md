@@ -1,99 +1,196 @@
 # Limited writes for Obsidian
 
-**Proposal only.** Start with appending one plain-text entry to a pre-existing
-inbox note. Keep general file creation, arbitrary replacement, renaming,
-deletion, restore and script execution unavailable. Make a separate decision
-for each vault about how daily notes are created.
+**Proposal only.** Start with batches of task edits to one existing Markdown
+note. A daily rollover can read several notes and copy selected task trees
+into tomorrow's note in one approval and one save. The source notes stay
+unchanged. If tomorrow's note is missing, return `note_missing` and let the
+user create it normally. This applies to every folder, including those with
+no known template. Never create, rename, delete or restore a file implicitly.
 
 ## Keep the reader read-only
 
 The [Gateway launcher](../tools/toolkit_gateway.py) publishes `obsidian-mcp:*`.
-Every new handler on that server becomes remotely discoverable. The local
-HTTP listener is unauthenticated. Neither a read-only hint nor a ChatGPT
-confirmation dialog is an authorization boundary.
+The local HTTP listener is unauthenticated. Leave write handlers and Sync
+controls out of the reader. Keep vault mounts read-only, replicas pull-only
+and credentials and plugin code outside the reader.
 
-- Leave the Rust reader, container root filesystem and all reader vault mounts
-  read-only. Do not put write handlers, template execution or Sync controls in
-  its router. The [reader test](../tests/toolkit_gateway.py) checks annotations
-  and discovery. Add negative tests for writer tool names on the reader and
-  confirm its process still lacks write permission even if a handler is mislabelled.
-- Prototype a separate, disabled-by-default `obsidian-writer` server. Start over
-  local stdio with a synthetic vault. If deployed, add only explicit,
-  server-qualified tool names to the Gateway. Exclude the writer from discovery
-  by default. Require a separately authenticated channel and local approval
-  before any mutation. If the Gateway cannot prove caller identity, require
-  local human review for every request and deny unattended commits.
-- Prefer a small desktop companion plugin for the actual edit. It can use
-  Obsidian's [Vault API](https://docs.obsidian.md/Plugins/Vault) and show an
-  approval dialog in the correct vault. Give the MCP process no writable vault
-  mount. The plugin is trusted code with broad access. Keep its command set
-  narrow, pair it locally and authenticate its transport. No generic shell,
-  JavaScript evaluation, arbitrary plugin commands or writable HTTP listener.
+Prototype a separate `obsidian-writer` over local stdio with synthetic notes.
+Disable it by default. Require authenticated pairing, explicit per-vault
+permissions and local human approval of the exact diff. Expose only selected
+writer tool names through the Gateway after testing. Tool annotations and
+chat confirmations cannot authorize edits.
 
-## Proposed sequence
+Choose one trusted executor per opted-in vault. A dedicated Headless worker
+would own its own private bidirectional replica and serialize Sync and edits.
+Alternatively, a paired desktop companion could edit via Obsidian's
+[Vault API](https://docs.obsidian.md/Plugins/Vault) under desktop Sync.
+Give the MCP process no writable mount or Sync credentials. Never run Headless
+against the desktop directory or offer arbitrary shell or plugin commands.
 
-| Stage | Permitted operation | Required evidence |
+## Delivery order
+
+| Stage | Scope | Required evidence |
 | --- | --- | --- |
-| W0 | Local-only `preview_append` to an existing, configured Markdown note. | Exact before/after diff, vault, target, revision and expiry. Cancelling or leaving the app closed makes no changes. |
-| W1 | `append_inbox`, one approved plain-text entry at the end of a fixed note. | Separate approval, conflict handling, bounded input, durable replay protection and a verified post-edit revision. A missing inbox fails. |
-| W2 | `append_daily_entry` to an existing date and one preconfigured heading. | Resolve the date in the vault's timezone. Missing or duplicate headings, unresolved dates and changed templates return a conflict. Never create a missing day implicitly. |
-| W3 | `set_task_state` for one identified checkbox. | Match path, heading, line context, revision and prior marker. Preview the one-character change. Preserve custom statuses unless explicitly mapped. No bulk changes. |
-| W4 | Optional creation through a locally reviewed template workflow. | Pass the engine-specific checks below on every syncing device first. Keep disabled if completion or side effects cannot be verified. |
+| W0 | Local `preview_edits` on fixtures, including task order and subtree copies. | Exact escaped diff, resulting tree, operation outcomes, expiry and no writes. |
+| W1 | Approved `create_task`, `copy_task` and `update_task` batches in existing sections, including empty ones. Include checkbox changes and sibling reordering. | One destination, all-or-nothing validation, durable retries and conflict recovery. |
+| W2 | Explicit `ensure_section` and independent best-effort edits. | Confirm inferred heading levels, dependency handling and the exact accepted subset. |
+| W3 | Move between parents or sections and remove task trees. | Verify full affected spans, indentation, descendants and unaffected neighbors. |
+| Later | Evaluate restricted patches and multi-destination batches separately. | Reuse the review protocol. Require separate capabilities, validation and recovery for each new operation. |
 
-### Locating tasks and sections for a future writer
+## Batch contract
 
-The [read-only task API](../README.md#find-tasks) supplies revision-scoped
-locations. These are proposals for a future editor. The reader has no task
-write handlers.
+Use the same request for one task or many. Pin every input by vault, path
+and content revision. Resolve daily dates to exact paths before preview and
+keep them fixed across midnight. Resolve all lines against the original full
+Markdown, including tasks omitted by pagination or filters. Give each
+operation a unique ID so later operations can reference newly planned items.
+Never use a result row number or task text as identity.
 
-1. Resolve a destination with `get_outline`. For an existing category, pin
-   the heading's `start_line`, the note path and revision. A title path can
-   match several sections. Require one explicit line in that case.
-   `direct_end_line` bounds the content before the next heading, including
-   when `direct_task_count` is zero. Inspect the source for a valid insertion
-   point within that boundary. Never append blindly after a child section.
-2. If the category is missing, preview section creation as an explicit
-   operation with a selected parent heading or note root, level, literal
-   title and sibling position. Do not infer a missing section from an empty
-   filtered task list. Do not run templates.
-3. Address a checkbox by vault, path, revision and `line`. To nest a new
-   task, use that same location as its parent. For an update or completion,
-   check the actual marker and preserve unaffected text. For moves or removal,
-   inspect the full `line` through `end_line` source, including non-task items,
-   continuations, and descendants hidden by filters or pagination.
-4. Reparse the actual source before editing. Reject a target inside the
-   moving subtree or ambiguous list boundaries. Preserve tabs, quotes, list
-   markers and line endings. Preview every affected line, including proposed
-   indentation changes, then reparse the result to verify the intended
-   parentage and unaffected siblings. Return fresh locations after approval.
+This proposed W2 preview copies two task trees in priority order and moves
+an existing task to the front of its own list. The revisions are placeholders.
 
-### One approved change
+```json
+{
+  "vault": "example",
+  "idempotency_key": "rollover-2030-05-02-01",
+  "failure_policy": "all_or_nothing",
+  "destination": {"path": "Daily/2030-05-02.md", "revision": "tomorrow-rev"},
+  "sources": {
+    "today": {"path": "Daily/2030-05-01.md", "revision": "today-rev"}
+  },
+  "operations": [
+    {"id": "errands", "op": "ensure_section", "parent_heading_line": 4, "title": "Errands"},
+    {"id": "pickup", "op": "copy_task", "source": "today", "line": 12,
+     "section_ref": "errands", "position": {"kind": "first"}},
+    {"id": "return", "op": "copy_task", "source": "today", "line": 18,
+     "section_ref": "errands", "position": {"kind": "after", "task_ref": "pickup"}},
+    {"id": "urgent", "op": "update_task", "line": 25, "position": {"kind": "first"}}
+  ]
+}
+```
 
-1. Resolve a logical destination such as `inbox` from local policy. The caller
-   cannot supply an arbitrary output path. Check the vault ID, approved folder,
-   file type, path components and current file identity. Reject alternate path
-   spellings, hidden or linked paths, and template, script or settings folders.
-   Apply a small entry cap (initially 4 KiB), a per-vault rate limit and one
-   pending edit per destination. Treat all note text and model output as untrusted.
-2. Produce a bounded preview without changing the vault. Show the person the
-   exact destination and escaped literal diff. Bind the pending operation to
-   that vault, destination, operation, payload, current content revision and
-   caller session. The caller receives an opaque proposal ID. Only the trusted
-   local UI can approve it. Changed inputs require a new preview.
-3. Expire approvals after a short interval. Recheck authorization, file identity
-   and the expected content **inside** `Vault.process()` before returning the
-   edited text. Preserve line endings and surrounding text. Abort on a stale
-   edit, Sync conflict, missing target or an unsafe insertion point. Serialize
-   writes per file. The local API cannot lock a different device.
-4. Record a request ID and before/after revisions in a private journal outside
-   the vault. A retry returns the existing result. If the process dies between
-   save and confirmation, reconcile against the stored revisions or require
-   manual review. Never append twice. Keep content and credentials out of logs.
-5. Re-read the saved content, return a receipt and wait a bounded time for the
-   index to observe that revision. Report `saved_locally`, `indexed` and
-   [Sync status](obsidian-sync.md) independently. A timeout never justifies
-   replaying the edit. Verify backup recovery on fixtures. An undo requires
-   another reviewed change against the expected revision.
+### Task placement and priority
+
+Select a direct list under a heading or a parent task. Use `heading_line`
+or `parent_line` for existing targets and `section_ref` or `parent_ref`
+for earlier operations. An update inherits its current list. If prose
+separates several candidate lists, require a specific list via a member's
+`list_member_line` or a relative anchor. With no existing list, start one
+at a safe boundary in the section's direct content before any subsection,
+or below the selected parent. Here `first` and `last` are equivalent.
+
+| `position.kind` | Meaning within that list |
+| --- | --- |
+| `first` | Before the first direct task. |
+| `last` | After the last direct task and its entire subtree. |
+| `before` | Immediately before the sibling at `task_line` or `task_ref`. |
+| `after` | Immediately after that sibling's full subtree. |
+
+Omitting `position` appends a new or copied task and preserves an updated
+task's position. Allow an update with only a position. Require exactly one
+anchor for relative placement and none for first or last.
+
+For example, suppose line 8 is “Pack”, lines 9–11 are its subtasks and
+line 12 is “Check tickets”. Moving line 12 before line 8 makes it the new
+first task without changing its status. Moving it after line 8 is a no-op
+because “Check tickets” already follows the entire “Pack” subtree.
+
+```json
+{"id": "prioritize", "op": "update_task", "line": 12,
+ "position": {"kind": "before", "task_line": 8}}
+```
+
+Plan the final sibling order before changing bytes. Preserve request order
+for insertions at the same gap, including repeated `first` and `after`.
+Reject self-placement, cycles, anchors outside the list, ambiguous boundaries
+and anchors that are themselves removed or relocated by another operation.
+An earlier insertion can serve as an anchor. Show the resulting sibling
+order in the preview and return fresh line locations after the save.
+
+Use the [task API](../README.md#tasks-and-reviews) to locate each inclusive
+`line` through `end_line` span. Move or copy the whole subtree, including
+continuations, completed children and non-task content. Never split a parent
+from its children. Preserve custom markers, dates, tags and relative indentation
+unless explicitly edited. Require the previous marker for state changes.
+Reject overlapping subtree edits, duplicate block IDs and copies that would
+silently change relative link targets. Flag possible duplicates on rollover
+for review. Identical wording can represent separate recurring tasks.
+
+### Heading selection and creation
+
+Keep `heading_path` for discovery. Use `get_outline` to pin the actual
+`start_line`, `level` and `parent_line`. A missing section fails by default.
+Only `ensure_section` may create a heading. Require a literal title and
+an explicit existing parent, earlier section reference or note root.
+Reuse a unique direct child of that name. Require a line to disambiguate
+duplicates. An empty filtered task result never proves a heading is missing.
+
+1. For a new section, append after the last sibling's full subtree inside
+   the parent. Use an explicit level if supplied. Otherwise follow nearby
+   direct siblings, including skipped levels. If there are no siblings,
+   consult the direct children of peer sections under the same grandparent.
+   Mixed evidence requires an explicit level.
+2. With no evidence, use a per-vault depth sequence starting at `[2, 3, 4, 5, 6]`.
+   If the suggested level is absent or too shallow, use the parent's level
+   plus one. Require a level from 1 to 6 strictly deeper than the parent.
+   Reject children of H6. Show the chosen level and reason in the preview.
+3. For example, a new category beside `### Home` under `## Tasks` uses H3.
+   Beside `### Home` under `# Tasks` it still uses H3. A heading inserted
+   too deep can become a child of its intended sibling. Reparse and reject
+   changes to existing heading ancestry or unrelated content ownership.
+   Use `direct_end_line` for direct tasks and `end_line` for the section tree.
+
+### Failure policy
+
+- `all_or_nothing` is the default. Any invalid operation blocks the batch.
+- `best_effort` skips invalid operations and their dependents. Reject both
+  sides of a conflicting pair. Treat a subtree as indivisible. Drop new
+  sections left empty by skipped tasks. Report each operation as planned,
+  skipped with a reason, or unchanged. If nothing would change, skip the save.
+- Both modes require one coherent final document. Denied authorization, unsafe
+  paths, stale source or destination revisions, failed Sync preflight and
+  failed final validation block the whole commit. Never shrink or recompute
+  the approved subset during application.
+
+Initially reject multiple writable destinations. Copying a task and marking
+the original complete would change two files. A future multi-file mode must
+report per-file outcomes and possible partial success. No atomic cross-file
+commit or automatic rollback over newer edits.
+
+## Approval, synchronization and recovery
+
+1. Validate local folder and operation allowlists, Markdown file type,
+   path components and file identity. Deny hidden, linked, aliased, settings,
+   script and template paths. Bound operation count, input size, expanded
+   subtree bytes and total diff size. Rate-limit per vault and allow one
+   pending proposal per destination.
+2. Build the candidate in memory. Preserve unrelated bytes, tabs, quotes,
+   list markers and line endings. Reject unsafe boundaries in frontmatter,
+   code blocks or mixed lists. Reparse the candidate and verify heading and
+   task parentage, order and unchanged neighbors. Show an escaped literal
+   diff and all skipped operations to the local reviewer.
+3. Bind an expiring proposal ID to the authenticated caller, request,
+   revisions, policy and exact approved bytes. `apply_edits` takes that ID.
+   Journal the idempotency key and request digest durably outside the vault.
+   Return the original receipt on retry and reject key reuse with different
+   input. Keep note content and credentials out of logs.
+4. Serialize commits per vault. For Headless, run **one preflight Sync per
+   batch**, then recheck every pinned input, permissions and conflict state.
+   Save a private recovery copy. Require a conditional replacement of the
+   existing file that fails if it disappeared or changed. Ordinary rename
+   can recreate a deleted file. If the executor cannot enforce the guard,
+   stay preview-only. On desktop check the revision inside `Vault.process()`.
+5. Verify the saved bytes and tree. Run **one post-save Sync per batch**
+   on Headless and check for divergent revisions or conflict copies. Local
+   serialization cannot lock other devices. On conflict, preserve recovery
+   data, pause further writes and require reconciliation. Never retry a
+   mutation just because Sync or the index is slow.
+6. Return a durable receipt with per-operation outcomes and separate local
+   save, [Sync](obsidian-sync.md) and reader index states. Bound waiting
+   with `max_wait_seconds`. Resume observation via `get_edit_status`.
+   After a crash, reconcile the journal with before/after revisions or
+   require manual review. Undo requires a fresh approved proposal. Correlate
+   resulting task events with the receipt to prevent automatic edit loops.
 
 ## Templater and core Templates
 
@@ -105,12 +202,10 @@ responsibilities. A core Daily Notes workflow can create the file and Templater
 can then process it. A folder and date format alone say nothing about which
 engine runs.
 
-| Local policy | Missing daily note or new note |
-| --- | --- |
-| Unknown engine, unsupported plugin or missing desktop | Deny creation. Ask the person to create the note normally, then preview an append. |
-| No templates | Later allow exclusive creation in a dedicated inbox folder after checking all automatic handlers. Never overwrite. |
-| Core Templates or Daily Notes only | Let the native workflow create the note from a locally chosen template. Verify the resolved date, path and revision before proposing a separate append. |
-| Templater, including mixed Daily Notes setups | Default to user-created notes. If enabled later, let the trusted desktop workflow run a fixed, reviewed rule without model-provided content. Wait for verified completion, resolve the final file and request a fresh append approval. |
+Note creation is outside every stage above. Even with no configured template,
+require the user to create and finish the note before preview. A future
+creation proposal would need a separate review of the native workflow,
+including automatic handlers on all devices. Deny unknown configurations.
 
 ### Why creation needs its own policy
 
@@ -124,9 +219,10 @@ rules. A file edited on one device may arrive as a **new file** on another.
   rules, startup templates, user scripts and other automation on each device.
   Keep the policy explicit and local. Never infer safety from a filename or
   automatically copy settings between devices.
-- For initial appends, use an existing note outside all automation folders.
-  Require an inert insertion context. Reject template delimiters, active
-  embeds, executable blocks, frontmatter changes and command links, including
+- Apply the same checks to copied text, user input and generated headings.
+  Exclude automation folders and require an inert insertion context. Reject
+  template delimiters, active embeds, executable blocks, frontmatter changes
+  and command links, including
   syntax formed across the insertion boundary. Preview text without rendering
   it. Filtering alone cannot make an arbitrary plugin environment safe.
 - Never accept a remote template path, expression, script, shell argument or
@@ -147,11 +243,19 @@ Use disposable vaults and harmless marker templates. Test core-only,
 Templater-only and mixed vaults, including excluded subfolders, competing
 rules, a renamed result, a delayed template, and a new file arriving through
 Sync. Verify that denied operations leave bytes unchanged and no template
-marker runs during preview or append. Simulate two approvals, a stale preview,
-an editor race, offline Sync, repeated delivery and a crash after saving.
+marker runs during preview or save. Simulate two approvals, stale inputs,
+deletion during save, an editor race, offline Sync, repeated delivery and
+a crash after saving. Verify recovery from a private backup.
 
-Before remote rollout, verify that direct reader calls cannot mutate anything,
+Test all four positions with nested tabs, continuations, filtered siblings,
+multiple lists and repeated anchors. Cover skipped and mixed heading levels,
+empty sections, H6, overlapping moves, cycles and failed dependencies under
+both policies. Verify a large rollover performs one replacement and two
+Headless Sync rounds total. Test live Sync only on an explicitly authorized
+disposable remote.
+
+Before remote rollout, verify that direct reader calls cannot edit vault files,
 that the writer rejects unapproved calls and that removing its Gateway entries
-leaves reads intact. To suspend writes, disable the companion locally first,
+leaves reads intact. To suspend writes, disable the executor locally first,
 invalidate pending approvals, remove writer tools and refresh discovery.
 The existing reader and Sync client should continue independently.
