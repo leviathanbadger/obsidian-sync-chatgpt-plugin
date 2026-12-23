@@ -41,6 +41,8 @@ pub struct Config {
     // The media manifest is recomputed at submission, rebase and save.
     #[serde(default, skip_serializing)]
     pub media_review: write_policy::MediaReview,
+    #[serde(skip)]
+    pub review_image_limit: Option<usize>,
     pub vault: String,
     pub root: PathBuf,
     pub state: PathBuf,
@@ -81,7 +83,15 @@ pub struct Plan {
 }
 
 #[derive(Deserialize)]
+struct ImageLimits {
+    #[serde(rename = "maxImagesPerNote")]
+    max_images_per_note: Option<usize>,
+}
+
+#[derive(Deserialize)]
 struct Deployment {
+    #[serde(default, rename = "imageAnalysis")]
+    image_limits: BTreeMap<String, ImageLimits>,
     vaults: Vec<String>,
     headless: BTreeSet<String>,
     writes: BTreeMap<String, WritePolicy>,
@@ -97,6 +107,10 @@ impl Deployment {
             .remove(&vault)
             .filter(|p| p.enabled)
             .ok_or("Headless writes disabled")?;
+        let review_image_limit = self
+            .image_limits
+            .get(&vault)
+            .and_then(|settings| settings.max_images_per_note);
         Ok(Config {
             watches: Default::default(),
             vault,
@@ -104,6 +118,7 @@ impl Deployment {
             state: "/private/journal".into(),
             approval: policy.approval,
             media_review: policy.media_review,
+            review_image_limit,
             destinations: policy.destinations,
             sources: policy.sources,
             exclusions: policy.exclusions,

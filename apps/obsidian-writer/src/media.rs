@@ -68,12 +68,18 @@ pub fn run(
     mut send: impl FnMut(Request) -> io::Result<Vec<Outcome>>,
 ) -> Result<Vec<Review>> {
     let mut report = pending(manifest);
+    let mut remaining = cfg.review_image_limit.unwrap_or(obsidian_review::LIMIT);
     let mut videos = BTreeMap::<String, Vec<usize>>::new();
     for (index, (subject, target)) in manifest.iter().enumerate() {
         if let Subject::Youtube { video_id, .. } = subject {
             videos.entry(video_id.clone()).or_default().push(index);
             continue;
         }
+        if remaining == 0 {
+            report[index].analysis = Outcome::warning("image_review_limit");
+            continue;
+        }
+        remaining -= 1;
         let raster = Raster::load(cfg, note, target.as_deref().ok_or("Missing image target")?)?;
         if raster.subject() != *subject {
             return Err("Attachment changed before analysis. Replan the edit");

@@ -216,3 +216,37 @@ fn replacing_a_link_and_undoing_it_analyze_only_the_incoming_video() {
     cfg.submit_with(&undo, |job| send(job, "abc_123-456"))
         .unwrap();
 }
+
+#[test]
+fn label_changes_recheck_video_permissions_and_image_limits_force_review() {
+    let (_base, mut cfg) = fixture();
+    let text = "![](https://youtu.be/abc_123-456)";
+    fs::write(cfg.root.join("List.md"), format!("- [ ] {text} ^clip\n")).unwrap();
+    let r:Request=serde_json::from_value(json!({
+        "vault":"sample","idempotency_key":"label",
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "operations":[{"op":"update_task","id":"edit","target":{"block_id":"clip"},"text":"![new](https://youtu.be/abc_123-456)"}]
+    })).unwrap();
+    assert!(cfg.preview(r.clone()).is_err());
+    cfg.media_review.videos = true;
+    assert_eq!(cfg.preview(r).unwrap().media_review.len(), 1);
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.media_review.images = true;
+    cfg.review_image_limit = Some(1);
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let body = format!("![](data:image/png;base64,{PNG}) ![](data:image/png;base64,{red})");
+    let id = cfg.preview(edit(&cfg, &body)).unwrap().proposal_id;
+    let mut calls = 0;
+    let r = cfg
+        .submit_with(&id, |_| {
+            calls += 1;
+            Ok(vec![ready("description")])
+        })
+        .unwrap();
+    assert_eq!(calls, 1);
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert_eq!(
+        r.media_review[1].analysis,
+        Outcome::warning("image_review_limit")
+    );
+}

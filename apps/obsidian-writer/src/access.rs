@@ -34,6 +34,8 @@ pub struct PolicyReport {
     pub allow_patches: bool,
     /// Apply sends new and replaced raster bytes for analysis before approval.
     pub review_images: bool,
+    /// Distinct images sent per edit batch. Excess items require human inspection.
+    pub review_image_limit: usize,
     /// Apply analyzes new YouTube IDs. Only this opt-in permits canonical player embeds.
     pub review_videos: bool,
     /// Exact writable top-level keys. Both sides of a rename must be allowed.
@@ -113,6 +115,13 @@ impl Config {
             path: query.path,
             allow_patches: self.allow_patches,
             review_images: self.media_review.images,
+            review_image_limit: if self.media_review.images {
+                self.review_image_limit
+                    .unwrap_or(obsidian_review::LIMIT)
+                    .min(obsidian_review::LIMIT)
+            } else {
+                0
+            },
             review_videos: self.media_review.videos,
             allowed_properties: self.allowed_properties.clone(),
             heading_levels: self.heading_levels.clone(),

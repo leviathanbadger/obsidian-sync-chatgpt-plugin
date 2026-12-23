@@ -1,4 +1,4 @@
-//! Only literal, single-line inline and wiki image references can be added.
+//! Only literal raster references and canonical YouTube players may be embedded.
 //! The planner has no filesystem. Its caller must verify the actual bytes.
 use crate::{Result, document::inert, edit::Input};
 use obsidian_vaults::image_type;
@@ -107,13 +107,17 @@ pub enum Media {
 }
 
 #[derive(Default)]
-pub struct Changes(BTreeMap<(usize, Media), usize>);
+pub struct Changes(BTreeMap<(usize, Media, String), usize>);
 
 impl Changes {
     pub fn capture(input: &Input, stable_ids: bool) -> Self {
         let mut changes = Self::default();
         let row = |line| if stable_ids { input.doc.id(line) } else { 0 };
         let mut embeds = BTreeMap::new();
+        // An updated caption or size is still an edit to the embed, even
+        // when both revisions point to the same underlying asset. Ignore
+        // unrelated changes to the surrounding line.
+        let text = std::cell::OnceCell::new();
         for link in input.note.links.iter().filter(|link| link.embed) {
             let key = if link.image_index.is_some() {
                 Media::Image(link.target.to_string())
@@ -126,7 +130,11 @@ impl Changes {
             } else {
                 continue;
             };
-            *changes.0.entry((row(link.lines.start), key)).or_default() += 1;
+            let markup = &text.get_or_init(|| input.doc.render())[link.source.clone()];
+            *changes
+                .0
+                .entry((row(link.lines.start), key, markup.into()))
+                .or_default() += 1;
         }
         for video in &input.note.videos {
             let id = video.id.id();
@@ -140,7 +148,10 @@ impl Changes {
                 id: id.into(),
                 embedded: false,
             };
-            *changes.0.entry((row(video.lines.start), key)).or_default() += 1;
+            *changes
+                .0
+                .entry((row(video.lines.start), key, String::new()))
+                .or_default() += 1;
         }
         changes
     }
