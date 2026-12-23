@@ -53,6 +53,7 @@ of `python` so the hidden prompt can read from the console.
 | `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
 | `get_backlinks` | `{"vault":"Example","path":"Notes/Plan.md"}` | References to a note or attachment, ordered by referring path and position. |
 | `get_note_context` | `{"vault":"Example","path":"Notes/Plan.md","limit":5}` | An excerpt and direct neighbors with incoming, outgoing or mutual links. |
+| `list_blocks` | `{"vault":"Example","path":"Plan.md","kind":"list"}` | Structural blocks with parent references, source ranges, content hashes and bounded previews. |
 | `list_tasks` | `{"vault":"Example","status":"open","heading_path":["Tasks","Home"]}` | Checkboxes by section or parent, with hierarchy, dates, source ranges and revisions. |
 | `list_changes` | `{"vault":"Example"}` | Establish a checkpoint, then pass `cursor` to read later Markdown changes. |
 | `get_search_snapshot` | `{"vault":"Example","search":{"tags":["project"]}}` | Check complete saved search membership. Narrow the criteria if `overflow` is true. |
@@ -490,7 +491,14 @@ To find open top-level tasks in a category across daily notes, try
   `get_outline` or `list_tasks` to get current locations. Revisions apply
   to the whole note. Line numbers can change after any edit.
 
-Use `path`, `revision` and one-based `line` as `start_line` with `read_section`
+To distinguish task groups separated by prose, use `list_blocks` with
+`kind: "list"`. Each task has a `block_ref`, `content_hash` and its immediate
+`list_ref`, `list_line` and `list_end_line`. Pass a list's `block_ref` as
+`list_ref` with `path` and `revision` to `list_tasks` to return direct members.
+Nested checkboxes belong to their own lists. Read an entire list or task
+subtree with `read_section` using its `block_ref`.
+
+Alternatively, use `path`, `revision` and one-based `line` as `start_line` with `read_section`
 and pass `end_line` for the whole list item, including continuation lines,
 ordinary children and all subtasks. `text` covers the first line after the
 checkbox. `truncated` signals a shortened field or omitted inline image data.
@@ -617,11 +625,23 @@ its parent, and `end_line` includes all subsections. Pages contain up to
 images and videos. A page may end early at 256 KiB of combined image destinations.
 Pass `next_offset` as `offset` with the same `revision` to continue.
 
+Use `list_blocks` to browse structural entries in source order. Filter by
+`kind` or use `parent_ref` for direct children. The default page size is 50
+with a maximum of 100. Follow `next_offset` with the same revision. Set
+`include_blocks: true` on `get_outline` to append `document_blocks` after videos.
+The existing `blocks` array continues to report native Obsidian IDs.
+References identify one occurrence in a vault, path and revision. A
+`content_hash` covers the entire block including descendants, excluding the
+file signature and trailing line breaks. Identical blocks can share a hash.
+See the [offline writer](docs/limited-writes.md#block-references-and-conflicts)
+for the separate discovery and review procedure.
+
 For `read_section`, supply `vault`, `path` and one selector.
 
 | Selector | Example | Selection |
 | --- | --- | --- |
 | Heading | `"heading_path":["Launch","Review"]` | Exact case-sensitive titles from root to leaf. A single title matches at any depth. Includes the heading itself. |
+| Structural block | `"block_ref":"b1_…"` | Whole section, paragraph, task list, checkbox subtree or other discovered block. |
 | Block | `"block_id":"decision-1"` | Paragraph or list item with a trailing `^decision-1`, or a block followed by that marker on its own. |
 | Lines | `"start_line":25,"end_line":30` | One-based inclusive range. Omit `end_line` for a single line. |
 

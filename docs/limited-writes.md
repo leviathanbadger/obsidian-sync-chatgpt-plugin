@@ -51,17 +51,23 @@ work=$(mktemp -d)
   "allow_offline_writes": true
 }
 JSON
-  rev=$("$writer" revision policy.json List.md) || exit 1
+  "$writer" blocks policy.json List.md > blocks.json || exit 1
+  read -r rev group ticket < <(python -c '
+import json
+with open("blocks.json") as f:
+    page = json.load(f)
+print(page["revision"], *(b["block_ref"] for b in page["blocks"] if b["kind"] in ("list", "task")))
+' | tr -d '\r') || exit 1
   id=$("$writer" queue policy.json <<JSON
 {
   "vault": "example",
   "idempotency_key": "packing-1",
   "destination": {"path": "List.md", "revision": "$rev"},
   "operations": [
-    {"op": "create_task", "id": "pack", "heading_line": 1,
+    {"op": "create_task", "id": "pack", "destination": {"kind": "list", "block_ref": "$group"},
      "text": "Pack", "position": {"kind": "first"}},
-    {"op": "create_task", "id": "bag", "parent_ref": "pack", "text": "Bring bag"},
-    {"op": "update_task", "id": "tickets", "line": 2, "expected_marker": " ", "marker": "x"}
+    {"op": "create_task", "id": "bag", "destination": {"kind": "task", "operation_ref": "pack"}, "text": "Bring bag"},
+    {"op": "update_task", "id": "tickets", "target": {"block_ref": "$ticket"}, "expected_marker": " ", "marker": "x"}
   ]
 }
 JSON
@@ -82,7 +88,8 @@ serve as sources for edits to a different note.
 
 Start `obsidian-writer serve POLICY.json` over stdio from the same working
 directory. Give only trusted local clients the process handles. Use
-`obsidian-writer revision POLICY.json List.md` to get a fixture revision.
+`list_blocks` on the writer for each note you plan to use. Its CLI equivalent
+`obsidian-writer blocks POLICY.json List.md` prints one JSON page per line.
 
 1. `preview_edits` accepts the [batch contract](#batch-contract). It records
    a private proposal with the exact byte replacement, revisions, operation
@@ -154,10 +161,50 @@ remote approval remain future work.
 
 Use the same request for one task or many. Pin every input by vault, path
 and content revision. The agent supplies exact paths, which stay fixed
-through approval. Resolve all lines against the original full
+through approval. Resolve all selectors against the original full
 Markdown, including tasks omitted by pagination or filters. Give each
 operation a unique ID so later operations can reference newly planned items.
 Never use a result row number or task text as identity.
+
+### Block references and conflicts
+
+Discover a note through the offline writer's `list_blocks`. Each response
+contains the revision and structural blocks in source order. Filter by `kind`
+or `parent_ref` and page using `next_offset` and that revision. Each section
+owns its direct lists. Each list owns its direct tasks. A nested list has
+the parent checkbox as its parent. Prose separates lists under one heading.
+
+- Select an existing `target` by `block_ref` from that note and revision,
+  a unique native `block_id` with optional caret, or a unique `content_hash`
+  of the required kind. Include a hash alongside a reference or ID to require
+  unchanged content including descendants. `remove_task` always requires it.
+- Use `destination.kind` of `root`, `section`, `list` or `task`. A list carries
+  its heading or parent checkbox with it. Set `position.kind` to `first`,
+  `last`, `before` or `after`. For relative positions put the sibling selector
+  directly inside `position`. Write operations reject legacy line selectors
+  except for the raw patch fallback.
+- Use `operation_ref` alone for a prior result as a parent, sibling anchor or
+  section target. Existing task targets must come from the original note.
+  For `copy_task` the target belongs to the named source.
+- `conflict_policy` defaults to `rebase_safe`. At preview only, the writer
+  resolves the original occurrence against the current revision. It checks
+  heading and parent identity, unique matches in both versions and ordered
+  direct list membership. Extra siblings can be retained. Inserting prose
+  above the first list can shift a later list without invalidating its edits.
+  A move, copy, reorder or removal requires an unchanged subtree. A marker
+  already set as requested can return `unchanged`. Missing, ambiguous or
+  modified targets require fresh discovery. No nearest-line fallback is used.
+- `strict` rejects any stale input. `preview_only` allows inspecting a rebased
+  diff but requires a fresh preview against current revisions before queuing.
+  `resolution` reports the original and resolved revisions and per-selector
+  locations. Review still checks the exact inputs and diff. A change after
+  preview requires a new request and idempotency key.
+- Discovery retains structural fingerprints and coordinates in private
+  state for up to one hour of reuse, bounded to 32 snapshots and 32 MiB.
+  Cleanup runs on discovery and new previews. The reader uses the same
+  references but cannot populate the offline writer's cache. Expired,
+  evicted or missing originals block relocation. Replacing the underlying
+  file can invalidate the snapshot too.
 
 This W2 preview copies two task trees in priority order and moves
 an existing task to the front of its own list. The revisions are placeholders.
@@ -172,12 +219,12 @@ an existing task to the front of its own list. The revisions are placeholders.
     "inbox": {"path": "Inbox.md", "revision": "inbox-rev"}
   },
   "operations": [
-    {"id": "errands", "op": "ensure_section", "parent_heading_line": 4, "title": "Errands"},
-    {"id": "pickup", "op": "copy_task", "source": "inbox", "line": 12,
-     "section_ref": "errands", "position": {"kind": "first"}},
-    {"id": "return", "op": "copy_task", "source": "inbox", "line": 18,
-     "section_ref": "errands", "position": {"kind": "after", "task_ref": "pickup"}},
-    {"id": "urgent", "op": "update_task", "line": 25, "position": {"kind": "first"}}
+    {"id": "errands", "op": "ensure_section", "destination": {"kind": "section", "block_ref": "b1_tasks"}, "title": "Errands"},
+    {"id": "pickup", "op": "copy_task", "source": "inbox", "target": {"block_ref": "b1_pickup"},
+     "destination": {"kind": "section", "operation_ref": "errands"}, "position": {"kind": "first"}},
+    {"id": "return", "op": "copy_task", "source": "inbox", "target": {"block_ref": "b1_return"},
+     "destination": {"kind": "section", "operation_ref": "errands"}, "position": {"kind": "after", "operation_ref": "pickup"}},
+    {"id": "urgent", "op": "update_task", "target": {"block_ref": "b1_urgent"}, "position": {"kind": "first"}}
   ]
 }
 ```
@@ -202,13 +249,16 @@ in the `operations` array alongside any independent task edits.
 {
   "id": "clarify",
   "op": "patch",
-  "start_line": 7,
+  "target": {"block_ref": "b1_paragraph"},
+  "line_offset": 0,
   "old_lines": ["Meet at the station."],
   "new_lines": ["Meet at the station's east entrance.", "Bring the printed tickets."]
 }
 ```
 
-- Count lines from 1 in the original destination revision. Supply 1–128
+- Use optional zero-based `line_offset` within the targeted paragraph.
+  For raw patches spanning blocks use one-based `start_line` alone.
+  Supply 1–128
   consecutive whole lines in `old_lines`, including indentation and trailing
   spaces. Omit line endings and the file's UTF-8 signature. Use `""` for a
   blank line. Each line is limited to 4 KiB.
@@ -220,17 +270,15 @@ in the `operations` array alongside any independent task edits.
   executable markup, comments, embeds and code. The writer reparses the
   result to check that surrounding structure stays intact.
 - On a mismatch, reread the note and prepare a new preview with a fresh
-  key. A stale revision blocks the whole batch. With `best_effort`, an
+  key. A stale destination always blocks that patch. With `best_effort`, an
   exact-text mismatch skips that operation and overlapping edits skip
   both sides. Check the returned outcomes before requesting approval.
 
 ### Task placement and priority
 
-Select a direct list under a heading or a parent task. Use `heading_line`
-or `parent_line` for existing targets and `section_ref` or `parent_ref`
-for earlier operations. An update inherits its current list. If prose
-separates several candidate lists, require a specific list via a member's
-`list_member_line` or a relative anchor. With no existing list, start one
+Select a direct list with `"destination": {"kind": "list", "block_ref": "b1_group"}`.
+An update inherits its current list. A section, root or task destination
+requires an unambiguous list or a sibling anchor. With no existing list, start one
 at a safe boundary in the section's direct content before any subsection,
 or below the selected parent. Here `first` and `last` are equivalent.
 
@@ -238,7 +286,7 @@ or below the selected parent. Here `first` and `last` are equivalent.
 | --- | --- |
 | `first` | Before the first direct task. |
 | `last` | After the last direct task and its entire subtree. |
-| `before` | Immediately before the sibling at `task_line` or `task_ref`. |
+| `before` | Immediately before the sibling selected by block or operation reference. |
 | `after` | Immediately after that sibling's full subtree. |
 
 Omitting `position` appends a new or copied task and preserves an updated
@@ -251,8 +299,8 @@ first task without changing its status. Moving it after line 8 is a no-op
 because “Check tickets” already follows the entire “Pack” subtree.
 
 ```json
-{"id": "prioritize", "op": "update_task", "line": 12,
- "position": {"kind": "before", "task_line": 8}}
+{"id": "prioritize", "op": "update_task", "target": {"block_ref": "b1_tickets"},
+ "position": {"kind": "before", "block_ref": "b1_pack"}}
 ```
 
 Plan the final sibling order before changing bytes. Preserve request order
@@ -274,11 +322,10 @@ separate tasks. Use the request's idempotency key to detect retries.
 ### Heading selection and creation
 
 Keep `heading_path` for discovery. Use `get_outline` to pin the actual
-`start_line`, `level` and `parent_line`. A missing section fails by default.
+`block_ref`, `level` and `parent_line`. A missing section fails by default.
 Only `ensure_section` may create a heading. Require a literal title and
 an explicit existing parent, earlier section reference or note root.
-Reuse a unique direct child of that name. Require a line to disambiguate
-duplicates. An empty filtered task result never proves a heading is missing.
+Reuse a unique direct child of that name. For duplicates, target the desired section directly by `block_ref`. An empty filtered task result never proves a heading is missing.
 
 1. For a new section, use an explicit level if supplied. Otherwise follow
    direct siblings, including skipped levels. If there are no siblings,
@@ -296,8 +343,7 @@ duplicates. An empty filtered task result never proves a heading is missing.
 
 #### Position, move and rename sections
 
-`ensure_section` selects the parent by `parent_heading_line` (0 for the
-note root) or an earlier `section_ref`. Its optional `position` applies
+`ensure_section` takes a `root` or `section` destination. Its optional `position` applies
 only when creating a heading. An existing match stays in place.
 
 Both `ensure_section` and `move_section` use these positions among the
@@ -307,21 +353,21 @@ destination parent's direct children.
 | --- | --- |
 | `first` | After the parent's introduction and direct tasks, before its first child. |
 | `last` | After the last child's entire subtree. The default for creation and reparenting. |
-| `before` | Before the sibling identified by `heading_line` or `section_ref`. |
+| `before` | Before the sibling identified by `block_ref`, `block_id`, `content_hash` or `operation_ref`. |
 | `after` | After that sibling's entire subtree, including nested headings. |
 
 For `before` and `after`, supply exactly one anchor **inside** `position`.
 Repeated placements at the same gap preserve request order. Use a section
 operation's ID to refer to its result later in the batch.
 
-- `move_section` takes a source `heading_line` or `section_ref`. Supply just
-  a position to reorder siblings. To reparent, supply `parent_heading_line`
-  (0 for root) or `parent_section_ref`. The entire section moves with its
+- `move_section` takes a section `target`. Supply just a position to reorder
+  siblings. To reparent, supply a `root` or `section` destination.
+  The entire section moves with its
   tasks, text and descendants. Reparenting infers the destination level
   and shifts all descendant levels equally. Level changes require ATX
   headings. Cycles, H6 overflow, ambiguous levels, unsafe markup and
   unexpected changes to surrounding sections block the move.
-- `update_section` takes a source `heading_line` or `section_ref` and a new
+- `update_section` takes a section `target` and a new
   `title`. It preserves the heading level, position, body and surrounding
   whitespace. Use plain single-line ATX or Setext titles. Check references
   after renaming because links to the old heading remain unchanged.
@@ -332,11 +378,11 @@ The reference in the last operation explicitly depends on the move.
 
 ```json
 [
-  {"id": "archive", "op": "ensure_section", "parent_heading_line": 0,
-   "title": "Archive", "position": {"kind": "after", "heading_line": 4}},
-  {"id": "moved", "op": "move_section", "heading_line": 12,
-   "parent_section_ref": "archive", "position": {"kind": "first"}},
-  {"id": "renamed", "op": "update_section", "section_ref": "moved",
+  {"id": "archive", "op": "ensure_section", "destination": {"kind": "root"},
+   "title": "Archive", "position": {"kind": "after", "block_ref": "b1_projects"}},
+  {"id": "moved", "op": "move_section", "target": {"block_ref": "b1_finished"},
+   "destination": {"kind": "section", "operation_ref": "archive"}, "position": {"kind": "first"}},
+  {"id": "renamed", "op": "update_section", "target": {"operation_ref": "moved"},
    "title": "Completed projects"}
 ]
 ```
@@ -349,7 +395,7 @@ The reference in the last operation explicitly depends on the move.
   sections left empty by skipped tasks. Report each operation as planned,
   skipped with a reason, or unchanged. If nothing would change, skip the save.
 - Both modes require one coherent final document. Denied authorization, unsafe
-  paths, stale source or destination revisions, failed Sync preflight and
+  paths, revisions changed after preview, failed Sync preflight and
   failed final validation block the whole commit. Never shrink or recompute
   the approved subset during application.
 

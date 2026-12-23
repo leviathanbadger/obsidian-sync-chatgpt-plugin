@@ -229,3 +229,84 @@ impl Sources for Outline {
         )]
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::{section::ReadSection, tasks::ListTasks};
+    use obsidian_vaults::Vaults;
+    use serde_json::{from_value, json, to_value};
+    use std::{fs, sync::Arc};
+
+    #[test]
+    fn task_list_discovery_agrees_with_index_and_precise_reads() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Example");
+        fs::create_dir_all(folder.join(".obsidian")).unwrap();
+        let path = folder.join("Plan.md");
+        fs::write(
+            &path,
+            "## Tasks\nFirst\n\n- [ ] One\n\nLater\n\n- [ ] Two\n\t- [ ] Child\n- [ ] Three\n",
+        )
+        .unwrap();
+        let vaults = Arc::new(
+            Vaults::new(vec!["Example".into()])
+                .unwrap()
+                .mount(root.path())
+                .unwrap(),
+        );
+        let search = WatchedIndex::start(vaults.clone()).unwrap();
+        let vault = vaults.get("Example").unwrap();
+        let input = json!({"vault":"Example","path":"Plan.md","include_blocks":true});
+        let outline = from_value::<GetOutline>(input)
+            .unwrap()
+            .run(vault, &search)
+            .unwrap();
+        let page = blocks(
+            from_value(
+                json!({"vault":"Example","path":"Plan.md","kind":"list","offset":1,"limit":1}),
+            )
+            .unwrap(),
+            vault,
+            &search,
+        )
+        .unwrap();
+        assert_eq!(page.next_offset, Some(2));
+        let list = &page.blocks[0];
+        assert_eq!(
+            list.parent_ref.as_ref(),
+            Some(&outline.headings[0].block_ref)
+        );
+        assert!(
+            outline
+                .document_blocks
+                .iter()
+                .any(|b| b.block_ref == list.block_ref)
+        );
+        let filtered = json!({"vault":"Example","path":"Plan.md","revision":page.revision,"list_ref":list.block_ref});
+        let result = to_value(
+            from_value::<ListTasks>(filtered)
+                .unwrap()
+                .run(&search)
+                .unwrap(),
+        )
+        .unwrap();
+        let tasks = result["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 2);
+        assert_eq!(tasks[0]["line"], 8);
+        assert_eq!(tasks[1]["line"], 10);
+        let read = || {
+            from_value::<ReadSection>(
+                json!({"vault":"Example","path":"Plan.md","block_ref":tasks[0]["block_ref"]}),
+            )
+            .unwrap()
+            .run(vault, &search)
+        };
+        assert_eq!(
+            to_value(read().unwrap()).unwrap()["content"],
+            "- [ ] Two\n\t- [ ] Child\n"
+        );
+        fs::write(path, "Changed\n").unwrap();
+        assert!(read().is_err());
+    }
+}
