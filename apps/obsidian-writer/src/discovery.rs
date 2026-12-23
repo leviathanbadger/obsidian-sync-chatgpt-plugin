@@ -176,6 +176,27 @@ impl Config {
         if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
             return Err("Destination outside operator policy");
         }
+        // Check even operations that a best-effort rebase might skip.
+        for edit in &request.operations {
+            use Edit::*;
+            match edit {
+                SetProperty { key, .. }
+                | RemoveProperty { key, .. }
+                | AddPropertyValue { key, .. }
+                | RemovePropertyValue { key, .. } => self.check_property(key)?,
+                RenameProperty { key, new_key, .. } => {
+                    self.check_property(key)?;
+                    self.check_property(new_key)?;
+                }
+                AddTag { .. } | RemoveTag { .. } | RenameTag { .. } => {
+                    self.check_property("tags")?
+                }
+                AddAlias { .. } | RemoveAlias { .. } | RenameAlias { .. } => {
+                    self.check_property("aliases")?
+                }
+                _ => {}
+            }
+        }
         if !self.allow_patches
             && request
                 .operations

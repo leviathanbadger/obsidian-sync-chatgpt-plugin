@@ -244,6 +244,17 @@ an existing task to the front of its own list. The revisions are placeholders.
 
 ### Properties, tags and aliases
 
+The writer checks top-level keys against each vault's `writes.allowedProperties`
+(`allowed_properties` offline). Omission allows `aliases`, `tags`, `cssclasses`,
+`title`, `description`, `author`, `authors`, `date`, `created`, `updated`,
+`modified`, `due`, `status`, `priority`, `category`, `categories`, `project`,
+`rating`, `type` and `summary`. An explicit array replaces these defaults.
+Use `[]` to disable all property edits. Names are exact and case-sensitive.
+Use the plural built-in keys to cover their legacy singular spellings.
+Both keys of a rename require permission, as do dedicated tag and alias edits.
+CSS classes must be simple class names. Remove keys that trigger local
+automations or unwanted styling. Check `get_edit_policy` for the effective list.
+
 In the offline writer, call `get_note_properties` with `vault` and `path`.
 The optional `revision` pins the read. Check `invalid_yaml` and `warning`.
 The response includes the raw typed `properties` map, projected `aliases`

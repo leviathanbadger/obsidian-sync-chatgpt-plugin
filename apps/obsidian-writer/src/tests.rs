@@ -17,8 +17,43 @@ pub(crate) fn fixture() -> (TempDir, Config) {
     fs::write(root.join("List.md"), "## Tasks\n- [ ] Temp\n").unwrap();
     fs::write(root.join("Source.md"), "- [x] One\n\t- [ ] Two\n").unwrap();
     let path = base.path().join("policy.json");
-    fs::write(&path,json!({"vault":"sample","root":root,"state":state,"allow_offline_writes":true,"destinations":["List.md"],"sources":["Source.md"]}).to_string()).unwrap();
-    (base, Config::load(&path).unwrap())
+    let mut allowed_properties = obsidian_vaults::write_policy::default_properties();
+    allowed_properties.extend(
+        [
+            "a",
+            "absent",
+            "b",
+            "empty",
+            "field: a # b",
+            "finish_field",
+            "items",
+            "lead",
+            "notes",
+            "old",
+            "one",
+            "owner: name",
+            "refs",
+            "retired",
+            "review",
+            "start_field",
+            "state",
+            "other",
+            "important",
+            "manual",
+            "draft",
+            "locked",
+            "ready",
+            "first",
+            "second",
+            "original",
+            "backlog",
+        ]
+        .into_iter()
+        .map(String::from),
+    );
+    fs::write(&path,json!({"allowed_properties":allowed_properties,"vault":"sample","root":root,"state":state,"allow_offline_writes":true,"destinations":["List.md"],"sources":["Source.md"]}).to_string()).unwrap();
+    let cfg = Config::load(&path).unwrap();
+    (base, cfg)
 }
 
 fn blocks(cfg: &Config, path: &str) -> BlockPage {

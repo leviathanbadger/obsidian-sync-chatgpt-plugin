@@ -333,3 +333,75 @@ fn safe_merge_only_accepts_convergence_or_preserved_list_prefixes() {
         }
     }
 }
+
+#[test]
+fn property_grants_cover_both_names_dedicated_edits_and_compiled_plans() {
+    let (_base, mut cfg) = fixture();
+    cfg.allowed_properties = obsidian_vaults::write_policy::default_properties();
+    let note = "---\ntags: [task]\nalias: Old\npublish: true\n---\nBody\n";
+    for op in [
+        json!({"op":"set_property","key":"publish","value":false}),
+        json!({"op":"remove_property","key":"publish"}),
+        json!({"op":"rename_property","key":"publish","new_key":"status"}),
+        json!({"op":"rename_property","key":"tags","new_key":"plugin"}),
+        json!({"op":"add_property_value","key":"plugin","value":"x"}),
+        json!({"op":"remove_property_value","key":"plugin","value":"x"}),
+        json!({"op":"set_property","key":"Status","value":"x"}),
+    ] {
+        let mut op = op;
+        op["id"] = json!("test");
+        let mut r = plan(&cfg, note, json!([op]));
+        r.failure_policy = obsidian_edits::Policy::BestEffort;
+        assert!(matches!(cfg.compile(r), Err(e) if e.contains("Property denied")));
+    }
+    let r = plan(
+        &cfg,
+        note,
+        json!([
+            {"id":"one","op":"add_tag","tag":"done"},
+            {"id":"two","op":"add_alias","alias":"New"},
+            {"id":"three","op":"set_property","key":"cssclasses","value":["wide-note"]},
+            {"id":"four","op":"set_property","key":"status","value":"done"}
+        ]),
+    );
+    let (batch, _) = cfg.compile(r).unwrap();
+    assert!(cfg.plan(&batch).is_ok());
+    cfg.allowed_properties.clear();
+    assert!(cfg.plan(&batch).is_err());
+    for op in [
+        json!({"id":"a","op":"add_tag","tag":"task"}),
+        json!({"id":"a","op":"remove_alias","alias":"Old"}),
+        json!({"id":"a","op":"set_property","key":"tag","value":"urgent"}),
+    ] {
+        assert!(cfg.preview(plan(&cfg, note, json!([op]))).is_err());
+    }
+    cfg.allowed_properties.insert("custom".into());
+    assert!(
+        cfg.preview(plan(
+            &cfg,
+            note,
+            json!([{"id":"a","op":"set_property","key":"custom","value":5}])
+        ))
+        .is_ok()
+    );
+}
+
+#[test]
+fn cssclasses_only_accept_class_tokens() {
+    let (_base, cfg) = fixture();
+    for value in [
+        json!("a b"),
+        json!(["a", "url(x)"]),
+        json!(true),
+        json!({"name":"class"}),
+    ] {
+        assert!(
+            cfg.preview(plan(
+                &cfg,
+                "Body\n",
+                json!([{"id":"css","op":"set_property","key":"cssclasses","value":value}])
+            ))
+            .is_err()
+        );
+    }
+}

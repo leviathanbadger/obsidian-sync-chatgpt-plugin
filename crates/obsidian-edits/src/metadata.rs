@@ -177,7 +177,7 @@ fn edit_names(old: Option<&Value>, tags: bool, edit: &Change) -> Result<Option<V
 }
 
 impl Action {
-    pub(crate) fn keys(&self) -> Vec<&str> {
+    pub fn keys(&self) -> Vec<&str> {
         let mut keys = match self {
             Self::Set { key, .. } | Self::Remove { key } | Self::List { key, .. } => {
                 vec![key.as_str()]
@@ -271,6 +271,22 @@ impl Action {
                             || values.iter().map(String::len).sum::<usize>() > 4096)
                 {
                     return Err("Too many tags or oversized aliases");
+                }
+            }
+            if matches!(dest, "cssclasses" | "cssclass") && !v.is_null() {
+                let classes = v.as_array().map_or(std::slice::from_ref(&v), Vec::as_slice);
+                if classes.len() > 64
+                    || classes.iter().any(|value| {
+                        value.as_str().is_none_or(|s| {
+                            s.is_empty()
+                                || s.len() > 128
+                                || !s
+                                    .chars()
+                                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'))
+                        })
+                    })
+                {
+                    return Err("Expected up to 64 simple CSS class names");
                 }
             }
             if dest == "title" && !v.is_null() && v.as_str().is_none_or(|s| s.len() > 512) {

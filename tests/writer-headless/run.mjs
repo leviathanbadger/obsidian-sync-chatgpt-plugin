@@ -24,7 +24,7 @@ function observe() {
   write("/sync-status/Fixture.json",JSON.stringify({version:1,source:"headless",vault:"Fixture",state:"synced",
     export_revision:"a".repeat(64),last_success_at:new Date().toISOString()}));
 }
-write(policy,"vaults: [Fixture]\nheadless: [Fixture]\nwrites:\n  Fixture:\n    enabled: true\n    verificationWaitSeconds: 0\n    destinations: ['**/*.md']\n");
+write(policy,"vaults: [Fixture]\nheadless: [Fixture]\nwrites:\n  Fixture:\n    enabled: true\n    verificationWaitSeconds: 0\n    allowedProperties: [state, approved]\n    destinations: ['**/*.md']\n");
 write("/tmp/remote","## Tasks\n");
 write("/credentials/authToken","session1");
 write("/credentials/remoteVaultId","fake-id");

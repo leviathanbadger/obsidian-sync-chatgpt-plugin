@@ -80,6 +80,8 @@ redis:
 #     exclusions: ["**/Private/**"] # Overrides both lists.
 #     excludeTemplates: true # Infer from synced core and Templater settings on author pulls.
 #     headingLevels: [2, 3, 4, 5, 6]
+#     # Optional replacement for the default property list. [] disables metadata edits.
+#     allowedProperties: [tags, aliases, cssclasses, title, status, priority, due]
 #     allowPatches: false
 #     verificationWaitSeconds: 60
 #     approval:

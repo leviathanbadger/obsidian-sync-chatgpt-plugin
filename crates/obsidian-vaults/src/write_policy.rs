@@ -5,6 +5,49 @@ use std::collections::{BTreeMap, BTreeSet};
 mod pattern;
 pub use pattern::{matches_any, valid_pattern};
 
+pub fn default_properties() -> BTreeSet<String> {
+    [
+        "aliases",
+        "tags",
+        "cssclasses",
+        "title",
+        "description",
+        "author",
+        "authors",
+        "date",
+        "created",
+        "updated",
+        "modified",
+        "due",
+        "status",
+        "priority",
+        "category",
+        "categories",
+        "project",
+        "rating",
+        "type",
+        "summary",
+    ]
+    .into_iter()
+    .map(String::from)
+    .collect()
+}
+
+pub fn valid_properties(keys: &BTreeSet<String>) -> bool {
+    keys.len() <= 256
+        && keys.iter().all(|key| {
+            !key.is_empty()
+                && key.len() <= 256
+                && key.trim() == key
+                && !key.chars().any(char::is_control)
+                && !key.contains(['*', '?', '[', ']'])
+                && !matches!(
+                    key.as_str(),
+                    "alias" | "tag" | "cssclass" | "__proto__" | "constructor" | "prototype" | "<<"
+                )
+        })
+}
+
 pub fn default_exclude_templates() -> bool {
     true
 }
@@ -65,6 +108,8 @@ pub struct WritePolicy {
     pub exclude_templates: bool,
     #[serde(default)]
     pub allow_patches: bool,
+    #[serde(default = "default_properties")]
+    pub allowed_properties: BTreeSet<String>,
     #[serde(default)]
     pub verification_wait_seconds: Option<u8>,
     #[serde(default)]
@@ -96,6 +141,9 @@ pub fn validate(
             || vault.contains('/')
         {
             return Err("Write policies require a configured Headless vault");
+        }
+        if !valid_properties(&policy.allowed_properties) {
+            return Err("Use exact allowedProperties keys and plural built-in names");
         }
         if !policy.approval.valid() {
             return Err("Invalid approval queue settings");

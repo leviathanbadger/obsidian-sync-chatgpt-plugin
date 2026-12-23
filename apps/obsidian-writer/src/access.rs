@@ -32,6 +32,8 @@ pub struct PolicyReport {
     pub access: Option<Access>,
     /// Configured globally for this writer. Still requires destination access.
     pub allow_patches: bool,
+    /// Exact writable top-level keys. Both sides of a rename must be allowed.
+    pub allowed_properties: std::collections::BTreeSet<String>,
     pub heading_levels: Vec<u8>,
     pub exclude_templates: bool,
     /// Settings available in the last pull. Missing settings cannot protect custom paths.
@@ -100,6 +102,7 @@ impl Config {
                 .map(|path| self.decide(path, &templates)),
             path: query.path,
             allow_patches: self.allow_patches,
+            allowed_properties: self.allowed_properties.clone(),
             heading_levels: self.heading_levels.clone(),
             exclude_templates: self.exclude_templates,
             template_settings_found: [

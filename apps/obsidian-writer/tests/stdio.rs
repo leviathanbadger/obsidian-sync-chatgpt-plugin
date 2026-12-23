@@ -82,6 +82,8 @@ fn stdio_client_can_queue_but_cannot_approve() {
         assert_eq!(info["access"]["destination"], granted);
         assert_eq!(info["access"]["source"], granted);
         assert_eq!(info["allow_patches"], true);
+        let keys = info["allowed_properties"].as_array().unwrap();
+        assert!(keys.contains(&json!("tags")) && !keys.contains(&json!("publish")));
         assert_eq!(info["exclude_templates"], true);
         assert_eq!(info["requires_operator_approval"], true);
         assert!(info.get("root").is_none());

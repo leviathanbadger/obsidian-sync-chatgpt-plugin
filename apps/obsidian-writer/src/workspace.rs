@@ -16,6 +16,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
+fn using_defaults(properties: &BTreeSet<String>) -> bool {
+    *properties == write_policy::default_properties()
+}
+
 fn is_true(value: &bool) -> bool {
     *value
 }
@@ -53,6 +57,11 @@ pub struct Config {
     // Keep existing policy fingerprints valid while the new capability is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_patches: bool,
+    #[serde(
+        default = "write_policy::default_properties",
+        skip_serializing_if = "using_defaults"
+    )]
+    pub allowed_properties: BTreeSet<String>,
 }
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +103,7 @@ impl Deployment {
             exclude_templates: policy.exclude_templates,
             heading_levels: policy.heading_levels,
             allow_patches: policy.allow_patches,
+            allowed_properties: policy.allowed_properties,
             allow_offline_writes: false,
             headless: true,
             verification_wait_seconds: policy.verification_wait_seconds.unwrap_or(60),
@@ -135,6 +145,7 @@ impl Config {
             .canonicalize()
             .map_err(|_| "Private state directory missing")?;
         if !config.approval.valid()
+            || !write_policy::valid_properties(&config.allowed_properties)
             || config.root.starts_with(&config.state)
             || config.state.starts_with(&config.root)
             || config.vault.trim().is_empty()
@@ -222,9 +233,30 @@ impl Config {
         self.snapshot(path).map(|(s, _)| content_revision(&s))
     }
 
+    pub(crate) fn check_property(&self, key: &str) -> Result<()> {
+        let name = match key {
+            "tag" => "tags",
+            "alias" => "aliases",
+            "cssclass" => "cssclasses",
+            name => name,
+        };
+        if self.allowed_properties.contains(name) {
+            Ok(())
+        } else {
+            Err("Property denied by writer policy. Check allowed_properties in get_edit_policy")
+        }
+    }
+
     pub fn plan(&self, batch: &Batch) -> Result<Plan> {
         self.check_workspace()?;
         batch.validate()?;
+        for op in &batch.operations {
+            if let Operation::Metadata { action, .. } = op {
+                for key in action.keys() {
+                    self.check_property(key)?;
+                }
+            }
+        }
         if !self.allow_patches
             && batch
                 .operations
