@@ -192,7 +192,7 @@ pub fn check_text(text: &str) -> Result<usize> {
     {
         return Err("Expected one nonblank line of at most 4096 bytes without block IDs");
     }
-    let size = crate::images::body_text(text)?;
+    let size = crate::media::body_text(text)?;
     if size > 4096 {
         return Err("Text exceeds 4096 bytes excluding image data");
     }

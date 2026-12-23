@@ -32,6 +32,10 @@ pub struct PolicyReport {
     pub access: Option<Access>,
     /// Configured globally for this writer. Still requires destination access.
     pub allow_patches: bool,
+    /// Apply sends new and replaced raster bytes for analysis before approval.
+    pub review_images: bool,
+    /// Apply analyzes new YouTube IDs. Only this opt-in permits canonical player embeds.
+    pub review_videos: bool,
     /// Exact writable top-level keys. Both sides of a rename must be allowed.
     pub allowed_properties: std::collections::BTreeSet<String>,
     pub heading_levels: Vec<u8>,
@@ -108,6 +112,8 @@ impl Config {
                 .map(|path| self.decide(path, &templates)),
             path: query.path,
             allow_patches: self.allow_patches,
+            review_images: self.media_review.images,
+            review_videos: self.media_review.videos,
             allowed_properties: self.allowed_properties.clone(),
             heading_levels: self.heading_levels.clone(),
             exclude_templates: self.exclude_templates,
@@ -133,8 +139,10 @@ impl Config {
             restrictions: vec![
                 "One existing Markdown destination per batch. No file creation, rename or deletion.",
                 "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
-                "Protected regions, code, templates, HTML and remote embeds are off limits. Patch requires exact original lines.",
+                "Protected regions, code, templates, HTML and remote image embeds are off limits. Patch requires exact original lines.",
                 "Insert up to eight distinct existing vault PNG, JPEG, GIF or WebP files by exact root or note-relative path, or base64 image data URIs up to 16 KiB. Use ![[path.png]] or ![alt](path.png).",
+                "With review_videos, use ![](https://www.youtube.com/watch?v=VIDEO_ID) or ![](https://youtu.be/VIDEO_ID) without extra parameters. No HTML.",
+                "Review runs only on submission. Provider failures and budget limits require explicit human approval even in automatic mode.",
                 "Access is rechecked before saving. In automatic mode apply_edits authorizes publication without a human prompt.",
             ],
         })

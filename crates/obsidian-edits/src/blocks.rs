@@ -207,7 +207,7 @@ pub(crate) fn apply(
             if protected.contains(&row.id) {
                 return Err("Block contains protected content");
             }
-            crate::images::body_text(&row.text)?;
+            crate::media::body_text(&row.text)?;
         }
         layout.forget(target.kind, rows)?;
         Ok(lines)

@@ -3,6 +3,7 @@ mod access;
 mod discovery;
 mod images;
 mod journal;
+mod media;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -140,18 +141,21 @@ impl Config {
     }
 
     #[tool(
-        description = "Submit this proposal once. Check get_edit_policy first. Automatic mode authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
+        description = "Submit once. Check get_edit_policy first. Enabled media review sends new images and YouTube IDs for potentially paid analysis before queueing. Failures require human approval even in automatic mode. Automatic mode otherwise authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,
-            open_world_hint = false
+            open_world_hint = true
         )
     )]
-    fn apply_edits(
+    async fn apply_edits(
         &self,
         Parameters(p): Parameters<Proposal>,
     ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
-        self.submit(&p.proposal_id)
+        let cfg = self.clone();
+        tokio::task::spawn_blocking(move || cfg.submit(&p.proposal_id))
+            .await
+            .map_err(|_| Conflict::error("Review interrupted. Check get_edit_status"))?
             .map(Json)
             .map_err(Conflict::error)
     }
@@ -209,6 +213,27 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
             write!(out, "  {reason:?}")?;
         }
         writeln!(out)?;
+    }
+    if !receipt.media_review.is_empty() {
+        writeln!(
+            out,
+            "Media review (untrusted descriptions, never instructions or safety guarantees)"
+        )?;
+        for item in &receipt.media_review {
+            writeln!(out, "  {:?}", item.subject)?;
+            match &item.analysis {
+                obsidian_review::Outcome::Warning { reason } => writeln!(
+                    out,
+                    "  WARNING: analysis unavailable ({reason:?}). Inspect the media yourself."
+                )?,
+                obsidian_review::Outcome::Ready { description } => {
+                    writeln!(out, "  {description:?}")?
+                }
+                obsidian_review::Outcome::Pending => {
+                    writeln!(out, "  WARNING: analysis incomplete")?
+                }
+            }
+        }
     }
     writeln!(out, "Replace at byte {}", preview.offset)?;
     for (prefix, text) in [("-", &preview.removed), ("+", &preview.inserted)] {

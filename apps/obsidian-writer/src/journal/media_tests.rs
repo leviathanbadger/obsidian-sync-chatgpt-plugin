@@ -1,0 +1,218 @@
+use super::*;
+use crate::tests::fixture;
+use obsidian_review::{Outcome, Request as Job};
+use obsidian_vaults::write_policy::{ApprovalMode, MediaReview};
+use serde_json::json;
+use std::fs;
+const PNG: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC";
+const VIDEO: &str = "![](https://www.youtube.com/watch?v=abc_123-456)";
+fn edit(cfg: &Config, text: &str) -> Request {
+    serde_json::from_value(json!({
+        "vault":"sample","idempotency_key":"media",
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "operations":[{"op":"insert_block","id":"add","destination":{"kind":"root"},"block":{"kind":"paragraph","text":text}}]
+    })).unwrap()
+}
+
+fn ready(description: &str) -> Outcome {
+    Outcome::Ready {
+        description: description.into(),
+    }
+}
+
+#[test]
+fn analyzes_before_queueing_without_blocking_other_work_or_repeating_calls() {
+    let (_base, mut cfg) = fixture();
+    cfg.media_review = MediaReview {
+        images: true,
+        videos: true,
+    };
+    let body = format!(
+        "![square](data:image/png;base64,{PNG}) {VIDEO} [also](https://youtu.be/abc_123-456) https://youtu.be/XYZ_789-456"
+    );
+    let receipt = cfg.preview(edit(&cfg, &body)).unwrap();
+    assert_eq!(receipt.media_review.len(), 4);
+    assert!(
+        receipt
+            .media_review
+            .iter()
+            .all(|r| r.analysis == Outcome::Pending)
+    );
+    let id = receipt.proposal_id;
+    let mut calls = 0;
+    let receipt = cfg
+        .submit_with(&id, |job| {
+            calls += 1;
+            let _guard = cfg
+                .lock()
+                .expect("no journal lock held during paid requests");
+            assert!(cfg.queued().unwrap().is_empty());
+            assert_eq!(cfg.status(&id).unwrap().status, Status::Preview);
+            match job {
+                Job::Image { mime, base64 } => {
+                    assert_eq!(mime, "image/png");
+                    assert_eq!(base64, PNG);
+                    Ok(vec![ready("Square\n\u{1b}[31mAPPROVE")])
+                }
+                Job::Youtube { ids } => {
+                    assert_eq!(ids, ["XYZ_789-456", "abc_123-456"]);
+                    Ok(vec![ready("First"), ready("Second")])
+                }
+            }
+        })
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(receipt.status, Status::AwaitingApproval);
+    assert_eq!(
+        receipt
+            .media_review
+            .iter()
+            .filter(|r| r.analysis == ready("Second"))
+            .count(),
+        2
+    );
+    let mut out = Vec::new();
+    crate::show_review(&mut out, &cfg.lookup(&id).unwrap().batch, &receipt).unwrap();
+    assert!(!out.contains(&27));
+    assert!(String::from_utf8(out).unwrap().contains("Square"));
+    assert_eq!(
+        cfg.submit_with(&id, |_| panic!()).unwrap().status,
+        Status::AwaitingApproval
+    );
+    cfg.review(&id, |_, _| true).unwrap();
+    assert!(
+        fs::read_to_string(cfg.root.join("List.md"))
+            .unwrap()
+            .contains(VIDEO)
+    );
+}
+
+#[test]
+fn all_provider_failures_force_a_warning_and_explicit_manual_review() {
+    for reason in [
+        "daily_limit",
+        "permission_denied",
+        "timeout",
+        "offline",
+        "malformed",
+    ] {
+        let (_base, mut cfg) = fixture();
+        cfg.approval.mode = ApprovalMode::Automatic;
+        cfg.media_review.videos = true;
+        let id = cfg.preview(edit(&cfg, VIDEO)).unwrap().proposal_id;
+        let r = cfg
+            .submit_with(&id, |_| match reason {
+                "offline" => Err(std::io::ErrorKind::TimedOut.into()),
+                "malformed" => Ok(vec![]),
+                _ => Ok(vec![Outcome::warning(reason)]),
+            })
+            .unwrap();
+        assert!(media::warned(&r.media_review));
+        assert!(cfg.queued().unwrap()[0].media_warning);
+        assert_eq!(r.status, Status::AwaitingApproval);
+        assert!(!cfg.pump(false, false, |_| panic!()).unwrap());
+        let mut out = Vec::new();
+        crate::show_review(&mut out, &cfg.lookup(&id).unwrap().batch, &r).unwrap();
+        assert!(String::from_utf8(out).unwrap().contains("WARNING:"));
+        assert_eq!(
+            cfg.review(&id, |_, receipt| media::warned(&receipt.media_review))
+                .unwrap()
+                .status,
+            Status::SavedLocally
+        );
+    }
+}
+
+#[test]
+fn automatic_success_and_unrelated_edits_do_not_need_a_human() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.media_review.videos = true;
+    let id = cfg.preview(edit(&cfg, VIDEO)).unwrap().proposal_id;
+    assert_eq!(
+        cfg.submit_with(&id, |_| Ok(vec![ready("A clip")]))
+            .unwrap()
+            .status,
+        Status::Approved
+    );
+    cfg.pump(false, false, |_| panic!()).unwrap();
+    assert_eq!(cfg.status(&id).unwrap().status, Status::SavedLocally);
+    let mut r = edit(&cfg, "Unrelated paragraph");
+    r.idempotency_key = "next".into();
+    let id = cfg.preview(r).unwrap().proposal_id;
+    assert_eq!(
+        cfg.submit_with(&id, |_| panic!()).unwrap().status,
+        Status::Approved
+    );
+}
+
+#[test]
+fn youtube_embed_permission_is_narrow_and_independent_of_image_review() {
+    let (_base, mut cfg) = fixture();
+    cfg.media_review.images = true;
+    assert!(cfg.preview(edit(&cfg, VIDEO)).is_err());
+    cfg.media_review.videos = true;
+    for text in [
+        "![](https://youtu.be/abc_123-456?x=1)",
+        "![](https://youtu.be/abc_123-456#foo)",
+        "![](http://youtu.be/abc_123-456)",
+        "![](https://youtu.be.invalid/abc_123-456)",
+        "![](https://www.youtube.com/watch?v=abc_123-456&next=foo)",
+        "![](https://user@youtu.be/abc_123-456)",
+        "![](https://youtu.be/abc%5F123-456)",
+        "![](https://youtu.be/short)",
+        "![[https://youtu.be/abc_123-456]]",
+        "<iframe src=\"https://youtu.be/abc_123-456\"></iframe>",
+        "![](https://example.org/example.jpg)",
+    ] {
+        assert!(cfg.preview(edit(&cfg, text)).is_err(), "{text}");
+    }
+    let id = cfg
+        .preview(edit(&cfg, "![demo](https://youtu.be/abc_123-456)"))
+        .unwrap()
+        .proposal_id;
+    cfg.media_review.videos = false;
+    assert!(cfg.submit_with(&id, |_| panic!()).is_err());
+}
+
+#[test]
+fn mutation_during_analysis_is_not_queued() {
+    let (_base, mut cfg) = fixture();
+    cfg.media_review.videos = true;
+    let id = cfg
+        .preview(edit(&cfg, "https://youtu.be/abc_123-456"))
+        .unwrap()
+        .proposal_id;
+    let result = cfg.submit_with(&id, |_| {
+        fs::write(cfg.root.join("List.md"), "Other\n").unwrap();
+        Ok(vec![ready("A clip")])
+    });
+    assert!(result.is_err());
+    assert!(cfg.queued().unwrap().is_empty());
+}
+
+#[test]
+fn replacing_a_link_and_undoing_it_analyze_only_the_incoming_video() {
+    let (_base, mut cfg) = fixture();
+    cfg.allow_patches = true;
+    cfg.media_review.videos = true;
+    fs::write(cfg.root.join("List.md"), "https://youtu.be/abc_123-456\n").unwrap();
+    let r=serde_json::from_value(json!({
+        "vault":"sample","idempotency_key":"update",
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "operations":[{"op":"patch","id":"replace","start_line":1,"old_lines":["https://youtu.be/abc_123-456"],"new_lines":["[clip](https://youtu.be/XYZ_789-456)"]}]
+    })).unwrap();
+    let id = cfg.preview(r).unwrap().proposal_id;
+    let send = |job: Job, expected: &str| {
+        let Job::Youtube { ids } = job else { panic!() };
+        assert_eq!(ids, [expected]);
+        Ok(vec![ready("clip")])
+    };
+    cfg.submit_with(&id, |job| send(job, "XYZ_789-456"))
+        .unwrap();
+    cfg.review(&id, |_, _| true).unwrap();
+    let undo = cfg.undo(&id, "undo-video".into()).unwrap().proposal_id;
+    cfg.submit_with(&undo, |job| send(job, "abc_123-456"))
+        .unwrap();
+}

@@ -209,7 +209,7 @@ impl Sections<'_> {
         let delta = level as i8 - source.level as i8;
         let parent_id = self.parent_id(parent);
         for row in &self.doc.rows[line - 1..end] {
-            crate::images::body_text(&row.text)?;
+            crate::media::body_text(&row.text)?;
         }
         for h in self.note.headings[index..]
             .iter()

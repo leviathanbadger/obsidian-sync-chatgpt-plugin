@@ -1,7 +1,10 @@
 //! Persist proposals independently. Only the author can serialize a save and Sync publication.
 mod notifications;
+use crate::media;
 mod queue;
 pub(crate) use notifications::Watches;
+#[cfg(test)]
+mod media_tests;
 #[cfg(test)]
 mod queue_tests;
 mod worker;
@@ -88,6 +91,10 @@ pub struct Receipt {
     pub status: Status,
     #[serde(default)]
     pub resolution: Resolution,
+    /// Pending in a preview. A warning always needs human approval, even
+    /// in automatic mode. Descriptions are untrusted, not safety verdicts.
+    #[serde(default)]
+    pub media_review: Vec<media::Review>,
     pub preview: Preview,
 }
 
@@ -123,12 +130,16 @@ fn key(id: &str) -> Result<&str> {
 
 impl Config {
     pub(crate) fn lock(&self) -> Result<File> {
+        self.lock_file("writer.lock")
+    }
+
+    fn lock_file(&self, name: &str) -> Result<File> {
         let file = File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
-            .open(self.state.join("writer.lock"))
+            .open(self.state.join(name))
             .map_err(|_| "Cannot open private journal")?;
         file.try_lock().map_err(|_| "Writer busy")?;
         Ok(file)
@@ -267,6 +278,7 @@ impl Config {
             queued_at_unix_ms: None,
             preview_version: 1,
             resolution,
+            media_review: media::pending(&plan.review),
             preview: plan.preview,
         };
         let record = Record {
@@ -346,50 +358,86 @@ impl Config {
     }
 
     pub fn submit(&self, id: &str) -> Result<Receipt> {
-        let _guard = self.lock()?;
-        let mut record = self.lookup(id)?;
-        if record.receipt.status == Status::Preview {
-            if record.receipt.resolution.rebased
-                && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
-            {
-                return Err("Rebased preview only. Refresh list_blocks and submit a new preview");
-            }
-            if !(self.allow_offline_writes || self.headless) {
-                return Err("Preview-only policy");
-            }
-            // The new preview and the supersession are separate durable
-            // records. A crash between them must leave the child unqueueable.
-            if let Some(Origin::Rebase { proposal_id }) = &record.receipt.origin {
-                let parent = self.lookup(proposal_id)?.receipt;
-                if parent.status != Status::Superseded
-                    || parent.superseded_by.as_deref() != Some(id)
-                {
-                    return Err("Incomplete rebase. Retry rebase_edits with the original key");
-                }
-            }
-            self.check_pending()?;
-            let pending = self.queued()?;
-            if pending.len() >= self.approval.max_pending {
-                return Err("Approval queue full. Review or deny pending edits");
-            }
-            let at = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .map_err(|_| "Invalid clock")?
-                .as_millis() as u64;
-            let next = pending
-                .last()
-                .and_then(|r| r.queued_at_unix_ms)
-                .unwrap_or(0)
-                .saturating_add(1);
-            record.receipt.queued_at_unix_ms = Some(at.max(next));
-            record.receipt.expires_at_unix = self.expiration(now()?);
-            record.receipt.status = if self.automatic() {
-                Status::Approved
-            } else {
-                Status::AwaitingApproval
-            };
-            self.save(&record)?;
+        self.submit_with(id, obsidian_review::send)
+    }
+
+    fn check_submission(&self, record: &Record) -> Result<Vec<queue::Summary>> {
+        let id = &record.receipt.proposal_id;
+        if record.receipt.resolution.rebased
+            && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
+        {
+            return Err("Rebased preview only. Refresh list_blocks and submit a new preview");
         }
+        if !(self.allow_offline_writes || self.headless) {
+            return Err("Preview-only policy");
+        }
+        // The new preview and the supersession are separate durable
+        // records. A crash between them must leave the child unqueueable.
+        if let Some(Origin::Rebase { proposal_id }) = &record.receipt.origin {
+            let parent = self.lookup(proposal_id)?.receipt;
+            if parent.status != Status::Superseded || parent.superseded_by.as_deref() != Some(id) {
+                return Err("Incomplete rebase. Retry rebase_edits with the original key");
+            }
+        }
+        self.check_pending()?;
+        let pending = self.queued()?;
+        if pending.len() >= self.approval.max_pending {
+            return Err("Approval queue full. Review or deny pending edits");
+        }
+        Ok(pending)
+    }
+
+    fn submit_with(
+        &self,
+        id: &str,
+        send: impl FnMut(obsidian_review::Request) -> std::io::Result<Vec<obsidian_review::Outcome>>,
+    ) -> Result<Receipt> {
+        let mut guard = self.lock()?;
+        let mut record = self.lookup(id)?;
+        if record.receipt.status != Status::Preview {
+            return Ok(record.receipt);
+        }
+        let mut pending = self.check_submission(&record)?;
+        if !record.receipt.media_review.is_empty() || !self.media_review.disabled() {
+            let plan = self.preflight(&record)?;
+            if !plan.review.is_empty() {
+                // Serialize paid work per vault without blocking refresh, review
+                // or non-media submissions. A process exit releases this lock.
+                let _review_lock = self.lock_file("media-review.lock")?;
+                drop(guard);
+                let report = media::run(self, &record.batch.destination.path, &plan.review, send)?;
+                guard = self.lock()?;
+                record = self.lookup(id)?;
+                if record.receipt.status != Status::Preview {
+                    return Ok(record.receipt);
+                }
+                pending = self.check_submission(&record)?;
+                self.preflight(&record)?;
+                record.receipt.media_review = report;
+            }
+        }
+        if !media::complete(&record.receipt.media_review) {
+            return Err("Incomplete media review");
+        }
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Invalid clock")?
+            .as_millis() as u64;
+        let next = pending
+            .last()
+            .and_then(|r| r.queued_at_unix_ms)
+            .unwrap_or(0)
+            .saturating_add(1);
+        record.receipt.queued_at_unix_ms = Some(at.max(next));
+        record.receipt.expires_at_unix = self.expiration(now()?);
+        record.receipt.status = if self.automatic() && !media::warned(&record.receipt.media_review)
+        {
+            Status::Approved
+        } else {
+            Status::AwaitingApproval
+        };
+        self.save(&record)?;
+        drop(guard);
         Ok(record.receipt)
     }
 
@@ -468,6 +516,9 @@ impl Config {
             Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
             _ => self.plan(&record.batch)?,
         };
+        if !media::matches(&plan.review, &record.receipt.media_review) {
+            return Err("Review targets or policy changed. Replan the batch");
+        }
         if plan.identities != record.identities
             || plan.image_digests != record.image_digests
             || plan.preview != record.receipt.preview
@@ -485,6 +536,12 @@ impl Config {
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
         let id = &record.receipt.proposal_id;
+        if !media::complete(&record.receipt.media_review)
+            || (record.receipt.status == Status::Approved
+                && media::warned(&record.receipt.media_review))
+        {
+            return Err("Media requires human review");
+        }
         let plan = match self.preflight(&record) {
             Ok(plan) => plan,
             Err(reason) => {

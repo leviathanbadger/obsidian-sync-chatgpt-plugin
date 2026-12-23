@@ -6,7 +6,18 @@ use pulldown_cmark::{Event, Options, Parser, Tag};
 use std::collections::BTreeMap;
 
 const MAX_DATA: usize = 16 * 1024;
-const INVALID: &str = "Use an existing vault raster image or a base64 image data URI up to 16 KiB";
+const INVALID: &str = "Use an existing vault raster, base64 image data URI up to 16 KiB, or an exact HTTPS YouTube embed with video review enabled";
+
+fn youtube(target: &str) -> Option<&str> {
+    let id = target
+        .strip_prefix("https://www.youtube.com/watch?v=")
+        .or_else(|| target.strip_prefix("https://youtu.be/"))?;
+    (id.len() == 11
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-')))
+    .then_some(id)
+}
 
 pub fn literal(raw: &str, target: &str) -> bool {
     if target.is_empty()
@@ -37,6 +48,9 @@ pub fn literal(raw: &str, target: &str) -> bool {
     };
     if label.contains(['[', ']', '|']) || inert(label).is_err() {
         return false;
+    }
+    if !wiki && youtube(target).is_some() {
+        return true;
     }
     if let Some(data) = target.strip_prefix("data:") {
         return !wiki
@@ -85,24 +99,57 @@ pub fn body_text(text: &str) -> Result<usize> {
     Ok(size)
 }
 
-#[derive(Default)]
-pub struct Images(BTreeMap<(usize, String), usize>);
+/// Provider-neutral edit detection. Never pass arbitrary video URLs to a provider.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Media {
+    Image(String),
+    Youtube { id: String, embedded: bool },
+}
 
-impl Images {
+#[derive(Default)]
+pub struct Changes(BTreeMap<(usize, Media), usize>);
+
+impl Changes {
     pub fn capture(input: &Input, stable_ids: bool) -> Self {
-        let mut images = Self::default();
-        for image in &input.note.images {
-            let id = if stable_ids {
-                input.doc.id(image.lines.start)
+        let mut changes = Self::default();
+        let row = |line| if stable_ids { input.doc.id(line) } else { 0 };
+        let mut embeds = BTreeMap::new();
+        for link in input.note.links.iter().filter(|link| link.embed) {
+            let key = if link.image_index.is_some() {
+                Media::Image(link.target.to_string())
+            } else if let Some(id) = youtube(&link.target) {
+                *embeds.entry((link.lines.start, id)).or_insert(0usize) += 1;
+                Media::Youtube {
+                    id: id.into(),
+                    embedded: true,
+                }
             } else {
-                0
+                continue;
             };
-            *images.0.entry((id, image.target.to_string())).or_default() += 1;
+            *changes.0.entry((row(link.lines.start), key)).or_default() += 1;
         }
-        images
+        for video in &input.note.videos {
+            let id = video.id.id();
+            if let Some(n) = embeds.get_mut(&(video.lines.start, id))
+                && *n > 0
+            {
+                *n -= 1;
+                continue;
+            }
+            let key = Media::Youtube {
+                id: id.into(),
+                embedded: false,
+            };
+            *changes.0.entry((row(video.lines.start), key)).or_default() += 1;
+        }
+        changes
     }
 
-    pub fn verify(&self, after: Self, mut validate: impl FnMut(&str) -> Result<()>) -> Result<()> {
+    pub fn verify(
+        &self,
+        after: Self,
+        mut validate: impl FnMut(&Media) -> Result<()>,
+    ) -> Result<()> {
         for (key, count) in after.0 {
             if count > self.0.get(&key).copied().unwrap_or(0) {
                 validate(&key.1)?;

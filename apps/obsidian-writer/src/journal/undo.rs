@@ -25,6 +25,7 @@ impl Config {
             before: current,
             after: original,
             image_digests: images.digests,
+            review: images.review,
             identities: BTreeMap::from([(saved.batch.destination.path.clone(), identity)]),
             preview: Preview {
                 before_revision: diff.after_revision.clone(),
@@ -79,6 +80,7 @@ impl Config {
                 proposal_id: id.into(),
             }),
             status: Status::Preview,
+            media_review: crate::media::pending(&plan.review),
             expires_at_unix: self.preview_expiry()?,
             queued_at_unix_ms: None,
             preview_version: 1,

@@ -37,6 +37,10 @@ pub struct Config {
     // own expiry and manual submissions never become automatic.
     #[serde(default, skip_serializing)]
     pub approval: write_policy::Approval,
+    // Changing review policy must not strand unrelated historical receipts.
+    // The media manifest is recomputed at submission, rebase and save.
+    #[serde(default, skip_serializing)]
+    pub media_review: write_policy::MediaReview,
     pub vault: String,
     pub root: PathBuf,
     pub state: PathBuf,
@@ -68,6 +72,7 @@ pub struct Config {
 pub struct Identity(u64, u64);
 
 pub struct Plan {
+    pub review: crate::media::Manifest,
     pub before: String,
     pub after: String,
     pub identities: BTreeMap<String, Identity>,
@@ -98,6 +103,7 @@ impl Deployment {
             root: "/private/replica".into(),
             state: "/private/journal".into(),
             approval: policy.approval,
+            media_review: policy.media_review,
             destinations: policy.destinations,
             sources: policy.sources,
             exclusions: policy.exclusions,
@@ -287,7 +293,7 @@ impl Config {
         identities.insert(path.clone(), identity);
         let mut images = crate::images::Verifier::default();
         let (preview, after) =
-            batch.plan_with_images(&before, &inputs, &self.heading_levels, |target| {
+            batch.plan_with_media(&before, &inputs, &self.heading_levels, |target| {
                 images.check(self, path, target)
             })?;
         Ok(Plan {
@@ -295,6 +301,7 @@ impl Config {
             after,
             identities,
             image_digests: images.digests,
+            review: images.review,
             preview,
         })
     }

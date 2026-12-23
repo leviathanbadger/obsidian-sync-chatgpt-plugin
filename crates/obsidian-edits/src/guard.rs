@@ -67,7 +67,7 @@ pub fn validate_restore(
     before: &str,
     after: &str,
     property: impl Fn(&str) -> Result<()>,
-    validate: impl FnMut(&str) -> Result<()>,
+    validate: impl FnMut(&crate::Media) -> Result<()>,
 ) -> Result<()> {
     let old = Input::parse(before)?;
     let new = Input::parse(after)?;
@@ -80,8 +80,8 @@ pub fn validate_restore(
     {
         return Err(DENIED);
     }
-    crate::images::Images::capture(&old, false)
-        .verify(crate::images::Images::capture(&new, false), validate)?;
+    crate::media::Changes::capture(&old, false)
+        .verify(crate::media::Changes::capture(&new, false), validate)?;
     crate::metadata::validate_restore(
         &old.note.frontmatter.properties,
         &new.note.frontmatter.properties,
@@ -126,13 +126,15 @@ fn scan(
     for (event, span) in Parser::new_ext(markdown, options).into_offset_iter() {
         match event {
             Event::Start(Tag::Image { dest_url, .. })
-                if crate::images::literal(&markdown[span.clone()], &dest_url)
+                if crate::media::literal(&markdown[span.clone()], &dest_url)
                     && note
-                        .images
-                        .binary_search_by_key(&(body + span.start), |i| i.source.start)
+                        .links
+                        .binary_search_by_key(&(body + span.start), |link| link.source.start)
                         .is_ok_and(|i| {
-                            note.images[i].source.end == body + span.end
-                                && note.images[i].target.as_ref() == dest_url.as_ref()
+                            let link = &note.links[i];
+                            link.embed
+                                && link.source.end == body + span.end
+                                && link.target.as_ref() == dest_url.as_ref()
                         }) =>
             {
                 *allowed_images
@@ -180,7 +182,7 @@ fn scan(
             || row.text.contains('`')
             || (row.text.contains(':')
                 && crate::document::active_scheme(&row.text)
-                && crate::images::body_text(&row.text).is_err())
+                && crate::media::body_text(&row.text).is_err())
         {
             ids.insert(row.id);
         }

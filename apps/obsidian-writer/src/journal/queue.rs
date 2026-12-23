@@ -37,6 +37,8 @@ pub struct QueuePage {
 
 #[derive(Serialize, JsonSchema)]
 pub struct Summary {
+    /// At least one media item could not be analyzed and needs human inspection.
+    pub media_warning: bool,
     pub proposal_id: String,
     pub path: String,
     pub status: Status,
@@ -88,6 +90,7 @@ impl Config {
             let r = record.receipt;
             if r.status.pending() {
                 items.push(Summary {
+                    media_warning: media::warned(&r.media_review),
                     proposal_id: r.proposal_id,
                     path: record.batch.destination.path,
                     status: r.status,
@@ -131,6 +134,9 @@ impl Config {
         }
         let (batch, resolution) = self.compile(request.clone())?;
         let plan = self.plan(&batch)?;
+        if !media::matches(&plan.review, &record.receipt.media_review) {
+            return Err("Review targets changed. Replan the batch");
+        }
         if plan.identities != record.identities || plan.image_digests != record.image_digests {
             return Err("Input identity changed");
         }
