@@ -55,7 +55,6 @@ vaults:
       claimName: example-reader
     writes:
       enabled: true
-      tunnel: false
       claimName: example-author
       destinations: ["Plans.md", "Daily Notes/*.md"]
       sources: ["Archive/**/*.md"]
@@ -85,7 +84,6 @@ headless: [Example]
 writes:
   Example:
     enabled: true
-    tunnel: false
     destinations: ["Plans.md", "Daily Notes/*.md"]
     sources: ["Archive/**/*.md"]
     exclusions: ["**/Private/**"]
@@ -167,8 +165,11 @@ schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`,
 
 ## Tunnel access
 
-Enable `writes.tunnel: true` only on the intended `vaults` entries in
-`values.local.yaml`. It defaults to false and requires `writes.enabled: true`.
+`writes.enabled: true` starts the author and exposes the planner for that
+vault through the private tunnel on deployment. Writes are off by default.
+**Upgrading** from the two-switch configuration exposes previously local-only
+enabled writers too. Remove the obsolete `writes.tunnel` field (either value
+is rejected) and disable writes on any vault you do not want to expose.
 This admits **every caller of the private tunnel** to the same planner,
 including its shared queue, proposal diffs, note content and media review.
 There is no per-agent ownership. Keep the tunnel restricted to trusted users.
@@ -190,9 +191,9 @@ On the first upgrade from a worker without writer support, run
 changes trigger the normal worker reload. Check `python -I -B tools/tunnel_service.py status`
 and [refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With
 event diagnostics enabled, look for nine planner tools in the latest
-complete discovery receipt. To revoke access, set `tunnel: false` and
-redeploy. Review pending work separately. Revocation does not cancel
-submitted proposals or stop an automatic worker.
+complete discovery receipt. To revoke access, set `writes.enabled: false` and
+redeploy. This stops the writer too. Review pending work before disabling
+it. The persistent queue can resume when writes are enabled again.
 
 The [Windows bridge](../tools/writer_bridge.py) uses the signed-in user's
 Docker Desktop kubeconfig for a fixed `kubectl exec -i` into a planner.

@@ -366,7 +366,6 @@ async fn main() -> obsidian_edits::Result<()> {
                 let mode = cfg.approval.mode.name();
                 let expected = format!("{}:{mode}", obsidian_vaults::content_revision(&cfg.vault));
                 if !cfg.headless
-                    || !cfg.tunnel
                     || binding != &expected
                     || std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("planner")
                     || std::env::var("OBSIDIAN_WRITER_TUNNEL").as_deref() != Ok(expected.as_str())

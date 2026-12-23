@@ -10,7 +10,7 @@ defaults to [manual approval](docs/headless-writer.md#approval-queue) and
 supports [conditional approvals and moderation](docs/headless-writer.md#conditional-approval)
 as well as [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
 The [private tunnel can expose nine planner tools](docs/headless-writer.md#tunnel-access)
-with a separate opt-in for each writable vault.
+for every vault with `writes.enabled: true`.
 The reader indexes local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
@@ -1787,7 +1787,7 @@ and scale Deployments in `default`, including to zero.
 The optional [writer bridge](docs/headless-writer.md#tunnel-access) runs in
 the Windows launcher, outside Docker's Gateway and its secret scanning.
 It leaves the HTTP reader and Kubernetes tool allowlist unchanged.
-With `writes.tunnel: true`, every authorized tunnel caller can submit
+With `writes.enabled: true`, every authorized tunnel caller can submit
 proposals for that vault. **Automatic approval permits unattended publication.**
 
 ### Automatic startup on Windows

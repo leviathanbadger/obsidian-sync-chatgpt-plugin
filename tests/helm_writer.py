@@ -68,7 +68,7 @@ def main():
                   "videoMetadata": ["youtube"],
                   "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
                   "headless": {"secretName": release, "claimName": release + "-reader"},
-                  "writes": {"enabled": True, "tunnel": True, "claimName": release + "-author",
+                  "writes": {"enabled": True, "claimName": release + "-author",
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],

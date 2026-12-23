@@ -157,10 +157,8 @@
             "required": ["enabled"],
             "if": { "properties": { "enabled": { "const": true } } },
             "then": { "required": ["claimName", "destinations"] },
-            "else": { "properties": { "tunnel": { "const": false } } },
             "properties": {
               "enabled": { "type": "boolean" },
-              "tunnel": { "type": "boolean", "default": false },
               "claimName": { "type": "string", "pattern": "^[a-z0-9][-a-z0-9]*[a-z0-9]$" },
               "destinations": { "type": "array", "uniqueItems": true, "minItems": 1,
                 "items": { "type": "string", "minLength": 1, "maxLength": 4096 } },

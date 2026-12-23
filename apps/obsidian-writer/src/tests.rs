@@ -291,7 +291,6 @@ fn expired_and_interrupted_requests_cannot_be_applied() {
 fn tunnel_planner_excludes_recovery_and_superseding_tools() {
     let (_dir, mut cfg) = fixture();
     let policy = cfg.policy();
-    cfg.tunnel = true;
     cfg.tunnel_session = true;
     assert_eq!(cfg.policy(), policy);
     let tools = cfg.exposed_tools().list_all();

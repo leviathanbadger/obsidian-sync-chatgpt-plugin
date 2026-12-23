@@ -74,7 +74,7 @@ redis:
 # Requires authToken and a new private PVC. Manual approval is the default.
 #   writes:
 #     enabled: false
-#     tunnel: false  # Allow tunnel proposals, including automatic publication if configured.
+#     # Enabling writes also exposes planner tools through the private tunnel.
 #     claimName: obsidian-example-author
 #     destinations: ["Plans.md", "Daily Notes/*.md"]
 #     sources: ["Archive/**/*.md"] # Extra read-only inputs. Destinations already qualify.
