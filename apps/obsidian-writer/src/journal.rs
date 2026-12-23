@@ -1,6 +1,8 @@
 //! Private offline journal. Only terminal review can transition a queued
 //! proposal to a saved edit. Preserve the semantic request for fresh previews.
 mod conflict;
+mod recovery;
+mod undo;
 use crate::workspace::{Config, Identity, read};
 pub use conflict::Conflict;
 use obsidian_edits::{
@@ -39,6 +41,7 @@ pub enum Status {
     Expired,
     Superseded,
     RecoveryRequired,
+    OriginalIntact,
     SavedLocally,
 }
 
@@ -46,6 +49,7 @@ pub enum Status {
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
     Rebase { proposal_id: String },
+    Undo { proposal_id: String },
 }
 
 #[derive(Serialize, Deserialize, JsonSchema)]
@@ -155,7 +159,10 @@ impl Config {
             .ok_or("Original semantic request unavailable. Rediscover and preview")?;
         request.idempotency_key = new_key;
         let next = self.propose(request, Some(&original))?;
-        if original.receipt.status != Status::Superseded {
+        if matches!(
+            original.receipt.status,
+            Status::Preview | Status::Expired | Status::AwaitingApproval
+        ) {
             original.receipt.status = Status::Superseded;
             self.save(&original)?;
         }
@@ -281,34 +288,21 @@ impl Config {
             if !self.allow_offline_writes {
                 return Err("Preview-only policy");
             }
-            self.check_pending()?;
+            self.check_pending(None)?;
             record.receipt.status = Status::AwaitingApproval;
             self.save(&record)?;
         }
         Ok(record.receipt)
     }
 
-    fn check_pending(&self) -> Result<()> {
-        for entry in self
-            .state
-            .read_dir()
-            .map_err(|_| "Cannot inspect private journal")?
-        {
-            let name = entry.map_err(|_| "Cannot inspect journal")?.file_name();
-            let Some(key) = name
-                .to_str()
-                .and_then(|s| s.strip_prefix("request-"))
-                .and_then(|s| s.strip_suffix(".json"))
-            else {
-                continue;
-            };
-            match self.load_record(key)?.receipt.status {
-                Status::RecoveryRequired => return Err("Reconcile interrupted save first"),
-                Status::AwaitingApproval => return Err("Another proposal awaits review"),
-                _ => {}
+    fn check_pending(&self, approval: Option<&str>) -> Result<()> {
+        self.each_record(|record| match record.receipt.status {
+            Status::RecoveryRequired => Err("Reconcile interrupted save first"),
+            Status::AwaitingApproval if approval != Some(&record.receipt.proposal_id) => {
+                Err("Another proposal awaits review")
             }
-        }
-        Ok(())
+            _ => Ok(()),
+        })
     }
 
     pub fn review(
@@ -326,7 +320,11 @@ impl Config {
             self.save(&record)?;
             return Ok(record.receipt);
         }
-        let plan = self.plan(&record.batch)?;
+        self.check_pending(Some(id))?;
+        let plan = match &record.receipt.origin {
+            Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
+            _ => self.plan(&record.batch)?,
+        };
         if plan.identities != record.identities || plan.preview != record.receipt.preview {
             return Err("Input identity or proposed edit changed");
         }
@@ -358,7 +356,7 @@ impl Config {
             return Err("Verification failed. Check backup");
         }
         drop(file);
-        if self.revision(path)? != plan.preview.after_revision {
+        if self.checked_destination(&record)?.0 != plan.after {
             return Err("Destination changed. Check backup");
         }
         record.receipt.status = Status::SavedLocally;

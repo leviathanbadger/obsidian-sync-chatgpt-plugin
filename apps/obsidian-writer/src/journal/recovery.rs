@@ -1,0 +1,124 @@
+//! Reconcile the durable intent with the existing file. Never attempt a save.
+use super::*;
+use obsidian_fs::{open_file, open_root};
+
+#[derive(Serialize)]
+pub struct Recovery {
+    pub proposal_id: String,
+    pub status: Status,
+    pub reason: Option<&'static str>,
+}
+
+impl Config {
+    pub(super) fn each_record(&self, mut visit: impl FnMut(Record) -> Result<()>) -> Result<()> {
+        for entry in self
+            .state
+            .read_dir()
+            .map_err(|_| "Cannot inspect private journal")?
+        {
+            let name = entry.map_err(|_| "Cannot inspect journal")?.file_name();
+            let Some(key) = name
+                .to_str()
+                .and_then(|s| s.strip_prefix("request-"))
+                .and_then(|s| s.strip_suffix(".json"))
+            else {
+                continue;
+            };
+            if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("Invalid journal filename");
+            }
+            let record = self.load_record(key)?;
+            if super::key(&record.receipt.proposal_id)? != key {
+                return Err("Journal identity mismatch");
+            }
+            visit(record)?;
+        }
+        Ok(())
+    }
+
+    // Reconstruct the exact two authorized versions without trusting a path
+    // from the client, an unchecked backup or an arbitrary replacement diff.
+    pub(super) fn versions(&self, record: &Record) -> Result<(String, String)> {
+        let key = key(&record.receipt.proposal_id)?;
+        let dir = open_root(&self.state).map_err(|_| "Private state unavailable")?;
+        let (file, _) =
+            open_file(&dir, &format!("before-{key}.bak")).map_err(|_| "Backup unavailable")?;
+        let before = read(&file.into_std())?;
+        let diff = &record.receipt.preview;
+        let end = diff
+            .offset
+            .checked_add(diff.removed.len())
+            .ok_or("Invalid recovery range")?;
+        if content_revision(&before) != diff.before_revision
+            || before.get(diff.offset..end) != Some(&diff.removed)
+            || diff.before_revision != record.batch.destination.revision
+        {
+            return Err("Backup or journal mismatch");
+        }
+        let mut after = before.clone();
+        after.replace_range(diff.offset..end, &diff.inserted);
+        if after.len() > 262144 || content_revision(&after) != diff.after_revision {
+            return Err("Invalid saved revision");
+        }
+        Ok((before, after))
+    }
+
+    pub(super) fn checked_destination(&self, record: &Record) -> Result<(String, Identity)> {
+        self.check_offline()?;
+        let path = &record.batch.destination.path;
+        if record.batch.vault != self.vault || !self.destinations.contains(path) {
+            return Err("Destination outside operator policy");
+        }
+        let (text, identity) = self.snapshot(path)?;
+        if record.identities.get(path) != Some(&identity) {
+            return Err("Input identity changed. Rediscover before editing");
+        }
+        Ok((text, identity))
+    }
+
+    fn classify(&self, record: &Record) -> Result<Status> {
+        let (before, after) = self.versions(record)?;
+        let (current, _) = self.checked_destination(record)?;
+        if current == after {
+            Ok(Status::SavedLocally)
+        } else if current == before {
+            Ok(Status::OriginalIntact)
+        } else {
+            Err("Unrecognized bytes. Preserve the file and reconcile manually")
+        }
+    }
+
+    pub fn recover(&self) -> Result<Vec<Recovery>> {
+        let _guard = self.lock()?;
+        let mut reports = Vec::new();
+        self.each_record(|mut record| {
+            // A crash may also occur between persisting the backup and the
+            // recovery marker. Such an approval must never be executed again.
+            let status = record.receipt.status;
+            let id = &record.receipt.proposal_id;
+            if status != Status::RecoveryRequired
+                && !(matches!(status, Status::AwaitingApproval | Status::Expired)
+                    && self
+                        .state
+                        .join(format!("before-{}.bak", key(id)?))
+                        .try_exists()
+                        .map_err(|_| "Cannot check backup")?)
+            {
+                return Ok(());
+            }
+            let result = self.classify(&record);
+            let resolved = result.unwrap_or(Status::RecoveryRequired);
+            if status != resolved {
+                record.receipt.status = resolved;
+                self.save(&record)?;
+            }
+            reports.push(Recovery {
+                proposal_id: id.clone(),
+                status: resolved,
+                reason: result.err(),
+            });
+            Ok(())
+        })?;
+        Ok(reports)
+    }
+}

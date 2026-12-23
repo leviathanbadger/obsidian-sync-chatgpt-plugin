@@ -24,7 +24,7 @@ pub use types::*;
 
 pub type Result<T> = std::result::Result<T, &'static str>;
 
-fn valid_id(name: &str) -> bool {
+pub fn valid_id(name: &str) -> bool {
     (1..=80).contains(&name.len())
         && name
             .bytes()

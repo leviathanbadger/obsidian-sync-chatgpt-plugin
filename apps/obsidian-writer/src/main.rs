@@ -102,6 +102,23 @@ impl Config {
             .map_err(Conflict::error)
     }
     #[tool(
+        description = "Preview the exact inverse of a verified local save. Refuses a changed or replaced file. Does not save. Review the new diff and queue separately for fresh local approval.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn preview_undo(
+        &self,
+        Parameters(p): Parameters<NewProposal>,
+    ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
+        self.undo(&p.proposal_id, p.idempotency_key)
+            .map(Json)
+            .map_err(Conflict::error)
+    }
+
+    #[tool(
         description = "Queue this exact preview for separate local human review. Awaiting approval does not mean saved. Check get_edit_status. Never retry with a fresh key to resolve an uncertain result.",
         annotations(
             destructive_hint = true,
@@ -144,6 +161,12 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
         "Vault {:?}, destination {:?}, revision {:?}",
         batch.vault, batch.destination.path, preview.before_revision
     )?;
+    if let Some(journal::Origin::Undo { proposal_id }) = &receipt.origin {
+        writeln!(
+            out,
+            "Undo verified save {proposal_id:?}. Review the exact inverse."
+        )?;
+    }
     if receipt.resolution.rebased {
         writeln!(out, "Rebased before preview. Verify resolved locations.")?;
         for item in &receipt.resolution.locations {
@@ -192,8 +215,9 @@ async fn main() -> obsidian_edits::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, path] if cmd == "serve" => {
-            Config::load(Path::new(path))?
-                .serve(stdio())
+            let cfg = Config::load(Path::new(path))?;
+            cfg.recover()?;
+            cfg.serve(stdio())
                 .await
                 .map_err(|_| "Cannot start stdio")?
                 .waiting()
@@ -246,13 +270,20 @@ async fn main() -> obsidian_edits::Result<()> {
             }
             println!("{}", queued.proposal_id)
         }
+        [cmd, path] if cmd == "recover" => {
+            let reports = Config::load(Path::new(path))?.recover()?;
+            println!(
+                "{}",
+                serde_json::to_string(&reports).map_err(|_| "Cannot serialize recovery report")?
+            );
+        }
         [cmd, path, id] if cmd == "review" => println!(
             "{:?}",
             Config::load(Path::new(path))?.review(id, confirm)?.status
         ),
         _ => {
             return Err(
-                "Use serve POLICY, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
+                "Use serve POLICY, recover POLICY, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
             );
         }
     }

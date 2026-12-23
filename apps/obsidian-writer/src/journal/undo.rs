@@ -1,0 +1,87 @@
+//! Undo can invert a verified save, never accept caller-provided replacement bytes.
+use super::*;
+use crate::workspace::Plan;
+use obsidian_edits::{Note, Outcome, Policy};
+
+impl Config {
+    pub(super) fn inverse(&self, saved: &Record) -> Result<Plan> {
+        if saved.receipt.status != Status::SavedLocally {
+            return Err("Undo requires a verified local save");
+        }
+        let (original, expected) = self.versions(saved)?;
+        let (current, identity) = self.checked_destination(saved)?;
+        if current != expected {
+            return Err("Destination changed since save. Review manually before undo");
+        }
+        let diff = &saved.receipt.preview;
+        Ok(Plan {
+            before: current,
+            after: original,
+            identities: BTreeMap::from([(saved.batch.destination.path.clone(), identity)]),
+            preview: Preview {
+                before_revision: diff.after_revision.clone(),
+                after_revision: diff.before_revision.clone(),
+                offset: diff.offset,
+                removed: diff.inserted.clone(),
+                inserted: diff.removed.clone(),
+                outcomes: vec![Outcome {
+                    id: "undo".into(),
+                    status: "planned".into(),
+                    reason: None,
+                    line: None,
+                    heading_level: None,
+                }],
+            },
+        })
+    }
+
+    pub fn undo(&self, id: &str, idempotency_key: String) -> Result<Receipt> {
+        let _guard = self.lock()?;
+        if !obsidian_edits::valid_id(&idempotency_key) {
+            return Err("Invalid idempotency key");
+        }
+        let saved = self.lookup(id)?;
+        let hash = content_revision(&idempotency_key);
+        let key = &hash[7..];
+        let digest = content_revision(&format!("undo/{id}"));
+        if let Some(receipt) = self.replay(key, &digest)? {
+            return Ok(receipt);
+        }
+        self.check_capacity()?;
+        let plan = self.inverse(&saved)?;
+        // Header for terminal review only. No inverse operation is exposed
+        // in the public batch language, even when patches are enabled.
+        let batch = Batch {
+            vault: self.vault.clone(),
+            idempotency_key,
+            destination: Note {
+                path: saved.batch.destination.path,
+                revision: plan.preview.before_revision.clone(),
+            },
+            sources: BTreeMap::new(),
+            failure_policy: Policy::AllOrNothing,
+            operations: vec![],
+        };
+        let receipt = Receipt {
+            proposal_id: format!("{key}.{}", Uuid::new_v4()),
+            origin: Some(Origin::Undo {
+                proposal_id: id.into(),
+            }),
+            status: Status::Preview,
+            expires_at_unix: now()? + TTL,
+            resolution: Resolution::default(),
+            conflicts: vec![],
+            preview: plan.preview,
+        };
+        let record = Record {
+            policy: self.policy(),
+            digest,
+            batch,
+            request: None,
+            identities: plan.identities,
+            receipt,
+        };
+        self.save(&record)?;
+        Ok(record.receipt)
+    }
+}
