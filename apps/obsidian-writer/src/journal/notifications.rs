@@ -20,6 +20,28 @@ const PERIOD: Duration = Duration::from_secs(2);
 pub(crate) type Watches = Arc<Mutex<BTreeMap<String, AbortHandle>>>;
 
 impl Config {
+    pub(crate) fn exposed_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
+        let mut router = Self::tool_router();
+        if self.tunnel_session {
+            for tool in router.list_all() {
+                if !matches!(
+                    tool.name.as_ref(),
+                    "get_edit_policy"
+                        | "list_edit_queue"
+                        | "get_note_properties"
+                        | "list_blocks"
+                        | "preview_edits"
+                        | "check_edit_conflicts"
+                        | "apply_edits"
+                        | "get_edit_status"
+                ) {
+                    router.remove_route(tool.name.as_ref());
+                }
+            }
+        }
+        router
+    }
+
     fn resource(&self, uri: &str) -> Result<String, ErrorData> {
         let r = uri
             .strip_prefix(PREFIX)
@@ -33,9 +55,12 @@ impl Config {
     }
 }
 
-#[tool_handler]
+#[tool_handler(router = self.exposed_tools())]
 impl ServerHandler for Config {
     fn get_info(&self) -> ServerConfig {
+        if self.tunnel_session {
+            return ServerConfig::new(ServerCapabilities::builder().enable_tools().build());
+        }
         ServerConfig::new(
             ServerCapabilities::builder()
                 .enable_tools()

@@ -363,6 +363,9 @@ impl Config {
 
     fn check_submission(&self, record: &Record) -> Result<Vec<queue::Summary>> {
         let id = &record.receipt.proposal_id;
+        if self.tunnel_session && record.receipt.origin.is_some() {
+            return Err("Only a local planner may submit a recovery proposal");
+        }
         if record.receipt.resolution.rebased
             && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
         {

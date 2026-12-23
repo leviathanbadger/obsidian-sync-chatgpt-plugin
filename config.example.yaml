@@ -13,6 +13,7 @@ vaults:
 # writes:
 #   Example:
 #     enabled: false
+#     tunnel: false  # Allow tunnel proposals, including automatic publication if configured.
 #     destinations: ["Plans.md", "Daily Notes/*.md"]
 #     sources: ["Archive/**/*.md"]
 #     exclusions: ["**/Private/**"]

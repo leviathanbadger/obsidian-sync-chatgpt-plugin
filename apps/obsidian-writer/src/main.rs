@@ -310,7 +310,7 @@ async fn main() -> obsidian_edits::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     if let Ok(role) = std::env::var("OBSIDIAN_WRITER_ROLE") {
         match (role.as_str(), args.first().map(String::as_str)) {
-            ("planner", Some("serve" | "blocks" | "revision" | "queue"))
+            ("planner", Some("serve" | "serve-tunnel" | "blocks" | "revision" | "queue"))
             | (
                 "author",
                 Some(
@@ -322,9 +322,33 @@ async fn main() -> obsidian_edits::Result<()> {
         }
     }
     match args.as_slice() {
-        [cmd, path] if cmd == "serve" => {
-            let cfg = Config::load(Path::new(path))?;
-            cfg.recover()?;
+        [cmd, path, rest @ ..]
+            if (cmd == "serve" && rest.is_empty())
+                || (cmd == "serve-tunnel" && rest.len() == 1) =>
+        {
+            let mut cfg = Config::load(Path::new(path))?;
+            if let [binding] = rest {
+                // A rollout can reorder planners or change the approval mode.
+                // Check both the pod's binding and the mounted policy before
+                // accepting any frames, even lookups by proposal ID.
+                let mode = if cfg.automatic() {
+                    "automatic"
+                } else {
+                    "manual"
+                };
+                let expected = format!("{}:{mode}", obsidian_vaults::content_revision(&cfg.vault));
+                if !cfg.headless
+                    || !cfg.tunnel
+                    || binding != &expected
+                    || std::env::var("OBSIDIAN_WRITER_ROLE").as_deref() != Ok("planner")
+                    || std::env::var("OBSIDIAN_WRITER_TUNNEL").as_deref() != Ok(expected.as_str())
+                {
+                    return Err("Tunnel planner unavailable or binding changed");
+                }
+                cfg.tunnel_session = true;
+            } else {
+                cfg.recover()?;
+            }
             cfg.serve(stdio())
                 .await
                 .map_err(|_| "Cannot start stdio")?

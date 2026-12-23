@@ -158,6 +158,14 @@ def validate_chart(cli, vaults):
             input=json.dumps({"vaults": [dict(first, writes=policy), second]}))
     assert "name: author-0" not in writer_manifest({"enabled": False})
     manifest = writer_manifest(writes)
+    assert "OBSIDIAN_WRITER_TUNNEL" not in manifest
+    assert render([dict(first, writes={"enabled": False, "tunnel": True})]) != 0
+    digest = hashlib.sha256(first["name"].encode()).hexdigest()
+    for mode in ("manual", "automatic"):
+        exposed = writer_manifest(dict(writes, tunnel=True, approval={"mode": mode}))
+        assert exposed.count("OBSIDIAN_WRITER_TUNNEL") == 1
+        planner = exposed.split("- name: planner-0", 1)[1].split("securityContext:", 1)[0]
+        assert "OBSIDIAN_WRITER_TUNNEL" in planner and f"sha256:{digest}:{mode}" in planner
     assert '"allowedProperties"' not in manifest
     for names in ([], ["tags", "status", "review"]):
         expected = json.dumps(names, separators=(",", ":"))

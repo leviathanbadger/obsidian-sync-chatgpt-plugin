@@ -31,6 +31,9 @@ fn rebase_replaces_queued_review_without_carrying_over_approval() {
     assert!(cfg.rebase(&old, "other".into()).is_err());
     assert_eq!(cfg.preview(r).unwrap().status, Status::Superseded);
     assert_eq!(fs::read_to_string(&path).unwrap(), changed);
+    let mut tunnel = cfg.clone();
+    tunnel.tunnel_session = true;
+    assert!(tunnel.submit(&next.proposal_id).is_err());
     cfg.submit(&next.proposal_id).unwrap();
     assert_eq!(
         cfg.review(&next.proposal_id, |_, _| true).unwrap().status,
@@ -184,6 +187,9 @@ fn undo_is_exact_reviewed_and_idempotent() {
         cfg.status(&id).unwrap().preview.inserted
     );
     assert_eq!(fs::read(&note).unwrap(), changed);
+    let mut tunnel = cfg.clone();
+    tunnel.tunnel_session = true;
+    assert!(tunnel.submit(&undo.proposal_id).is_err());
     cfg.submit(&undo.proposal_id).unwrap();
     assert_eq!(
         cfg.review(&undo.proposal_id, |_, _| true).unwrap().status,

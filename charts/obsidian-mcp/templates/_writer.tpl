@@ -15,6 +15,11 @@ command: ["node", "-e", "process.on('SIGTERM', () => process.exit(0)); setInterv
 env:
   - name: VAULT
     value: {{ .vault.name | replace "$" "$$" | quote }}
+  {{- if and (not $author) .vault.writes.tunnel }}
+  {{- $approval := default dict .vault.writes.approval }}
+  - name: OBSIDIAN_WRITER_TUNNEL
+    value: {{ printf "sha256:%s:%s" (sha256sum .vault.name) (default "manual" $approval.mode) | quote }}
+  {{- end }}
   - name: HOME
     value: /private
   - name: OBSIDIAN_WRITER_ROLE

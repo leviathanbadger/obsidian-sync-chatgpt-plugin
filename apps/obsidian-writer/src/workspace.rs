@@ -31,6 +31,11 @@ pub struct Config {
     pub watches: crate::journal::Watches,
     #[serde(skip_deserializing, skip_serializing_if = "std::ops::Not::not")]
     pub headless: bool,
+    // Transport settings never change a proposal's policy fingerprint.
+    #[serde(skip)]
+    pub tunnel: bool,
+    #[serde(skip)]
+    pub tunnel_session: bool,
     #[serde(skip)]
     pub verification_wait_seconds: u8,
     // Queue tuning is not a path grant. Existing receipts retain their
@@ -133,6 +138,8 @@ impl Deployment {
             allowed_properties: policy.allowed_properties,
             allow_offline_writes: false,
             headless: true,
+            tunnel: policy.tunnel,
+            tunnel_session: false,
             verification_wait_seconds: policy.verification_wait_seconds.unwrap_or(60),
         })
     }

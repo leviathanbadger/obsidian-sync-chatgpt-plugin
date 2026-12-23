@@ -96,6 +96,9 @@ impl Approval {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct WritePolicy {
     pub enabled: bool,
+    /// Opt in to planner calls from the private tunnel.
+    #[serde(default)]
+    pub tunnel: bool,
     #[serde(default)]
     pub media_review: MediaReview,
     #[serde(default)]
@@ -162,6 +165,9 @@ pub fn validate(
             || vault.contains('/')
         {
             return Err("Write policies require a configured Headless vault");
+        }
+        if policy.tunnel && !policy.enabled {
+            return Err("Tunnel proposals require an enabled writer");
         }
         if !valid_properties(&policy.allowed_properties) {
             return Err("Use exact allowedProperties keys and plural built-in names");
