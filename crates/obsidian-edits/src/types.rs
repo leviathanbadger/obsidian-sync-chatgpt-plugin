@@ -22,14 +22,17 @@ pub struct Batch {
 
 #[derive(Clone, Deserialize, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
+#[schemars(inline)]
 pub struct Note {
+    /// Vault-relative Markdown path including .md.
     pub path: String,
-    /// Exact revision from list_tasks or get_outline.
+    /// Exact revision returned by writer block discovery for this path.
     pub revision: String,
 }
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, JsonSchema, PartialEq)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum Policy {
     #[default]
     AllOrNothing,

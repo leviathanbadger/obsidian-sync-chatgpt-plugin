@@ -8,18 +8,27 @@ use std::collections::BTreeMap;
 #[serde(deny_unknown_fields)]
 pub struct Request {
     pub vault: String,
-    /// Reuse only for retries of exactly the same request.
+    /// Reuse only for retries of exactly the same request. Keys, operation IDs and source aliases
+    /// use 1-80 ASCII letters, digits, dots, underscores or hyphens.
     pub idempotency_key: String,
     #[serde(default)]
     pub failure_policy: Policy,
-    /// rebase_safe (default) checks a saved list_blocks snapshot at preview.
+    /// rebase_safe (default) checks a saved writer block snapshot at preview.
     /// strict rejects stale inputs. preview_only prevents queuing a rebased preview.
     #[serde(default)]
     pub conflict_policy: ConflictPolicy,
+    /// Existing note to edit. Use its path and revision from writer block discovery.
     pub destination: Note,
+    /// Up to eight read-only notes in this vault keyed by your own short aliases.
+    /// For example {"prev":{"path":"Yesterday.md","revision":"SOURCE_REV"}}.
+    /// Each copy_task.source is an alias such as "prev", never the path itself.
     #[serde(default)]
     pub sources: BTreeMap<String, Note>,
-    /// Prefer task and section operations.
+    /// Prefer task and section operations. Each object needs an op and a unique id.
+    /// For copy_task use source, target {block_ref} from that source task, and destination
+    /// {kind, block_ref} from the receiving note (list, section or task), or {kind:"root"}.
+    /// Optional position uses {kind:"first"} or {kind:"last"} (default), or
+    /// {kind:"before"|"after", block_ref} with a sibling in the receiving note.
     /// Check get_edit_policy for writable keys. Protected content, including templates,
     /// code and HTML, cannot be edited. Use literal ![[path.png]] or ![alt](path.png)
     /// for existing vault rasters, or Markdown base64 image data URIs up to 16 KiB.
@@ -32,6 +41,7 @@ pub struct Request {
 
 #[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema, Debug)]
 #[serde(rename_all = "snake_case")]
+#[schemars(inline)]
 pub enum ConflictPolicy {
     Strict,
     #[default]
@@ -95,6 +105,7 @@ pub struct NewTask {
 
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+#[schemars(inline)]
 pub enum Edit {
     /// Set a top-level YAML property to a typed JSON value. Null is distinct from removal.
     SetProperty {
@@ -190,8 +201,13 @@ pub enum Edit {
     /// Copy the source task and its entire subtree using the source note's selector.
     CopyTask {
         id: String,
+        /// Key in sources, not a file path.
         source: String,
+        /// Select a task in the source note. Copying its parent also copies all subtasks.
+        #[schemars(schema_with = "Selector::json_schema")]
         target: Selector,
+        /// Placement in the receiving note. Use a list for a specific group or a task for a new child.
+        #[schemars(schema_with = "Destination::json_schema")]
         destination: Destination,
         position: Option<Placement>,
     },

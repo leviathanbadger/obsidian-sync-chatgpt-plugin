@@ -88,7 +88,7 @@ impl Config {
         self.discover(query).map(Json).map_err(Into::into)
     }
     #[tool(
-        description = "Plan explicit edits to one allowlisted, existing note. Prefer task and section operations for structured edits. Use block operations for paragraphs and whole task lists. Use get_note_properties before editing YAML fields, tags or aliases. Tag edits affect frontmatter only. Inspect approval_preview before submission. Simulation requires human approval even when would_auto_approve is true. Screening can still require review. Reread and replan on mismatch. Use the original revision and block_ref from list_blocks. For separate task groups, target a list. Use check_edit_conflicts to diagnose failures. Check resolution for safe relocations before queueing. Copy preserves descendants and status. Review the diff, skipped operations and final lines. No note is saved. Reusing an idempotency key returns the historical receipt.",
+        description = "Preview edits to one existing note without saving. Prefer task and section operations. Check get_edit_policy. Use a fresh idempotency_key unless retrying the identical batch. Review the diff, skipped operations, resolution and approval_preview before apply_edits. Simulation requires human approval even if would_auto_approve is true. Screening can require review. Rediscover and replan on conflict.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(

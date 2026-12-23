@@ -239,6 +239,21 @@ Supply the same `vault` on all nine calls, including lookups by proposal ID.
    retries are safe. Replan with a new key. Approved work cannot be
    cancelled. `approved` still needs the author worker and publication still needs [verification](#verify-and-recover).
 
+### Copy a task between existing notes
+
+Both `preview_edits` and `check_edit_conflicts` include a complete JSON example
+in their descriptions. Use `list_edit_blocks` on each note first. Fill the
+outer `destination` with the receiving note's `path` and `revision`.
+`sources` maps an alias of your choice, such as `prev`, to the other note's
+`path` and `revision`. Reuse that alias as the operation's `source`.
+
+For `copy_task`, the `target.block_ref` identifies the source checkbox. The
+operation's inner `destination` selects the receiving list, section, parent
+task or root. Use `position` to place the copy among siblings. Copying a
+parent carries all descendants and their checkbox states, so omit separate
+copies of those children. See the [multi-task example](limited-writes.md#block-references-and-conflicts)
+for creating a section and positioning multiple copies in one batch.
+
 ## Media review before approval
 
 Opt in per vault. Image and video review are independent and default to false. Each

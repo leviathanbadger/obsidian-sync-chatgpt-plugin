@@ -19,6 +19,19 @@ const LIMIT: usize = 32;
 const PERIOD: Duration = Duration::from_secs(2);
 pub(crate) type Watches = Arc<Mutex<BTreeMap<String, AbortHandle>>>;
 
+// Keep a complete example for clients that summarize unions and keyed maps.
+// The stdio integration test submits this exact example after replacing discovery values.
+const COPY_EXAMPLE: &str = concat!(
+    "Use list_blocks on both notes. Replace the two revisions and block references. ",
+    "The alias \"prev\" names the source note. Target its task and choose a list in the destination note. ",
+    "Copy preserves status and descendants. Example ",
+    r#"{"vault":"example","idempotency_key":"copy-1","#,
+    r#""destination":{"path":"Today.md","revision":"DEST_REV"},"#,
+    r#""sources":{"prev":{"path":"Yesterday.md","revision":"SRC_REV"}},"#,
+    r#""operations":[{"op":"copy_task","id":"a","source":"prev","target":{"block_ref":"SRC_TASK"},"#,
+    r#""destination":{"kind":"list","block_ref":"DEST_LIST"},"position":{"kind":"last"}}]}"#,
+);
+
 // Both tools accept Request. Keep the shared generated schema immutable.
 fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
     static SCHEMA: std::sync::OnceLock<Arc<JsonObject>> = std::sync::OnceLock::new();
@@ -26,8 +39,8 @@ fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
         .get_or_init(|| {
             let mut schema = (**full).clone();
             schema
-                .get_mut("$defs")
-                .and_then(|defs| defs.pointer_mut("/Edit/oneOf"))
+                .get_mut("properties")
+                .and_then(|fields| fields.pointer_mut("/operations/items/oneOf"))
                 .and_then(serde_json::Value::as_array_mut)
                 .expect("Request uses a tagged Edit union")
                 .retain(|edit| {
@@ -42,9 +55,11 @@ fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
 impl Config {
     pub(crate) fn exposed_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router();
-        if !self.allow_patches {
-            for name in ["preview_edits", "check_edit_conflicts"] {
-                if let Some(route) = router.map.get_mut(name) {
+        for name in ["preview_edits", "check_edit_conflicts"] {
+            if let Some(route) = router.map.get_mut(name) {
+                let intro = route.attr.description.as_deref().unwrap_or_default();
+                route.attr.description = Some(format!("{intro} {COPY_EXAMPLE}").into());
+                if !self.allow_patches {
                     route.attr.input_schema = semantic_schema(&route.attr.input_schema);
                 }
             }

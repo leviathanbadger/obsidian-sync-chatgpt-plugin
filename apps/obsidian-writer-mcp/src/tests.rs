@@ -309,7 +309,34 @@ fn patch_discovery_tracks_permissions_and_previews_conditional_decisions() {
     let advertised = |cfg: &Config, expected: bool| {
         let router = cfg.exposed_tools();
         for tool in ["preview_edits", "check_edit_conflicts"] {
-            let schema = serde_json::to_string(&router.get(tool).unwrap().input_schema).unwrap();
+            let tool = router.get(tool).unwrap();
+            let help = tool.description.as_deref().unwrap();
+            assert!(
+                help.contains("copy_task")
+                    && help.replace("list_blocks", "list_edit_blocks").len() <= 1024
+            );
+            let fields = &tool.input_schema["properties"];
+            for note in [
+                &fields["destination"],
+                &fields["sources"]["additionalProperties"],
+            ] {
+                assert_eq!(note["type"], "object");
+                for key in ["path", "revision"] {
+                    assert_eq!(note["properties"][key]["type"], "string");
+                    assert!(note["required"].as_array().unwrap().contains(&json!(key)));
+                }
+            }
+            let variants = fields["operations"]["items"]["oneOf"].as_array().unwrap();
+            let copy = variants
+                .iter()
+                .find(|v| v["properties"]["op"]["const"] == "copy_task")
+                .unwrap();
+            assert_eq!(
+                copy["properties"]["target"]["properties"]["block_ref"]["type"],
+                json!(["string", "null"])
+            );
+            assert!(copy["properties"]["destination"]["oneOf"].is_array());
+            let schema = serde_json::to_string(&tool.input_schema).unwrap();
             assert!(schema.contains("create_task"));
             assert_eq!(schema.contains("patch"), expected);
         }

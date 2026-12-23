@@ -151,6 +151,19 @@ raise SystemExit(toolkit_gateway.main())
                 elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}
+                    if planner.version():
+                        for name in ("preview_edits", "check_edit_conflicts"):
+                            tool = gateway[name]
+                            self.assertIn("list_edit_blocks", tool["description"])
+                            example = json.loads(tool["description"].split("Example ", 1)[1])
+                            self.assertEqual(example["operations"][0]["op"], "copy_task")
+                            fields = tool["inputSchema"]["properties"]
+                            for note in (fields["destination"], fields["sources"]["additionalProperties"]):
+                                self.assertEqual(set(note["required"]), {"path", "revision"})
+                            variants = fields["operations"]["items"]["oneOf"]
+                            copy, = [v for v in variants if v["properties"]["op"]["const"] == "copy_task"]
+                            self.assertEqual(set(copy["required"]), {"op", "id", "source", "target", "destination"})
+                            self.assertIn("block_ref", copy["properties"]["target"]["properties"])
                     for name, tool in reader.items():
                         for field in ("description", "inputSchema", "outputSchema"):
                             with self.subTest(tool=name, field=field):

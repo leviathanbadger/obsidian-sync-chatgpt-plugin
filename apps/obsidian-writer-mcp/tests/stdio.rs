@@ -15,8 +15,12 @@ fn stdio_client_can_queue_but_cannot_approve() {
     fs::create_dir(&state).unwrap();
     let text = "Earlier plan\n\n## Tasks\n- [ ] Original\n";
     fs::write(root.join("List.md"), text).unwrap();
+    let yesterday = "- [ ] Prepare dinner\n\t- [x] Bring dessert\n";
+    let today = "## Tasks\n- [ ] Existing\n";
+    fs::write(root.join("Yesterday.md"), yesterday).unwrap();
+    fs::write(root.join("Today.md"), today).unwrap();
     let policy = base.path().join("policy.json");
-    fs::write(&policy,json!({"vault":"fixture","root":root,"state":state,"destinations":["List.md"],"allow_offline_writes":true,"allow_patches":true}).to_string()).unwrap();
+    fs::write(&policy,json!({"vault":"fixture","root":root,"state":state,"destinations":["List.md","Today.md"],"sources":["Yesterday.md"],"allow_offline_writes":true,"allow_patches":true}).to_string()).unwrap();
     let mut server = Command::new(env!("CARGO_BIN_EXE_obsidian-writer-mcp"))
         .arg("serve")
         .arg(&policy)
@@ -95,6 +99,65 @@ fn stdio_client_can_queue_but_cannot_approve() {
             .unwrap()
             .contains("Prefer task and section operations")
     );
+    // Exercise the actual published example, including its source alias and both
+    // discovery scopes. A client can use this even when it cannot display oneOf.
+    let mut args: Value = serde_json::from_str(
+        tool["description"]
+            .as_str()
+            .unwrap()
+            .split_once("Example ")
+            .unwrap()
+            .1,
+    )
+    .unwrap();
+    args["vault"] = json!("fixture");
+    let mut discover = |id, path: &str| {
+        call(
+            id,
+            "tools/call",
+            json!({"name":"list_blocks","arguments":{"vault":"fixture","path":path}}),
+        )["structuredContent"]
+            .clone()
+    };
+    let src = discover(301, args["sources"]["prev"]["path"].as_str().unwrap());
+    let dest = discover(302, args["destination"]["path"].as_str().unwrap());
+    let first_ref = |page: &Value, kind: &str| {
+        page["blocks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|b| b["kind"] == kind)
+            .unwrap()["block_ref"]
+            .clone()
+    };
+    args["sources"]["prev"]["revision"] = src["revision"].clone();
+    args["destination"]["revision"] = dest["revision"].clone();
+    args["operations"][0]["target"]["block_ref"] = first_ref(&src, "task");
+    args["operations"][0]["destination"]["block_ref"] = first_ref(&dest, "list");
+    let checked = call(
+        303,
+        "tools/call",
+        json!({"name":"check_edit_conflicts","arguments":args}),
+    );
+    assert_eq!(checked["structuredContent"]["conflicts"], json!([]));
+    let copied = call(
+        304,
+        "tools/call",
+        json!({"name":"preview_edits","arguments":args}),
+    );
+    let inserted = copied["structuredContent"]["preview"]["inserted"]
+        .as_str()
+        .unwrap();
+    assert!(
+        inserted.contains("- [ ] Prepare dinner") && inserted.contains("- [x] Bring dessert"),
+        "{inserted}"
+    );
+    assert_eq!(fs::read_to_string(root.join("Today.md")).unwrap(), today);
+    assert_eq!(
+        fs::read_to_string(root.join("Yesterday.md")).unwrap(),
+        yesterday
+    );
+
     let schema = tool["inputSchema"].to_string();
     for field in [
         "operations",
