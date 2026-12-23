@@ -80,7 +80,7 @@ JSON
 ```
 
 Type `APPROVE` only after verifying the escaped changes and destination.
-Other input, EOF or redirected terminal streams deny the request. Only
+Other input, EOF or redirected terminal streams deny the request. In manual mode only
 the `review` command can save. The policy defaults to preview-only. Paths
 in the policy resolve from the working directory. The offline policy uses the
 same [path patterns and exclusions](headless-writer.md#path-policy) as Headless.
@@ -98,11 +98,13 @@ directory. Give only trusted local clients the process handles. Check
 1. `preview_edits` accepts the [batch contract](#batch-contract). It records
    a private proposal with the exact byte replacement, revisions, operation
    outcomes and resulting lines. No note changes.
-2. `apply_edits` takes `proposal_id` and queues that preview for human
-   review. `queue` combines these two steps for local CLI testing. Only one
-   request may await approval in the workspace. Pending proposals expire
-   after ten minutes.
-3. In a separate local terminal run `obsidian-writer review POLICY.json ID`.
+2. `apply_edits` submits a proposal by ID. `queue` combines both steps for
+   local CLI testing. See the [approval queue](headless-writer.md#approval-queue)
+   for defaults, retention, ordering and automatic publication. The offline
+   JSON policy accepts the same camelCase fields inside `approval`. Start
+   `obsidian-writer worker POLICY.json` separately for automatic offline
+   processing. It also requires `allow_offline_writes`.
+3. For manual approval, in a separate local terminal run `obsidian-writer review POLICY.json ID`.
    The reviewer revalidates the policy, inputs, file identities and proposed
    bytes before saving. The MCP process needs only read access to the notes.
 4. `get_edit_status` takes `proposal_id`. A retry with the same key and
@@ -121,7 +123,7 @@ See [conflicts and recovery](writer-recovery.md) for `check_edit_conflicts`,
 Limits include 64 operations, eight source notes, 64 KiB per normalized
 request, 256 KiB and 16,384 lines per note, 4 KiB per new text field and
 128 KiB for the combined removed and inserted bytes. The journal accepts
-20 new previews per minute and 256 total per fixture. Archive the whole
+20 new previews per minute and 256 simultaneous unsubmitted previews. Archive the whole
 fixture and journal together when finished. Use simple unordered checkboxes.
 Ambiguous lists, unsupported formatting, mixed newlines, copied links,
 template syntax and active embeds can cause an edit to be rejected.
@@ -140,7 +142,7 @@ and credentials and plugin code outside the reader.
 The separate `obsidian-writer` runs over stdio. For the Headless pilot,
 authenticated operator access through Kubernetes exec starts the planner.
 The dedicated author owns the isolated writable replica, serializes Sync
-and edits, and requires terminal approval of the exact diff. Never grant
+and edits, and defaults to terminal approval of the exact diff. Never grant
 agents general exec access. A paired desktop companion using Obsidian's
 [Vault API](https://docs.obsidian.md/Plugins/Vault) remains a future option.
 Never run Headless against the desktop directory.
@@ -206,11 +208,12 @@ the parent checkbox as its parent. Prose separates lists under one heading.
 - `strict` rejects any stale input. `preview_only` allows inspecting a rebased
   diff but requires a fresh preview against current revisions before queuing.
   `resolution` reports the original and resolved revisions and per-selector
-  locations. Review still checks the exact inputs and diff. A change after
-  preview requires a new preview and idempotency key. Use `rebase_edits`
+  locations. The queue refreshes safe proposals in place and increments
+  `preview_version`. Manual approval binds to that exact preview. Use `rebase_edits`
   to reuse an eligible semantic request with fresh approval.
 - Discovery retains structural fingerprints and coordinates in private
   state for up to one hour of reuse, bounded to 32 snapshots and 32 MiB.
+  Active proposals pin their fingerprints beyond these limits.
   Cleanup runs on discovery and new previews. The reader uses the same
   references but cannot populate the offline writer's cache. Expired,
   evicted or missing originals block relocation. Replacing the underlying
@@ -297,7 +300,7 @@ can return unchanged. Adding a list item, tag or alias can retain concurrent
 appends if the original array remains an exact prefix. Other concurrent
 changes to the target, either end of a rename or an alternate spelling
 block the operation. With `best_effort`, check skipped operations in the
-receipt. Any change after preview still requires fresh approval.
+receipt. Manual approval applies only to the displayed version.
 
 ### Paragraphs and task lists
 

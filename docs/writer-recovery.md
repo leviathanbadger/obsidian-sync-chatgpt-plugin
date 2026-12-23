@@ -48,7 +48,7 @@ arguments. No replacement can queue until the parent points to it.
 Missing or expired fingerprints, changed file identities, a strict revision
 mismatch or a legacy record without a semantic request require fresh discovery.
 An expired review may still have usable fingerprints. Only unsaved previews,
-pending reviews and expired proposals are eligible. A rebased `preview_only`
+pending manual reviews, conflicts and expired proposals are eligible. A rebased `preview_only`
 result still cannot queue.
 
 For `preview_undo` use the same argument shape with a saved proposal ID.
@@ -57,7 +57,8 @@ range, reconstructed result and current contents. It reverses only that
 record's exact diff. Subsequent edits require manual review, even if they
 are unrelated. There is no API to provide replacement bytes for undo.
 Both tools return a fresh preview. Inspect the result, queue it with
-`apply_edits` and approve through the local terminal. An unchanged result
+`apply_edits` and approve through the local terminal in manual mode.
+In [automatic mode](headless-writer.md#approval-queue) submission authorizes publication. An unchanged result
 requires no save.
 
 ## Interrupted saves

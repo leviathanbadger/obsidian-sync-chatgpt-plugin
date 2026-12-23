@@ -1,9 +1,10 @@
-# Reviewed writes through Obsidian Sync
+# Queued writes through Obsidian Sync
 
 This opt-in pilot uses the official [Headless client](https://obsidian.md/help/sync/headless).
 The usual HTTP reader, Docker Gateway and tunnel remain read-only for notes.
 The separate writer runs over local stdio through authenticated Kubernetes
-exec. Only the operator terminal can approve the exact diff and publish it.
+exec. Manual approval of the exact diff is the default. Automatic mode
+authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
 also permits arbitrary commands in the author container. Never grant agents
 or the Toolkit that permission. An operator-controlled MCP client should
@@ -61,6 +62,12 @@ vaults:
       headingLevels: [2, 3, 4, 5, 6]
       allowPatches: false
       verificationWaitSeconds: 60
+      approval:
+        mode: manual
+        expirationHours: 168
+        maxPending: 100
+        historyRetentionDays: 30
+        refreshIntervalSeconds: 300
 ```
 
 `destinations` requires at least one path or pattern. `sources` grants extra
@@ -82,6 +89,7 @@ writes:
     headingLevels: [2, 3, 4, 5, 6]
     allowPatches: false
     verificationWaitSeconds: 60
+    approval: {mode: manual, expirationHours: 168, maxPending: 100}
 ```
 
 The reader validates this configuration but gains no write handlers.
@@ -141,8 +149,70 @@ Call the writer's read-only `get_edit_policy` with `{"vault":"Example",
 Check `access.source`, `access.destination`, `allow_patches`, and
 `template_settings_found` after refresh. This checks policy without enumerating
 private paths or confirming file existence. Use `preview_edits` for operation
-schemas and `check_edit_conflicts` for a specific batch. Every save requires
-separate approval and a fresh path check.
+schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`
+before calling `apply_edits`. Every save requires a fresh path check.
+
+## Approval queue
+
+Each author keeps a separate durable queue on its claim. Configure
+`writes.approval` per vault. Omitting the object uses these defaults.
+
+| Field | Default | Effect |
+| --- | --- | --- |
+| `mode` | `manual` | Either `manual` for terminal review or `automatic` for unattended publication on submission. |
+| `expirationHours` | 168 | 1 to 87,600 hours starting at submission. Zero keeps queued items indefinitely. |
+| `maxPending` | 100 | 1 to 1,000 per vault. Includes conflicts and queued automatic edits. |
+| `historyRetentionDays` | 30 | 1 to 3,650 days for completed receipts, idempotency records and associated backups. |
+| `refreshIntervalSeconds` | 300 | Pull at startup and every 30 to 86,400 seconds. Zero disables scheduled pulls. Save preflight remains mandatory. |
+
+**Automatic mode grants every caller of this planner authority to publish
+permitted operations, including undo and any enabled patches.** Keep access
+restricted to trusted clients. Use narrow file grants and inspect the effects
+of desktop plugins before opting in. Automatic mode has no per-operation risk
+filter. In particular, the queue does not close the existing gap in checking
+task edits inside multiline template expressions. Use manual review for
+notes containing executable markup. Neither preview nor discovery submits work. Changing the mode does
+not submit an older manual request. The manual worker returns outstanding
+automatic approvals to manual review on startup. Changing the expiration
+setting affects new submissions. A rebase in the queue preserves the deadline.
+
+Use `list_edit_queue` with the vault name to inspect pending proposals.
+Page using `offset` and `limit` (default 50, maximum 100). Use
+`get_edit_status` for the latest diff, version, diagnostics and transfer.
+Connected writer clients can subscribe to
+`obsidian-edit://proposal/{proposal_id}` using MCP resource subscriptions.
+The notification identifies the resource. Read it for current status or
+retrieve the full receipt. Delivery is best effort, coalesces changes and
+ends when the stdio client disconnects. This does not wake a ChatGPT Dot.
+
+A submission enters `awaiting_approval` in manual mode or `approved` in
+automatic mode. The worker checks for submitted work every five seconds.
+Manual items can be reviewed in any order. Automatic items run oldest first
+and skip conflicted proposals. The author serializes saves and waits for
+independent verification before publishing another batch.
+
+After a pull or successful publication the author reassesses pending items.
+For example, approve C first while A targets the same note. If the change
+is independent, the author recompiles A from the original semantic request
+and pinned structural fingerprints. Inspect `preview_version` and
+`resolution.rebased` on the same ID. A terminal prompt showing the previous
+version cannot approve the replacement. Automatic mode can use the new
+version directly. A fully converged request becomes `unchanged`.
+
+Changed file identity, ambiguous targets, stale exact patches, changed
+strict or preview-only inputs and changes to skipped operations require
+intervention. A `conflicted` proposal cannot publish. Use `rebase_edits`
+with a fresh key if the original request can be resolved, then submit the
+replacement separately. Otherwise dismiss it and prepare a new request.
+A conflict occupies a slot but does not block other reviews or pulls.
+
+The expiry clock for an unsubmitted preview starts at creation, using
+the configured duration or seven days when queue expiry is disabled.
+Active proposals retain their original snapshots outside normal cache
+eviction. Cleanup preserves unresolved recovery, divergence, uncertain
+transfers and backups needed for an active undo. Once history expires,
+undo and replay protection for the expired record end. Never retry an
+old publication by submitting it again.
 
 ## Operate
 
@@ -156,9 +226,9 @@ policy=/etc/obsidian-mcp/config.yaml
 "${k[@]}" exec "$app" -c author-0 -- obsidian-writer refresh "$policy"
 ```
 
-Refresh before the first discovery and whenever updated remote changes are
-needed. The dedicated author pulls on demand. Its full replica and journal
-live in separate directories on the private claim. Never edit that replica
+The chart starts an author worker per writable vault. Use the manual refresh
+command above when a newer replica is needed or scheduled pulls are off.
+Its full replica and journal live in separate directories on the private claim. Never edit that replica
 by hand during normal operation. The planner mounts only the replica
 read-only and the journal read-write. The reader uses its original pull-only
 replica and export. No author credentials or journal are mounted in the reader.
@@ -171,16 +241,18 @@ kubectl --context docker-desktop -n mcp exec -i deployment/obsidian-mcp -c plann
 ```
 
 Follow [the proposal workflow](limited-writes.md#local-mcp-client).
-`apply_edits` only queues the preview. Set `id` to that proposal's ID.
+In manual mode, list the queue and set `id` to your chosen proposal ID.
 Inspect the escaped diff in the terminal and enter `APPROVE` only if intended.
+Other input denies a normal proposal. Enter `DENY` to dismiss a conflict.
 
 ```bash
+"${k[@]}" exec "$app" -c author-0 -- obsidian-writer pending "$policy"
 "${k[@]}" exec -it "$app" -c author-0 -- obsidian-writer review "$policy" "$id"
 ```
 
 After approval a mirror-remote preflight refreshes the author. The writer
 rechecks file identities, all revisions, proposal expiry and exact diff.
-Changed inputs need a new review. It saves a private backup and durable
+Changes during manual review require a fresh decision. It saves a private backup and durable
 intent, edits the locked existing file, verifies the bytes and runs one
 bidirectional publication with conflict copies enabled. The client operates
 on a whole replica. Keep all other editors, scripts and Sync clients away
@@ -200,7 +272,8 @@ Check `get_edit_status`. `saved_locally` alone is insufficient.
 
 Review waits up to `verificationWaitSeconds` (0–120, default 60) for the
 independent export. A timeout leaves the transfer pending. Pending or
-uncertain transfers block other approvals and refreshes. Retry observation
+uncertain transfers block other approvals and refreshes. The worker retries
+observation for published transfers. Inspect uncertain transfers manually. Retry observation
 without uploading. Confirm index convergence separately through the reader's
 `get_note_info` revision.
 
@@ -220,6 +293,13 @@ the chosen exact revision. This command checks existing bytes only.
 ```
 
 ## Verification scope
+
+The network-disabled writer fixture exercises manual review and unattended
+publication against simulated Sync, including a pending manual proposal
+during a mode switch, confirmation by a second export, and a failed upload.
+The stdio test checks proposal status subscriptions. These checks do not
+exercise automatic publication against a real remote.
+
 
 `python -B tests/helm_writer.py` uses a temporary Docker Desktop release,
 fake credentials and simulated clients. The network-disabled Docker fixture
