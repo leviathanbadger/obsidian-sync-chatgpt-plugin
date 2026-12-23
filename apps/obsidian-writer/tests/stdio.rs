@@ -53,7 +53,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 3);
+    assert_eq!(list.len(), 4);
     let tool = list.iter().find(|t| t["name"] == "preview_edits").unwrap();
     assert!(
         tool["description"]
@@ -68,10 +68,14 @@ fn stdio_client_can_queue_but_cannot_approve() {
         "ensure_section",
         "move_section",
         "update_section",
-        "parent_section_ref",
+        "operation_ref",
+        "block_ref",
+        "block_id",
+        "content_hash",
+        "conflict_policy",
         "position",
         "expected_marker",
-        "task_ref",
+        "rebase_safe",
         "best_effort",
         "patch",
         "old_lines",
@@ -81,6 +85,21 @@ fn stdio_client_can_queue_but_cannot_approve() {
     ] {
         assert!(schema.contains(field), "{field}")
     }
+    for legacy in [
+        "heading_line",
+        "task_line",
+        "list_member_line",
+        "expected_end_line",
+        "parent_line",
+    ] {
+        assert!(!schema.contains(legacy), "{legacy}");
+    }
+    let discovery = call(
+        7,
+        "tools/call",
+        json!({"name":"list_blocks","arguments":{"vault":"fixture","path":"List.md"}}),
+    );
+    let blocks = &discovery["structuredContent"]["blocks"];
     let preview = call(
         3,
         "tools/call",
@@ -88,8 +107,8 @@ fn stdio_client_can_queue_but_cannot_approve() {
             "vault":"fixture","idempotency_key":"stdio",
             "destination":{"path":"List.md","revision":content_revision(text)},
             "operations":[
-                {"id":"edit","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["New plan","Further details"]},
-                {"id":"add","op":"create_task","text":"Priority","heading_line":3,"position":{"kind":"first"}}
+                {"id":"edit","op":"patch","target":{"block_ref":blocks[0]["block_ref"]},"old_lines":["Earlier plan"],"new_lines":["New plan","Further details"]},
+                {"id":"add","op":"create_task","text":"Priority","destination":{"kind":"list","block_ref":blocks[2]["block_ref"]},"position":{"kind":"first"}}
             ]
         }}),
     );
@@ -113,9 +132,9 @@ fn stdio_client_can_queue_but_cannot_approve() {
                 "vault":"fixture","idempotency_key":"sections",
                 "destination":{"path":"List.md","revision":content_revision(text)},
                 "operations":[
-                    {"id":"new","op":"ensure_section","title":"New","parent_heading_line":0,"position":{"kind":"first"}},
-                    {"id":"move","op":"move_section","heading_line":3,"parent_section_ref":"new","position":{"kind":"last"}},
-                    {"id":"rename","op":"update_section","section_ref":"move","title":"Open tasks"}
+                    {"id":"new","op":"ensure_section","title":"New","destination":{"kind":"root"},"position":{"kind":"first"}},
+                    {"id":"move","op":"move_section","target":{"block_ref":blocks[1]["block_ref"]},"destination":{"kind":"section","operation_ref":"new"},"position":{"kind":"last"}},
+                    {"id":"rename","op":"update_section","target":{"operation_ref":"move"},"title":"Open tasks"}
                 ]
             }
         }),

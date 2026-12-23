@@ -131,7 +131,7 @@ impl Config {
         Ok(dir)
     }
 
-    fn snapshot(&self, path: &str) -> Result<(String, Identity)> {
+    pub(crate) fn snapshot(&self, path: &str) -> Result<(String, Identity)> {
         if !approved_path(path)
             || !(self.destinations.contains(path) || self.sources.contains(path))
         {

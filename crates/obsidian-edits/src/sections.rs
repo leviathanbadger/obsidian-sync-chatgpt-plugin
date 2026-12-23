@@ -95,7 +95,7 @@ impl Sections<'_> {
             .filter(|h| h.parent == parent && h.title == title);
         if let Some(h) = matching.next() {
             if matching.next().is_some() || level.is_some_and(|l| l != h.level) {
-                return Err("Ambiguous or mismatched heading. Use an exact heading_line");
+                return Err("Ambiguous or mismatched heading. Use an exact section block_ref");
             }
             return Ok(self.doc.id(h.lines.start));
         }

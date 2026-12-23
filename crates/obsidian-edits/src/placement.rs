@@ -31,7 +31,7 @@ impl Targets {
                     .get(name)
                     .ok_or("Missing or failed operation reference")?,
             ),
-            _ => Err("Choose one original line or earlier operation reference"),
+            _ => Err("Choose one original block or earlier operation reference"),
         }
     }
 }

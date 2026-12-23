@@ -1,7 +1,10 @@
 //! Private offline journal. Only terminal review can transition a queued
 //! proposal to a saved edit. Treat any interrupted save as requiring human review.
 use crate::workspace::{Config, Identity, read};
-use obsidian_edits::{Batch, Preview, Result};
+use obsidian_edits::{
+    Batch, Preview, Result,
+    request::{ConflictPolicy, Request, Resolution},
+};
 use obsidian_vaults::content_revision;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -41,6 +44,8 @@ pub struct Receipt {
     pub proposal_id: String,
     pub expires_at_unix: u64,
     pub status: Status,
+    #[serde(default)]
+    pub resolution: Resolution,
     pub preview: Preview,
 }
 
@@ -65,7 +70,7 @@ fn key(id: &str) -> Result<&str> {
 }
 
 impl Config {
-    fn lock(&self) -> Result<File> {
+    pub(crate) fn lock(&self) -> Result<File> {
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -121,7 +126,7 @@ impl Config {
         Ok(record)
     }
 
-    pub fn preview(&self, batch: Batch) -> Result<Receipt> {
+    pub fn preview(&self, batch: Request) -> Result<Receipt> {
         let _guard = self.lock()?;
         batch.validate()?;
         let hash = content_revision(&batch.idempotency_key);
@@ -140,6 +145,7 @@ impl Config {
             return Ok(existing.receipt);
         }
         self.check_capacity()?;
+        let (batch, resolution) = self.compile(batch)?;
         let plan = self.plan(&batch)?;
         let receipt = Receipt {
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
@@ -149,6 +155,7 @@ impl Config {
                 Status::Preview
             },
             expires_at_unix: now()? + TTL,
+            resolution,
             preview: plan.preview,
         };
         let record = Record {
@@ -202,6 +209,11 @@ impl Config {
         let _guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if record.receipt.status == Status::Preview {
+            if record.receipt.resolution.rebased
+                && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
+            {
+                return Err("Rebased preview only. Refresh list_blocks and submit a new preview");
+            }
             if !self.allow_offline_writes {
                 return Err("Preview-only policy");
             }

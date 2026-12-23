@@ -1,0 +1,207 @@
+//! Public edit protocol. Only the compiler emits revision-pinned row operations.
+use crate::{Note, Policy};
+use schemars::JsonSchema;
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    pub vault: String,
+    /// Reuse only for retries of exactly the same request.
+    pub idempotency_key: String,
+    #[serde(default)]
+    pub failure_policy: Policy,
+    /// rebase_safe (default) checks a saved list_blocks snapshot at preview.
+    /// strict rejects stale inputs. preview_only prevents queuing a rebased preview.
+    #[serde(default)]
+    pub conflict_policy: ConflictPolicy,
+    pub destination: Note,
+    #[serde(default)]
+    pub sources: BTreeMap<String, Note>,
+    /// Prefer task and section operations. A patch has no semantic conflict resolution.
+    #[schemars(length(min = 1, max = 64))]
+    pub operations: Vec<Edit>,
+}
+
+#[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema, Debug)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictPolicy {
+    Strict,
+    #[default]
+    RebaseSafe,
+    PreviewOnly,
+}
+
+/// Select one original block by block_ref, native block_id or unique content_hash.
+/// A content_hash alongside an ID or reference also requires an unchanged subtree.
+/// operation_ref alone names an earlier operation result for parents, sibling
+/// anchors and section targets. Task targets must exist in the pinned note.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Selector {
+    pub block_ref: Option<String>,
+    pub block_id: Option<String>,
+    pub content_hash: Option<String>,
+    pub operation_ref: Option<String>,
+}
+
+/// Root or section for a heading. Tasks can also select an existing list
+/// or a parent task. Prefer list when prose separates groups of checkboxes.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Destination {
+    Root {},
+    Section(Selector),
+    List(Selector),
+    Task(Selector),
+}
+
+/// Position among direct siblings. After follows the anchor's whole subtree.
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Placement {
+    First {},
+    Last {},
+    Before(Selector),
+    After(Selector),
+}
+
+#[derive(Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Edit {
+    /// Insert in the specified list, section, root or parent task. Defaults to last.
+    CreateTask {
+        id: String,
+        text: String,
+        marker: Option<char>,
+        destination: Destination,
+        position: Option<Placement>,
+    },
+    /// Copy the source task and its entire subtree using the source note's selector.
+    CopyTask {
+        id: String,
+        source: String,
+        target: Selector,
+        destination: Destination,
+        position: Option<Placement>,
+    },
+    /// Replace the first-line body, change marker with expected_marker, or reorder within the list.
+    UpdateTask {
+        id: String,
+        target: Selector,
+        text: Option<String>,
+        marker: Option<char>,
+        expected_marker: Option<char>,
+        position: Option<Placement>,
+    },
+    /// Move the complete unchanged subtree.
+    MoveTask {
+        id: String,
+        target: Selector,
+        destination: Destination,
+        position: Option<Placement>,
+    },
+    /// Confirm deletion of the entire subtree by including target.content_hash.
+    RemoveTask { id: String, target: Selector },
+    /// Reuse a unique direct child or create one. Position affects creation only.
+    EnsureSection {
+        id: String,
+        title: String,
+        destination: Destination,
+        level: Option<u8>,
+        position: Option<Placement>,
+    },
+    /// Rename only the heading. Does not rewrite links.
+    UpdateSection {
+        id: String,
+        target: Selector,
+        title: String,
+    },
+    /// Move the whole section. Omit destination to reorder siblings.
+    MoveSection {
+        id: String,
+        target: Selector,
+        destination: Option<Destination>,
+        position: Option<Placement>,
+    },
+    /// Last resort for exact body text. Prefer task and section operations.
+    /// No relocation on stale input. Use target plus zero-based line_offset
+    /// within one paragraph, or start_line for a raw cross-block patch.
+    Patch {
+        id: String,
+        target: Option<Selector>,
+        line_offset: Option<usize>,
+        start_line: Option<usize>,
+        #[schemars(length(min = 1, max = 128))]
+        old_lines: Vec<String>,
+        #[schemars(length(max = 128))]
+        new_lines: Vec<String>,
+    },
+}
+
+impl Edit {
+    pub fn id(&self) -> &str {
+        match self {
+            Self::CreateTask { id, .. }
+            | Self::CopyTask { id, .. }
+            | Self::UpdateTask { id, .. }
+            | Self::MoveTask { id, .. }
+            | Self::RemoveTask { id, .. }
+            | Self::EnsureSection { id, .. }
+            | Self::UpdateSection { id, .. }
+            | Self::MoveSection { id, .. }
+            | Self::Patch { id, .. } => id,
+        }
+    }
+    pub(crate) fn destination_ref(&self) -> Option<&str> {
+        match self {
+            Self::CreateTask {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::CopyTask {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::MoveTask {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::EnsureSection {
+                destination: Destination::Section(s),
+                ..
+            }
+            | Self::MoveSection {
+                destination: Some(Destination::Section(s)),
+                ..
+            } => s.operation_ref.as_deref(),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug, Default)]
+pub struct Resolution {
+    pub rebased: bool,
+    pub conflict_policy: ConflictPolicy,
+    pub revisions: Vec<Revision>,
+    pub locations: Vec<Location>,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+pub struct Revision {
+    /// Null for the destination, otherwise the source alias.
+    pub source: Option<String>,
+    pub original_revision: String,
+    pub resolved_revision: String,
+}
+
+#[derive(Serialize, Deserialize, JsonSchema, Debug)]
+pub struct Location {
+    pub operation: String,
+    pub role: String,
+    pub original_line: usize,
+    pub resolved_line: usize,
+    pub resolved_ref: String,
+}

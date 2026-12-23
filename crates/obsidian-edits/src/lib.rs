@@ -1,9 +1,12 @@
 //! Pure, revision-pinned edit batches. No filesystem access or scheduling.
+mod compile;
 mod document;
 mod edit;
 mod patch;
 mod placement;
+pub mod request;
 mod sections;
+pub mod snapshot;
 mod types;
 
 use document::{Owner, task};
@@ -81,6 +84,19 @@ impl Batch {
         let mut outcomes = vec![];
         let mut new_sections = vec![];
         for op in &self.operations {
+            if let Operation::Skipped { id, reason, .. } = op {
+                if self.failure_policy != Policy::BestEffort {
+                    return Err("Unresolved operation");
+                }
+                outcomes.push(Outcome {
+                    id: id.clone(),
+                    status: "skipped".into(),
+                    reason: Some(reason.clone()),
+                    line: None,
+                    heading_level: None,
+                });
+                continue;
+            }
             let mut next_targets = targets.clone();
             let attempt = if conflicts.contains(op.id()) {
                 Err("Overlapping edits or relocated anchor")
@@ -259,24 +275,27 @@ impl Batch {
                     conflicts.insert(op.id());
                     conflicts.insert(other.id());
                 }
-                let (parent, position) = match other {
+                let (parent, member, position) = match other {
                     CreateTask {
                         parent_line,
+                        list_member_line,
                         position,
                         ..
                     }
                     | MoveTask {
                         parent_line,
+                        list_member_line,
                         position,
                         ..
                     }
                     | CopyTask {
                         parent_line,
+                        list_member_line,
                         position,
                         ..
-                    } => (*parent_line, position.as_ref()),
-                    UpdateTask { position, .. } => (None, position.as_ref()),
-                    _ => (None, None),
+                    } => (*parent_line, *list_member_line, position.as_ref()),
+                    UpdateTask { position, .. } => (None, None, position.as_ref()),
+                    _ => (None, None, None),
                 };
                 let anchor = match position {
                     Some(
@@ -289,10 +308,17 @@ impl Batch {
                         .as_ref()
                         .is_some_and(|range| span.contains(range.start())))
                     || (moving
-                        && [anchor, parent]
-                            .into_iter()
-                            .flatten()
-                            .any(|line| span.contains(&line)))
+                        && [
+                            anchor,
+                            parent,
+                            member.filter(|_| {
+                                op.id() != other.id()
+                                    && matches!(op, MoveTask { .. } | RemoveTask { .. })
+                            }),
+                        ]
+                        .into_iter()
+                        .flatten()
+                        .any(|line| span.contains(&line)))
                 {
                     conflicts.insert(op.id());
                     conflicts.insert(other.id());

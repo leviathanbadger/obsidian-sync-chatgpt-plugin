@@ -1490,6 +1490,7 @@ dependencies = [
  "libc",
  "obsidian-edits",
  "obsidian-fs",
+ "obsidian-markdown",
  "obsidian-vaults",
  "rmcp",
  "schemars",

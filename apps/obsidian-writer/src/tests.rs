@@ -1,3 +1,4 @@
+mod blocks;
 use super::*;
 use crate::journal::Status;
 use serde_json::json;
@@ -17,12 +18,17 @@ fn fixture() -> (TempDir, Config) {
     (base, Config::load(&path).unwrap())
 }
 
-fn request(cfg: &Config) -> Batch {
+fn blocks(cfg: &Config, path: &str) -> BlockPage {
+    cfg.discover(serde_json::from_value(json!({"path":path,"vault":"sample"})).unwrap())
+        .unwrap()
+}
+
+fn request(cfg: &Config) -> Request {
     serde_json::from_value(json!({"vault":"sample","idempotency_key":"a",
         "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
         "sources":{"input":{"path":"Source.md","revision":cfg.revision("Source.md").unwrap()}},
-        "operations":[{"id":"copy","op":"copy_task","source":"input","line":1,"heading_line":1},
-            {"id":"finish","op":"update_task","line":2,"expected_marker":" ","marker":"x"}]
+        "operations":[{"id":"copy","op":"copy_task","source":"input","target":{"block_ref":blocks(cfg,"Source.md").blocks[1].block_ref},"destination":{"kind":"section","block_ref":blocks(cfg,"List.md").blocks[0].block_ref}},
+            {"id":"finish","op":"update_task","target":{"block_ref":blocks(cfg,"List.md").blocks[2].block_ref},"expected_marker":" ","marker":"x"}]
     }))
     .unwrap()
 }
@@ -32,7 +38,7 @@ fn patch_requires_permission_and_fresh_approval_even_for_best_effort() {
     let (_base, mut cfg) = fixture();
     let path = cfg.root.join("List.md");
     fs::write(&path, "Draft\n").unwrap();
-    let make_batch = |key: &str| -> Batch {
+    let make_batch = |key: &str| -> Request {
         serde_json::from_value(json!({
             "vault":"sample","idempotency_key":key,"failure_policy":"best_effort",
             "destination":{"path":"List.md","revision":obsidian_vaults::content_revision("Draft\n")},
@@ -76,9 +82,9 @@ fn section_edits_require_review_and_save_one_exact_result() {
         "vault":"sample","idempotency_key":"sections",
         "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
         "operations":[
-            {"id":"new","op":"ensure_section","title":"Next","parent_heading_line":0,"position":{"kind":"after","heading_line":1}},
-            {"id":"rename","op":"update_section","heading_line":1,"title":"Today"},
-            {"id":"move","op":"move_section","section_ref":"new","position":{"kind":"before","section_ref":"rename"}}
+            {"id":"new","op":"ensure_section","title":"Next","destination":{"kind":"root"},"position":{"kind":"after","block_ref":blocks(&cfg,"List.md").blocks[0].block_ref}},
+            {"id":"rename","op":"update_section","target":{"block_ref":blocks(&cfg,"List.md").blocks[0].block_ref},"title":"Today"},
+            {"id":"move","op":"move_section","target":{"operation_ref":"new"},"position":{"kind":"before","operation_ref":"rename"}}
         ]
     })).unwrap();
     let id = cfg.preview(batch).unwrap().proposal_id;

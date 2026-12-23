@@ -39,6 +39,12 @@ pub enum Policy {
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Operation {
+    /// A failed selector in a compiled best-effort request.
+    Skipped {
+        id: String,
+        reason: String,
+        destination_ref: Option<String>,
+    },
     /// Last resort for plain Markdown body text. Prefer task and section operations
     /// whenever possible. Requires allow_patches. Exact match only, with no fuzzy
     /// search, relocation or merge on conflict. Reread and replan if stale.
@@ -213,6 +219,9 @@ impl Operation {
 
     pub(crate) fn destination_ref(&self) -> Option<&str> {
         match self {
+            Self::Skipped {
+                destination_ref, ..
+            } => destination_ref.as_deref(),
             Self::CreateTask { section_ref, .. }
             | Self::CopyTask { section_ref, .. }
             | Self::MoveTask { section_ref, .. }
@@ -226,7 +235,8 @@ impl Operation {
 
     pub fn id(&self) -> &str {
         match self {
-            Self::Patch { id, .. }
+            Self::Skipped { id, .. }
+            | Self::Patch { id, .. }
             | Self::CreateTask { id, .. }
             | Self::CopyTask { id, .. }
             | Self::UpdateTask { id, .. }

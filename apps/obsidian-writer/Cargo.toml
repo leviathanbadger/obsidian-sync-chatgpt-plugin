@@ -8,6 +8,7 @@ publish.workspace = true
 cap-std.workspace = true
 cap-fs-ext.workspace = true
 obsidian-edits.workspace = true
+obsidian-markdown.workspace = true
 obsidian-fs.workspace = true
 obsidian-vaults.workspace = true
 rmcp = {workspace=true, features=["macros","transport-io"]}

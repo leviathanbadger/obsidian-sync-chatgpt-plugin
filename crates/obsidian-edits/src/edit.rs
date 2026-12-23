@@ -50,6 +50,15 @@ fn replace_body(
             row.push(' ')
         }
         row.push_str(text);
+        // Native IDs are addressable metadata, independent of replacement prose.
+        if let Some(block) = note
+            .blocks
+            .iter()
+            .find(|b| b.lines.start == line && b.lines.end == line)
+        {
+            row.push_str(" ^");
+            row.push_str(&block.id);
+        }
     }
     if let Some(c) = marker {
         if c.is_control() {
@@ -139,6 +148,7 @@ pub fn apply(
     };
     let mut removed = false;
     let id = match op {
+        Skipped { .. } => return Err("Unresolved operation"),
         Patch {
             start_line,
             old_lines,
@@ -216,7 +226,7 @@ pub fn apply(
             let t = task(note, start)?;
             doc.item(note, start)?;
             if doc.id(t.end_line) != *expected_end_line {
-                return Err("Confirm the original end_line of the subtree");
+                return Err("Task subtree changed. Refresh list_blocks");
             }
             for row in doc.rows.drain(start - 1..t.end_line) {
                 inert(&row.text)?;
@@ -334,7 +344,7 @@ pub fn apply(
             }
             let from = targets.line(&doc, Some(*line), None)?;
 
-            if let Some(position) = position {
+            let placement = if let Some(position) = position {
                 let t = task(note, from)?;
                 let parent_line = t.parent_line.map(|p| doc.id(p));
                 let heading_line = parent_line.is_none().then(|| {
@@ -349,29 +359,24 @@ pub fn apply(
                     member: Some(*line),
                     position: Some(position),
                 };
-                let mut place = selector.locate(&doc, note, targets, *line)?;
-                replace_body(
-                    &mut doc,
-                    note,
-                    from,
-                    text.as_deref(),
-                    *marker,
-                    *expected_marker,
-                )?;
-                let rows = detach(&mut doc, from, t.end_line, &mut place.at)?;
+                Some((selector.locate(&doc, note, targets, *line)?, t.end_line))
+            } else {
+                None
+            };
+            replace_body(
+                &mut doc,
+                note,
+                from,
+                text.as_deref(),
+                *marker,
+                *expected_marker,
+            )?;
+            if let Some((mut place, end)) = placement {
+                let rows = detach(&mut doc, from, end, &mut place.at)?;
                 for row in &rows {
                     inert(&row.text)?
                 }
                 doc.rows.splice(place.at..place.at, rows);
-            } else {
-                replace_body(
-                    &mut doc,
-                    note,
-                    from,
-                    text.as_deref(),
-                    *marker,
-                    *expected_marker,
-                )?;
             }
             *line
         }
