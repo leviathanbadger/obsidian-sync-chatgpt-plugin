@@ -13,6 +13,9 @@ Obsidian Sync  →  pull-only worker  →  private PVC (keys, raw replica)
                          └── sanitized status  → shared emptyDir → get_sync_status
 ```
 
+[Optional reviewed writes](headless-writer.md) use a separate author claim
+and a separate stdio planner. They never change the pull direction above.
+
 Use Kubernetes 1.29+ with native sidecars enabled. A single pod and
 `Recreate` avoid concurrent workers during normal upgrades. Never scale this
 deployment above one, force-delete active workers or share a claim across

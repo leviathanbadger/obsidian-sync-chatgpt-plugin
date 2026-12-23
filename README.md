@@ -5,7 +5,9 @@ its vaults in local YAML files. The server never discovers vaults automatically.
 
 See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [desktop and Headless Sync options](docs/obsidian-sync.md), and
-[offline writer](docs/limited-writes.md#try-the-offline-writer). The reader indexes
+[reviewed Headless writes](docs/headless-writer.md). The separate writer
+also supports [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
+The reader indexes
 local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
 [agent comments](#agent-comments) that live outside the vault.
@@ -633,7 +635,7 @@ The existing `blocks` array continues to report native Obsidian IDs.
 References identify one occurrence in a vault, path and revision. A
 `content_hash` covers the entire block including descendants, excluding the
 file signature and trailing line breaks. Identical blocks can share a hash.
-See the [offline writer](docs/limited-writes.md#block-references-and-conflicts)
+See the [writer](docs/limited-writes.md#block-references-and-conflicts)
 for the separate discovery and review procedure. The [recovery guide](docs/writer-recovery.md)
 covers diagnosing conflicts, regenerating previews and reversing a reviewed save.
 
@@ -1178,7 +1180,7 @@ read the full text.
 
 ### Properties, tags and filtered search
 
-The [offline writer](docs/limited-writes.md#properties-tags-and-aliases) supports reviewed edits to frontmatter properties, tags and aliases. The reader tools below remain read-only.
+The [writer](docs/limited-writes.md#properties-tags-and-aliases) supports reviewed edits to frontmatter properties, tags and aliases. The reader tools below remain read-only.
 
 Use `get_note_info` to inspect a note's current `aliases`, `tags` and
 `properties`. Check `warning` for skipped or incomplete metadata. The reader
@@ -1270,7 +1272,7 @@ HTTP dependency.
 | Member | Responsibility |
 | --- | --- |
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
-| [apps/obsidian-writer](apps/obsidian-writer/src) | Preview explicit offline batches over stdio and review them locally on synthetic notes. |
+| [apps/obsidian-writer](apps/obsidian-writer/src) | Preview batches over stdio and review in a terminal, offline or via an opt-in Headless author. |
 | [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits, [section edits](docs/limited-writes.md#position-move-and-rename-sections) and [opt-in text patches](docs/limited-writes.md#exact-body-patches), then validate the resulting Markdown structure. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |

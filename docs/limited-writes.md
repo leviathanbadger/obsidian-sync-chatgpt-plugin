@@ -1,6 +1,8 @@
 # Limited writes for Obsidian
 
-**Implemented for offline fixtures only.** A batch can read several notes and edit one existing
+**Disabled by default.** Use the [Headless author pilot](headless-writer.md)
+for reviewed Sync publication or the offline fixture below.
+A batch can read several notes and edit one existing
 Markdown note in one approval and one save. Source notes stay unchanged.
 Reject a missing destination even in a folder with
 no known template. File creation, renaming, deletion and restore are out
@@ -133,23 +135,18 @@ The local HTTP listener is unauthenticated. Leave write handlers and Sync
 controls out of the reader. Keep vault mounts read-only, replicas pull-only
 and credentials and plugin code outside the reader.
 
-The separate `obsidian-writer` runs over local stdio with synthetic notes.
-Before live use, require authenticated pairing, explicit per-vault
-permissions and local human approval of the exact diff. Expose only selected
-writer tool names through the Gateway after testing. Tool annotations and
-chat confirmations cannot authorize edits.
-
-Choose one trusted executor per opted-in vault. A dedicated Headless worker
-would own its own private bidirectional replica and serialize Sync and edits.
-Alternatively, a paired desktop companion could edit via Obsidian's
-[Vault API](https://docs.obsidian.md/Plugins/Vault) under desktop Sync.
-Give the MCP process no writable mount or Sync credentials. Never run Headless
-against the desktop directory or offer arbitrary shell or plugin commands.
+The separate `obsidian-writer` runs over stdio. For the Headless pilot,
+authenticated operator access through Kubernetes exec starts the planner.
+The dedicated author owns the isolated writable replica, serializes Sync
+and edits, and requires terminal approval of the exact diff. Never grant
+agents general exec access. A paired desktop companion using Obsidian's
+[Vault API](https://docs.obsidian.md/Plugins/Vault) remains a future option.
+Never run Headless against the desktop directory.
 
 ## Delivery order
 
-The offline planner implements W0 through W8. Live execution, Sync and
-remote approval remain future work.
+The offline planner implements W0 through W8. W9 adds operator-reviewed
+Headless publication. The unauthenticated reader has no write tools.
 
 | Stage | Scope | Required evidence |
 | --- | --- | --- |
@@ -162,6 +159,7 @@ remote approval remain future work.
 | W6 | [Edit paragraphs and checkbox lists](#paragraphs-and-task-lists). | Verify block boundaries, native IDs, sibling order, nested tasks and explicit confirmation of deleted prose. |
 | W7 | [Edit properties, tags and aliases](#properties-tags-and-aliases). | Validate typed values, preserve unrelated YAML and the Markdown body, and refuse stale field changes. |
 | W8 | [Conflict reporting, semantic rebase, recovery, undo and offline Sync comparisons](writer-recovery.md). | Recheck identities, approvals and exact revisions. Keep divergent saves blocked. |
+| W9 | [Dedicated Headless author](headless-writer.md). | One preflight and one publication per reviewed batch, independent pull verification and a durable stop on uncertainty. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -530,8 +528,10 @@ commit or automatic rollback over newer edits.
 
 ## Requirements for live approval, synchronization and recovery
 
-These gates apply before connecting a live vault. The offline executor
-cannot provide a conditional atomic replacement or coordinate with Sync.
+These gates describe the requirements for wider rollout. The Headless
+pilot relies on an isolated single-writer claim, a locked existing file
+and journal recovery. It cannot provide atomic remote compare-and-swap,
+crash-atomic local writes or authenticated multi-user delegation.
 
 1. Validate local folder and operation allowlists, Markdown file type,
    path components and file identity. Deny hidden, linked, aliased, settings,

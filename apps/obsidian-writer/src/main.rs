@@ -1,4 +1,4 @@
-//! Local stdio only. No listener, reader router, remote approval or Sync.
+//! Local stdio planner and separate terminal executor. Only the author can publish.
 mod discovery;
 mod journal;
 #[cfg(test)]

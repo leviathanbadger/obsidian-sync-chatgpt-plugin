@@ -37,12 +37,12 @@ The last column is the check to pass before moving on.
 | 7 | **Done — tasks and reviews.** `list_tasks` filters by status, marker, note, folder, tags and explicit dates. `list_changes` tracks observations since a checkpoint. [Weekly review](weekly-review.md) combines both tools with daily reads. | Preserve custom checkbox markers, parent headings and source lines. Ignore examples in code. After a restart, expire in-memory change cursors explicitly. |
 | 8 | **Implemented — [vault events](note-events.md).** The private Windows relay supports note and property changes, rolling daily-note filters, comments, Sync transitions, image and video processing, search membership, provider blocks and history gaps. All support summaries and optional aggregation. | Test create, edit, rename and removal on an isolated reader, then verify discovery through the Gateway. Confirm a real subscription from the intended Dot separately. |
 | 9 | **History and maintenance.** Where supported, add `list_note_versions`, `read_note_version` and `diff_note_versions`, followed by `find_unresolved_links`, `find_orphan_notes` and `find_related_notes`. | Require an explicit visible file for history. Bound diffs and label their source. Explain related results with shared tags, links or matching passages. No restore or cleanup action. |
-| 10 | **Optional writes, offline prototype.** The [separate local writer](limited-writes.md) supports reviewed edits to an existing synthetic note, [proposal rebasing, recovery, undo and offline Sync comparisons](writer-recovery.md). Live writes remain disabled. | Verify conditional saves, authenticated approval, live Sync divergence detection and Templater safety on an isolated disposable vault before enabling remote writes. |
+| 10 | **Optional writes, Headless pilot.** The [separate writer](limited-writes.md) supports reviewed edits, [rebasing, recovery and undo](writer-recovery.md), plus [opt-in Sync publication](headless-writer.md). | A disposable remote passed the two-operation proof. Test real conflicts, encrypted vaults and Templater before broader rollout. |
 
 The [Headless sidecar](obsidian-sync.md#unattended-pilot) is available per
 vault. Steps 3–7 work with either desktop mounts or Headless exports.
 History depends on the selected Sync client.
-The offline task writer runs independently of the reader and the Sync workers.
+The optional writer remains separate from the reader and its pull-only workers.
 
 ## Event sources
 

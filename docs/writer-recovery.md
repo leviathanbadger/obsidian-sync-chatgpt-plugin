@@ -1,5 +1,9 @@
 # Offline edit conflicts and recovery
 
+For an enabled [Headless author](headless-writer.md#verify-and-recover),
+use the live transfer state and independent pull verification. The offline
+evidence commands below cannot clear a Headless transfer.
+
 These procedures apply to the [isolated writer](limited-writes.md#try-the-offline-writer).
 Use synthetic files only. The reader and the pull-only Headless replicas have
 no writer tools. The operator owns the private journal, local approval and
