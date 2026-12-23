@@ -63,6 +63,7 @@ impl Config {
             operations: vec![],
         };
         let receipt = Receipt {
+            sync_observation: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             origin: Some(Origin::Undo {
                 proposal_id: id.into(),

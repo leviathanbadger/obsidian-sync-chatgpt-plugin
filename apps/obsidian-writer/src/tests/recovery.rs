@@ -211,3 +211,98 @@ fn undo_rechecks_destination_and_backup_after_preview() {
         assert_eq!(fs::read(&note).unwrap(), expected);
     }
 }
+
+#[test]
+fn offline_divergence_preserves_evidence_and_blocks_existing_and_future_approvals() {
+    let (_base, cfg) = fixture();
+    let id = saved(&cfg);
+    let path = cfg.root.join("List.md");
+    let content = fs::read_to_string(&path).unwrap();
+    let rev = cfg.revision("List.md").unwrap();
+    let observe = |text: &str, copies: Vec<&str>, accept: Option<&str>| {
+        cfg.observe(
+            &id,
+            serde_json::from_value(json!({
+                "vault":"sample","path":"List.md","remote":{"state":"present","text":text},
+                "conflict_copies":copies,"indexed_revision":rev
+            }))
+            .unwrap(),
+            accept,
+        )
+    };
+    let matched = observe(&content, vec![], None).unwrap();
+    assert_eq!(
+        matched.sync_observation.unwrap().index_matches_local,
+        Some(true)
+    );
+    let queued = cfg.undo(&id, "revert".into()).unwrap().proposal_id;
+    cfg.submit(&queued).unwrap();
+    let blocked = observe("Other version", vec!["Conflict text"], None).unwrap();
+    assert_eq!(blocked.status, Status::SavedLocally);
+    let public = serde_json::to_string(&blocked).unwrap();
+    assert!(!public.contains("Other version") && !public.contains("Conflict text"));
+    assert!(public.contains("diverged"));
+    assert!(cfg.review(&queued, |_, _| true).is_err());
+    assert_eq!(
+        cfg.review(&queued, |_, _| false).unwrap().status,
+        Status::Denied
+    );
+    let fresh = cfg.undo(&id, "later".into()).unwrap().proposal_id;
+    assert!(cfg.submit(&fresh).is_err());
+    assert!(observe("Other version", vec![], Some(&rev)).is_err());
+    assert!(observe(&content, vec!["extra"], Some(&rev)).is_err());
+    assert!(observe(&content, vec![], Some("wrong")).is_err());
+    observe(&content, vec![], None).unwrap();
+    assert!(cfg.submit(&fresh).is_err());
+    let evidence = fs::read_to_string(
+        cfg.state
+            .join(format!("divergence-{}.json", id.split_once('.').unwrap().0)),
+    )
+    .unwrap();
+    assert!(evidence.contains("Other version") && evidence.contains("Conflict text"));
+    let resolved = observe(&content, vec![], Some(&rev)).unwrap();
+    assert!(
+        serde_json::to_string(&resolved)
+            .unwrap()
+            .contains("reconciled")
+    );
+    assert_eq!(cfg.submit(&fresh).unwrap().status, Status::AwaitingApproval);
+    assert_eq!(fs::read_to_string(path).unwrap(), content);
+}
+
+#[test]
+fn deletion_conflict_copy_and_wrong_note_do_not_confirm_a_save() {
+    let (_base, cfg) = fixture();
+    let id = saved(&cfg);
+    let content = fs::read_to_string(cfg.root.join("List.md")).unwrap();
+    let evidence = |path: &str, remote: serde_json::Value, copies: Vec<&str>| {
+        serde_json::from_value(json!({
+            "vault":"sample","path":path,"remote":remote,"conflict_copies":copies
+        }))
+        .unwrap()
+    };
+    let missing = json!({"state":"deleted"});
+    assert!(
+        cfg.observe(&id, evidence("Other.md", missing.clone(), vec![]), None)
+            .is_err()
+    );
+    assert!(cfg.status(&id).unwrap().sync_observation.is_none());
+    let copies = cfg
+        .observe(
+            &id,
+            evidence(
+                "List.md",
+                json!({"state":"present","text":content}),
+                vec!["other"],
+            ),
+            None,
+        )
+        .unwrap();
+    assert_eq!(copies.sync_observation.unwrap().conflict_copy_count, 1);
+    let result = cfg
+        .observe(&id, evidence("List.md", missing, vec![]), None)
+        .unwrap();
+    assert!(result.sync_observation.unwrap().remote_revision.is_none());
+    let next = cfg.undo(&id, "unavailable".into()).unwrap();
+    assert!(cfg.submit(&next.proposal_id).is_err());
+}

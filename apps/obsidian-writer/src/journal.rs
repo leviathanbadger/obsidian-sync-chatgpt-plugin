@@ -2,6 +2,7 @@
 //! proposal to a saved edit. Preserve the semantic request for fresh previews.
 mod conflict;
 mod recovery;
+mod sync;
 mod undo;
 use crate::workspace::{Config, Identity, read};
 pub use conflict::Conflict;
@@ -56,6 +57,8 @@ pub enum Origin {
 pub struct Receipt {
     #[serde(default)]
     pub origin: Option<Origin>,
+    #[serde(default)]
+    pub sync_observation: Option<sync::ObservationResult>,
     #[serde(default)]
     pub conflicts: Vec<Conflict>,
     pub proposal_id: String,
@@ -218,6 +221,7 @@ impl Config {
         let receipt = Receipt {
             conflicts: Conflict::skipped(&plan.preview),
             origin,
+            sync_observation: None,
             proposal_id: format!("{key}.{}", Uuid::new_v4()),
             status: if plan.before == plan.after {
                 Status::Unchanged
@@ -241,7 +245,42 @@ impl Config {
     }
 
     pub fn status(&self, id: &str) -> Result<Receipt> {
-        Ok(self.lookup(id)?.receipt)
+        let mut record = self.lookup(id)?;
+        if matches!(
+            record.receipt.status,
+            Status::Preview | Status::AwaitingApproval
+        ) {
+            self.check_offline()?;
+            for note in record
+                .batch
+                .sources
+                .values()
+                .chain([&record.batch.destination])
+            {
+                let issue = match self.snapshot(&note.path) {
+                    Ok((_, identity)) if Some(&identity) != record.identities.get(&note.path) => {
+                        Some("Input identity changed")
+                    }
+                    Ok((text, _)) if content_revision(&text) != note.revision => {
+                        Some("Input revision changed")
+                    }
+                    Err(_) => Some("Input missing or inaccessible"),
+                    _ => None,
+                };
+                if let Some(reason) = issue {
+                    let mut conflict = Conflict::new(None, reason);
+                    if reason == "Input revision changed"
+                        && record.request.is_some()
+                        && record.receipt.resolution.conflict_policy == ConflictPolicy::RebaseSafe
+                    {
+                        conflict.next_step = "Use rebase_edits and review a fresh preview".into();
+                    }
+                    record.receipt.conflicts.push(conflict);
+                    break;
+                }
+            }
+        }
+        Ok(record.receipt)
     }
 
     fn check_capacity(&self) -> Result<()> {
@@ -297,6 +336,7 @@ impl Config {
 
     fn check_pending(&self, approval: Option<&str>) -> Result<()> {
         self.each_record(|record| match record.receipt.status {
+            _ if record.receipt.diverged() => Err("Reconcile Sync divergence first"),
             Status::RecoveryRequired => Err("Reconcile interrupted save first"),
             Status::AwaitingApproval if approval != Some(&record.receipt.proposal_id) => {
                 Err("Another proposal awaits review")

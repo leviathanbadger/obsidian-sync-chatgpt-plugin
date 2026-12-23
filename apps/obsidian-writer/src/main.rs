@@ -135,7 +135,7 @@ impl Config {
             .map_err(Conflict::error)
     }
     #[tool(
-        description = "Get the historical proposal and local save status. No Sync or reader index confirmation is implied.",
+        description = "Get the historical proposal, active input conflicts and local save status. Any sync_observation describes operator-supplied offline evidence only. No live Sync or index confirmation is implied.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_status(
@@ -210,6 +210,26 @@ fn confirm(batch: &Batch, receipt: &Receipt) -> bool {
     io::stdin().read_line(&mut answer).is_ok() && answer.trim() == "APPROVE"
 }
 
+fn compare_sync(path: &str, id: &str, revision: Option<&str>) -> obsidian_edits::Result<()> {
+    let config = Config::load(Path::new(path))?;
+    let mut raw = Vec::new();
+    io::stdin()
+        .take(1048577)
+        .read_to_end(&mut raw)
+        .map_err(|_| "Cannot read Sync evidence")?;
+    if raw.len() > 1048576 {
+        return Err("Sync evidence exceeds 1 MiB");
+    }
+    let observation = serde_json::from_slice(&raw).map_err(|_| "Invalid Sync evidence")?;
+    let result = config.observe(id, observation, revision)?;
+    println!(
+        "{}",
+        serde_json::to_string(&result.sync_observation)
+            .map_err(|_| "Cannot serialize Sync comparison")?
+    );
+    Ok(())
+}
+
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> obsidian_edits::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -270,6 +290,10 @@ async fn main() -> obsidian_edits::Result<()> {
             }
             println!("{}", queued.proposal_id)
         }
+        [cmd, path, id] if cmd == "observe-sync" => compare_sync(path, id, None)?,
+        [cmd, path, id, revision] if cmd == "reconcile-sync" => {
+            compare_sync(path, id, Some(revision))?
+        }
         [cmd, path] if cmd == "recover" => {
             let reports = Config::load(Path::new(path))?.recover()?;
             println!(
@@ -283,7 +307,7 @@ async fn main() -> obsidian_edits::Result<()> {
         ),
         _ => {
             return Err(
-                "Use serve POLICY, recover POLICY, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
+                "Use serve POLICY, recover POLICY, observe-sync POLICY ID, reconcile-sync POLICY ID REVISION, queue POLICY, blocks POLICY NOTE, revision POLICY NOTE, or review POLICY PROPOSAL_ID",
             );
         }
     }
