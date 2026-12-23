@@ -65,6 +65,9 @@ pub(crate) enum MediaStatus {
 #[derive(Serialize, JsonSchema)]
 #[schemars(inline)]
 pub struct Analysis {
+    /// Original raster details where available without a network fetch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<obsidian_images::ImageMetadata>,
     /// One-based embed or link start in note Markdown. Omitted for comments.
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<usize>,
@@ -119,14 +122,16 @@ impl Media {
             Image::Disabled => MediaStatus::Disabled,
             Image::Skipped => MediaStatus::Skipped,
         };
-        self.push(
+        if let Some(item) = self.push(
             Kind::Image,
             i,
             status,
             report.description,
             report.reason,
             report.retryable,
-        );
+        ) {
+            item.metadata = report.metadata;
+        }
     }
 
     pub(crate) fn record(
@@ -156,7 +161,7 @@ impl Media {
         description: Option<&str>,
         reason: Option<&'static str>,
         retryable: bool,
-    ) {
+    ) -> Option<&mut Analysis> {
         let position = self.total();
         match status {
             MediaStatus::Pending | MediaStatus::Retrying | MediaStatus::NotIndexed => {
@@ -173,6 +178,7 @@ impl Media {
             // Each description may be 16 KiB. Copy only the requested page.
             if items.len() < ANALYSIS_PAGE_SIZE {
                 items.push(Analysis {
+                    metadata: None,
                     line: None,
                     kind,
                     index,
@@ -189,10 +195,12 @@ impl Media {
                     retryable: (!matches!(status, MediaStatus::Ready | MediaStatus::MetadataOnly))
                         .then_some(retryable),
                 });
+                return items.last_mut();
             } else {
                 self.next_analysis_offset.get_or_insert(position);
             }
         }
+        None
     }
 }
 

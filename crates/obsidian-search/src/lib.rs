@@ -31,6 +31,7 @@ pub struct SearchSnapshot {
 pub use status::{DescriptionStatus, ImageProgress, IndexStatus};
 
 pub struct ImageReport<T> {
+    pub metadata: Option<obsidian_images::ImageMetadata>,
     pub status: DescriptionStatus,
     pub description: Option<T>,
     pub reason: Option<&'static str>,

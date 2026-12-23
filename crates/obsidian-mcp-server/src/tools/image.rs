@@ -22,6 +22,18 @@ enum Mode {
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
+pub(crate) struct GetImageMetadata {
+    pub vault: String,
+    /// Vault-relative image file, or Markdown note when image_index is given.
+    path: String,
+    /// Zero-based embed from get_outline or search_notes.
+    image_index: Option<usize>,
+    /// Optional note revision with image_index.
+    revision: Option<String>,
+}
+
+#[derive(Deserialize, schemars::JsonSchema)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct ReadImage {
     pub vault: String,
     /// Vault-relative image file, or Markdown note when image_index is given.
@@ -43,6 +55,23 @@ impl ReadImage {
         search: &WatchedIndex,
         remote: Option<&RemoteImages>,
     ) -> Result<CallToolResult, String> {
+        let target = GetImageMetadata {
+            vault: self.vault,
+            path: self.path,
+            image_index: self.image_index,
+            revision: self.revision,
+        };
+        self.mode.response(target.load(vault, search, remote)?)
+    }
+}
+
+impl GetImageMetadata {
+    pub fn load(
+        self,
+        vault: &Vault,
+        search: &WatchedIndex,
+        remote: Option<&RemoteImages>,
+    ) -> Result<Picture, String> {
         if let Some((scheme, _)) = self.path.trim_start().split_once("://")
             && (scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https"))
         {
@@ -78,7 +107,7 @@ impl ReadImage {
             "Expected an accessible PNG, JPEG, WebP or GIF up to 8 MiB. \
              Use an exact path for ambiguous names.",
         )?;
-        self.mode.response(picture)
+        Ok(picture)
     }
 }
 

@@ -159,7 +159,7 @@ class LocalMcp(unittest.TestCase):
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
-            "list_blocks", "get_outline", "read_section", "read_image", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
+            "list_blocks", "get_outline", "read_section", "read_image", "get_image_metadata", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
         }, {tool["name"] for tool in tools})
         writes = {"create_comment", "update_comment", "delete_comment", "reattach_comment"}
         self.assertLessEqual(writes | {"list_comments", "get_comment", "list_orphan_comments", "list_comment_changes"},
@@ -167,7 +167,7 @@ class LocalMcp(unittest.TestCase):
         for tool in tools:
             self.assertIs(tool["annotations"]["readOnlyHint"], tool["name"] not in writes)
             self.assertIs(tool["annotations"]["openWorldHint"],
-                          tool["name"] in (writes - {"delete_comment"}) | {"read_image"})
+                          tool["name"] in (writes - {"delete_comment"}) | {"read_image", "get_image_metadata"})
 
         for tool in tools:
             if tool["name"] in {"get_image_description", "get_video_metadata", "get_comment"}:
@@ -937,10 +937,15 @@ class LocalMcp(unittest.TestCase):
         (vault / "inline.md").write_text(f"![](data:image/png;base64,{png})\n![](https://example.org/test)")
         for args in [{"path": "diagram.png"}, {"path": name, "image_index": 0, "revision": revision},
                      {"path": "inline.md", "image_index": 0}]:
+            data = base64.b64decode(png)
+            info = call("get_image_metadata", vault="Example", **args)["structuredContent"]
+            self.assertEqual(info, dict(format="png", mime_type="image/png", width=1, height=1,
+                                        size_bytes=len(data), sha256=hashlib.sha256(data).hexdigest()))
             image = call("read_image", vault="Example", **args)["content"][0]
             self.assertEqual((image["type"], image["mimeType"], image["data"]), ("image", "image/png", png))
         for args in [{"path": "inline.md", "image_index": 1}, {"path": name, "image_index": 0, "revision": "old"},
                      {"path": "../diagram.png"}, {"path": ".obsidian/hidden.png"}, {"path": name}]:
+            self.assertTrue(call("get_image_metadata", vault="Example", **args)["isError"])
             self.assertTrue(call("read_image", vault="Example", **args)["isError"])
         for args in [{"path": "https://example.org/test.png?token=private"},
                      {"path": "HtTp://example.org/test.png", "image_index": 0}]:

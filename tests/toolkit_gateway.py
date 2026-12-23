@@ -50,7 +50,7 @@ class ToolkitTest(unittest.TestCase):
         reader = self.obsidian_tools()
         self.assertLessEqual({"find_notes", "list_recent_notes", "list_daily_notes", "read_daily_notes",
                               "list_tags", "list_properties", "resolve_link", "get_links",
-                              "get_backlinks", "get_note_context", "get_image_description", "get_video_metadata", "list_blocks", "list_tasks", "list_changes",
+                              "get_backlinks", "get_note_context", "get_image_description", "get_image_metadata", "get_video_metadata", "list_blocks", "list_tasks", "list_changes",
                               "list_comment_changes", "list_media_changes", "list_task_changes"},
                              set(reader))
         self.assertLessEqual({"phrase", "tags", "properties", "exclude", "since", "before", "folder"},

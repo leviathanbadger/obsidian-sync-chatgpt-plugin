@@ -10,6 +10,7 @@ type Id = (Arc<FileId>, usize);
 
 #[derive(Clone)]
 struct Job {
+    metadata: Option<obsidian_images::ImageMetadata>,
     source: Source,
     next: Option<Instant>,
     failure: Option<(SystemTime, String)>,
@@ -130,6 +131,7 @@ impl State {
     ) -> Result<crate::ImageReport<&str>, &'static str> {
         let report = |status, description, reason, retryable| {
             Ok(crate::ImageReport {
+                metadata: None,
                 status,
                 description,
                 reason,
@@ -162,10 +164,19 @@ impl State {
                 true,
             );
         };
+        let key = (id.clone(), image_index);
+        let report = |status, description, reason, retryable| {
+            let mut result = report(status, description, reason, retryable)?;
+            result.metadata = self
+                .images
+                .jobs
+                .get(&key)
+                .and_then(|job| job.metadata.clone());
+            Ok(result)
+        };
         if let Some(text) = doc.metadata.captions.get(&image_index) {
             return report(DescriptionStatus::Ready, Some(text.as_str()), None, false);
         }
-        let key = (id.clone(), image_index);
         match self.images.jobs.get(&key) {
             None => {
                 let reason = if self
@@ -363,6 +374,7 @@ impl Queue {
                         jobs.insert(
                             id,
                             Arc::new(Job {
+                                metadata: None,
                                 source,
                                 next: Some(Instant::now()),
                                 failure: None,
@@ -402,7 +414,10 @@ impl Queue {
         status: &mut IndexStatus,
         id: Id,
         job: &Arc<Job>,
-        caption: Result<String, String>,
+        (caption, metadata): (
+            Result<String, String>,
+            Option<obsidian_images::ImageMetadata>,
+        ),
     ) {
         // A changed source, rename or removal supersedes in-flight work.
         let Some(current) = self.jobs.get_mut(&id) else {
@@ -459,6 +474,7 @@ impl Queue {
             self.order.insert((when, id));
         }
         *current = Arc::new(Job {
+            metadata,
             source: job.source.clone(),
             next,
             failure,
@@ -552,7 +568,17 @@ mod tests {
                 status.get_mut("One").unwrap(),
                 id,
                 &job,
-                Ok("Blue sailboat in a harbor".into()),
+                (
+                    Ok("Blue sailboat in a harbor".into()),
+                    Some(obsidian_images::ImageMetadata {
+                        format: "png".into(),
+                        mime_type: "image/png".into(),
+                        width: 640,
+                        height: 480,
+                        size_bytes: 12345,
+                        sha256: "a".repeat(64),
+                    }),
+                ),
             );
             let hits = index.search("blue sailboat", None, 1).unwrap();
             assert_eq!(hits[0].snippet, "Blue sailboat in a harbor");
@@ -591,7 +617,7 @@ mod tests {
                 status.get_mut("One").unwrap(),
                 id.clone(),
                 &job,
-                Err("http_429".into()),
+                (Err("http_429".into()), None),
             );
             let progress = images.progress("One", &status["One"]);
             assert_eq!(progress.failed, 1);
@@ -610,6 +636,17 @@ mod tests {
                 DescriptionStatus::Ready,
                 Some("Blue sailboat in a harbor".into())
             )
+        );
+        assert_eq!(
+            state
+                .read()
+                .unwrap()
+                .image_description(&file, &content_revision(text), 0)
+                .unwrap()
+                .metadata
+                .unwrap()
+                .width,
+            640
         );
         assert_eq!(lookup(text, 1), (DescriptionStatus::Failed, None));
         // Editing prose must not clear captions or bypass a failed image's
@@ -663,7 +700,7 @@ mod tests {
             status.get_mut("One").unwrap(),
             id,
             &pending,
-            Ok("stale".into()),
+            (Ok("stale".into()), None),
         );
         assert!(index.search("stale", None, 1).unwrap().is_empty());
         assert_eq!(status["One"].image_descriptions, 0);

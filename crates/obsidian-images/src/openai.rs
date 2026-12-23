@@ -216,15 +216,23 @@ impl Analyzer {
         vault: &Vault,
         source: &Source,
         activity: &mut Activity,
-    ) -> Result<String, String> {
+    ) -> (Result<String, String>, Option<crate::ImageMetadata>) {
         if !source.can_analyze(&self.private_hosts) {
-            return Err("private_image".into());
+            return (Err("private_image".into()), None);
         }
-        let picture = source.picture(vault);
-        match source {
-            Source::Remote(url) => self.cached(name, url.as_bytes(), || url.clone(), activity),
-            _ => self.describe_picture(name, picture.as_ref().ok_or("invalid_image")?, activity),
+        // Remote indexing delegates the URL to the provider. Do not introduce
+        // a reader-side network request just to obtain dimensions.
+        if let Source::Remote(url) = source {
+            return (
+                self.cached(name, url.as_bytes(), || url.clone(), activity),
+                None,
+            );
         }
+        let Some(picture) = source.picture(vault) else {
+            return (Err("invalid_image".into()), None);
+        };
+        let metadata = picture.metadata().ok();
+        (self.describe_picture(name, &picture, activity), metadata)
     }
 
     /// Use the same byte-addressed cache for an unpublished, verified raster.

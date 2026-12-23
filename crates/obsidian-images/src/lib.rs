@@ -5,6 +5,7 @@ mod openai;
 mod preview;
 mod remote;
 mod source;
+pub use obsidian_raster::ImageMetadata;
 pub use openai::{Analyzer, Settings};
 pub use preview::Preview;
 pub use remote::{RemoteImages, RemoteOrigin};

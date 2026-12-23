@@ -12,6 +12,10 @@ pub struct Picture {
 }
 
 impl Picture {
+    pub fn metadata(&self) -> Result<crate::ImageMetadata, &'static str> {
+        crate::ImageMetadata::inspect(self.mime, &self.bytes)
+    }
+
     pub fn read(vault: &Vault, path: &str) -> Option<Self> {
         Self::checked(image_type(path)?, vault.read_image_bytes(path).ok()?)
     }

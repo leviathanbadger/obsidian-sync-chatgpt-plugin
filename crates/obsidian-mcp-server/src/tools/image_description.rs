@@ -29,6 +29,9 @@ pub(crate) struct ImageDescription {
     image_index: usize,
     /// One-based line where the embed starts.
     line: usize,
+    /// Original raster metadata when available from indexing. Use get_image_metadata for a live lookup.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    metadata: Option<obsidian_images::ImageMetadata>,
     status: DescriptionStatus,
     reason: Option<&'static str>,
     retryable: bool,
@@ -74,6 +77,7 @@ impl GetImageDescription {
             revision: note.revision,
             image_index: self.image_index,
             line: image.lines.start,
+            metadata: report.metadata,
             status: report.status,
             description: report.description,
             reason: report.reason,

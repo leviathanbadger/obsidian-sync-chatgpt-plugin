@@ -297,6 +297,7 @@ impl WatchedIndex {
         let state = self.state.read().map_err(|_| "Search index unavailable")?;
         let report = state.image_description(file, revision, image_index)?;
         Ok(crate::ImageReport {
+            metadata: report.metadata,
             description: report.description.map(str::to_owned),
             status: report.status,
             reason: report.reason,

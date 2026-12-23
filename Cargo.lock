@@ -1425,6 +1425,9 @@ name = "obsidian-raster"
 version = "0.1.0"
 dependencies = [
  "image",
+ "schemars",
+ "serde",
+ "sha2",
 ]
 
 [[package]]

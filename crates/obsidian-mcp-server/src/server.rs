@@ -29,7 +29,7 @@ use crate::tools::{
     directory::{DirectoryPage, ListDirectory},
     discovery::{FindNotes, ListRecentNotes, Notes},
     files::{Batch, FileContent, ReadDailyNote, ReadFile, ReadFiles},
-    image::ReadImage,
+    image::{GetImageMetadata, ReadImage},
     image_description::{GetImageDescription, ImageDescription},
     inventory::{ListMetadata, Properties, Tags},
     links::{GetNoteContext, Links, ListLinks, NoteContext, ResolveLink, Resolved},
@@ -735,6 +735,24 @@ impl Server {
             request.max_wait_seconds,
             move |vault, search| request.run(vault, search),
         )
+        .await
+    }
+
+    #[tool(
+        description = "Get original image format, MIME type, pixel width and height, byte size and SHA-256 without returning pixels or running AI. Use an attachment path or note path with image_index and optional revision. Remote images require an allowlisted note embed and may contact that host on a cache miss.",
+        annotations(read_only_hint = true, open_world_hint = true)
+    )]
+    async fn get_image_metadata(
+        &self,
+        Parameters(request): Parameters<GetImageMetadata>,
+    ) -> Result<Json<obsidian_images::ImageMetadata>, String> {
+        let search = self.search.clone();
+        let remote = self.remote.clone();
+        self.in_vault(request.vault.clone(), move |vault| {
+            Ok(request
+                .load(vault, &search, remote.as_deref())?
+                .metadata()?)
+        })
         .await
     }
 
