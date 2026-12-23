@@ -17,7 +17,7 @@ pub use discovery::{Discovery, NoteMatch};
 pub use filters::Filters;
 pub use index::{FileId, Index};
 pub use inventory::{Count, Inventory};
-pub use ranking::{Hit, Origin, Provenance, SearchMember};
+pub use ranking::{Hit, Origin, Provenance, SearchMember, SearchOrder, SearchWindow};
 
 #[derive(serde::Serialize, schemars::JsonSchema)]
 pub struct SearchSnapshot {

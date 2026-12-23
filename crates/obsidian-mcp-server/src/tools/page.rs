@@ -12,8 +12,7 @@ static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
 
 pub(super) struct Page<'a> {
     index: &'a WatchedIndex,
-    vault: &'a str,
-    generation: u64,
+    generations: Vec<(&'a str, u64)>,
     scope: u64,
     pub offset: usize,
 }
@@ -25,12 +24,23 @@ impl<'a> Page<'a> {
         filter: impl Hash,
         cursor: Option<&str>,
     ) -> Result<Self, &'static str> {
-        let generation = index.generation(vault)?;
-        let scope = KEYS.hash_one((vault, filter, generation));
+        Self::start_many(index, [vault], filter, cursor)
+    }
+
+    pub fn start_many(
+        index: &'a WatchedIndex,
+        vaults: impl IntoIterator<Item = &'a str>,
+        filter: impl Hash,
+        cursor: Option<&str>,
+    ) -> Result<Self, &'static str> {
+        let generations = vaults
+            .into_iter()
+            .map(|vault| index.generation(vault).map(|g| (vault, g)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let scope = KEYS.hash_one((&generations, filter));
         let mut page = Self {
             index,
-            vault,
-            generation,
+            generations,
             scope,
             offset: 0,
         };
@@ -52,8 +62,10 @@ impl<'a> Page<'a> {
     }
 
     pub fn finish(self, count: usize, more: bool) -> Result<Option<String>, &'static str> {
-        if self.index.generation(self.vault)? != self.generation {
-            return Err(STALE);
+        for (vault, generation) in self.generations.iter().copied() {
+            if self.index.generation(vault)? != generation {
+                return Err(STALE);
+            }
         }
         Ok(more.then(|| self.token(self.offset + count)))
     }

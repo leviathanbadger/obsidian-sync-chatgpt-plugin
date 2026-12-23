@@ -244,6 +244,21 @@ impl WatchedIndex {
             .search_with_excerpt(query, vault, limit, filters, excerpt_length)
     }
 
+    /// Return a page and the full matching count under the same read lock.
+    pub fn search_page(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        filters: crate::Filters,
+        window: crate::SearchWindow<'_>,
+    ) -> Result<(Vec<Hit>, usize), &'static str> {
+        self.state
+            .read()
+            .map_err(|_| "Search index unavailable")?
+            .index
+            .search_page(query, vault, filters, window)
+    }
+
     pub fn tasks(
         &self,
         vault: &str,

@@ -1,12 +1,21 @@
 use super::analysis::{Source, Sources};
 use super::discovery::bound;
-use obsidian_search::{Filters, WatchedIndex};
+use super::page::Page;
+use obsidian_search::{Filters, SearchOrder, SearchWindow, WatchedIndex};
+use obsidian_vaults::MountedVaults;
 use rmcp::schemars;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 
 #[derive(Deserialize, schemars::JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct SearchNotes {
+    /// Pass next_cursor with identical vault, criteria and sort. Restart if the index changes.
+    #[schemars(length(max = 40))]
+    cursor: Option<String>,
+    /// Default relevance. modified_desc uses file modification time. daily_date_desc uses the configured daily note layout, newest first with other notes last.
+    #[serde(default)]
+    sort: Sort,
     /// comment_count is always returned for notes. Set true to preview untrusted comments. Continue with list_comments.
     #[serde(default)]
     pub include_comments: bool,
@@ -22,6 +31,15 @@ pub(crate) struct SearchNotes {
     excerpt_length: Option<usize>,
     #[serde(flatten)]
     criteria: Criteria,
+}
+
+#[derive(Clone, Copy, Default, Deserialize, Hash, schemars::JsonSchema)]
+#[serde(rename_all = "snake_case")]
+enum Sort {
+    #[default]
+    Relevance,
+    ModifiedDesc,
+    DailyDateDesc,
 }
 
 #[derive(Deserialize, Serialize, schemars::JsonSchema)]
@@ -65,7 +83,13 @@ struct Criteria {
 #[derive(Serialize, schemars::JsonSchema)]
 pub(crate) struct SearchResults {
     results: Vec<Match>,
-    /// True only if the response budget removed hits. Retry with shorter excerpts.
+    /// All matching notes before applying the page or byte limit.
+    total_matches: usize,
+    /// Follow next_cursor whenever this is true, even on a short page.
+    has_more: bool,
+    /// Pass as cursor on the next request. Null on the last page.
+    next_cursor: Option<String>,
+    /// True only if the response budget shortened this page. Continue with next_cursor.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     truncated: bool,
 }
@@ -87,7 +111,13 @@ struct Match {
     path: String,
     /// Indexed revision to pass with line to read_section.
     revision: String,
-    /// Relative relevance for this query, highest first.
+    /// Calendar date for a matching configured daily path when sorting by daily_date_desc.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    daily_date: Option<String>,
+    /// Indexed file modification time when sorting by modified_desc.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    modified_at: Option<String>,
+    /// Relative relevance for this query, highest first by default.
     score: f64,
     matched_terms: Vec<String>,
     /// Highlight ranges in snippet, as [start, end) in zero-based Unicode code points.
@@ -153,14 +183,48 @@ impl SnapshotRequest {
 }
 
 impl SearchNotes {
-    pub fn run(self, search: &WatchedIndex) -> Result<SearchResults, String> {
+    pub fn run(
+        self,
+        search: &WatchedIndex,
+        vaults: &MountedVaults,
+    ) -> Result<SearchResults, String> {
+        let names = vaults
+            .keys()
+            .filter(|name| self.vault.as_ref().is_none_or(|v| v == *name))
+            .map(String::as_str);
+        let mut layouts = BTreeMap::new();
+        let order = match self.sort {
+            Sort::Relevance => SearchOrder::Relevance,
+            Sort::ModifiedDesc => SearchOrder::ModifiedDesc,
+            Sort::DailyDateDesc => {
+                for name in names.clone() {
+                    let layout = vaults[name].daily_notes().map_err(|e| e.to_string())?;
+                    layout
+                        .path(jiff::civil::Date::constant(2000, 1, 1))
+                        .map_err(|e| e.to_string())?;
+                    layouts.insert(name, layout);
+                }
+                SearchOrder::DailyDateDesc(&layouts)
+            }
+        };
+        let selector = serde_json::to_string(&self.criteria).map_err(|_| "Cannot encode search")?;
+        let page = Page::start_many(
+            search,
+            names,
+            ("search", &self.vault, selector, self.sort, &layouts),
+            self.cursor.as_deref(),
+        )?;
         let (query, filters) = self.criteria.prepare()?;
-        let hits = search.search_with_excerpt(
+        let (hits, total_matches) = search.search_page(
             query.as_deref(),
             self.vault.as_deref(),
-            self.limit.unwrap_or(10),
             filters,
-            self.excerpt_length,
+            SearchWindow {
+                offset: page.offset,
+                limit: self.limit.unwrap_or(10),
+                excerpt_length: self.excerpt_length,
+                order,
+            },
         )?;
         let results = hits
             .into_iter()
@@ -194,6 +258,8 @@ impl SearchNotes {
                     vault: hit.file.vault,
                     path: hit.file.path,
                     revision: hit.revision,
+                    daily_date: hit.daily_date.map(|d| d.to_string()),
+                    modified_at: hit.modified.map(super::status::timestamp).transpose()?,
                     score: (hit.score * 1000.0).round() / 1000.0,
                     matched_terms: hit.matched_terms,
                     snippet_ranges: hit.snippet_ranges,
@@ -207,9 +273,16 @@ impl SearchNotes {
             .collect::<Result<Vec<_>, String>>()?;
         let mut response = SearchResults {
             results,
+            total_matches,
+            has_more: false,
+            next_cursor: None,
             truncated: false,
         };
         response.truncated = super::excerpt::limit_rows(&mut response, |r| &mut r.results)?;
+        // A large excerpt or comment can shorten a page. Advance only by
+        // the number actually delivered so no match is skipped.
+        response.has_more = page.offset + response.results.len() < total_matches;
+        response.next_cursor = page.finish(response.results.len(), response.has_more)?;
         Ok(response)
     }
 }
@@ -243,7 +316,8 @@ mod tests {
             .unwrap()
             .mount(root.path())
             .unwrap();
-        let index = WatchedIndex::start(Arc::new(vaults)).unwrap();
+        let vaults = Arc::new(vaults);
+        let index = WatchedIndex::start(vaults.clone()).unwrap();
         let snapshot = |tag: &str, previous: Option<&str>| {
             let req: SnapshotRequest = serde_json::from_value(json!({
                 "vault":"Example","search":{"query":"child","tags":[tag]},"if_snapshot":previous
@@ -263,7 +337,156 @@ mod tests {
         }))
         .unwrap();
         assert!(query.analysis.include_analysis);
-        assert_eq!(query.run(&index).unwrap().results.len(), 50);
+        assert_eq!(query.run(&index, &vaults).unwrap().results.len(), 50);
+    }
+
+    #[test]
+    fn phrase_pages_cover_all_hits_and_sort_by_calendar_or_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let folder = root.path().join("Example");
+        fs::create_dir_all(folder.join(".obsidian")).unwrap();
+        let settings = folder.join(".obsidian/daily-notes.json");
+        fs::write(&settings, r#"{"folder":"Journal","format":"DD-MM-YYYY"}"#).unwrap();
+        let journal = folder.join("Journal");
+        fs::create_dir(&journal).unwrap();
+        use std::time::{Duration, UNIX_EPOCH};
+        for month in 1..=2 {
+            for day in 1..=28 {
+                let path = journal.join(format!("{day:02}-{month:02}-2024.md"));
+                fs::write(&path, "read library book").unwrap();
+                fs::File::options()
+                    .write(true)
+                    .open(path)
+                    .unwrap()
+                    .set_modified(
+                        UNIX_EPOCH + Duration::from_secs(1_700_000_000 - month * 100 - day),
+                    )
+                    .unwrap();
+            }
+        }
+        let vaults = Arc::new(
+            Vaults::new(vec!["Example".into()])
+                .unwrap()
+                .mount(root.path())
+                .unwrap(),
+        );
+        let index = WatchedIndex::start(vaults.clone()).unwrap();
+        let run = |args: serde_json::Value| {
+            serde_json::from_value::<SearchNotes>(args)
+                .unwrap()
+                .run(&index, &vaults)
+        };
+        let mut args = json!({"vault":"Example","folder":"Journal","phrase":"library book","source":"note_text","limit":50});
+        let first = run(args.clone()).unwrap();
+        assert_eq!(
+            (
+                first.results.len(),
+                first.total_matches,
+                first.has_more,
+                first.truncated
+            ),
+            (50, 56, true, false)
+        );
+        args["cursor"] = json!(first.next_cursor.unwrap());
+        let last = run(args.clone()).unwrap();
+        assert_eq!(
+            (last.results.len(), last.has_more, last.next_cursor),
+            (6, false, None)
+        );
+        assert!(
+            first
+                .results
+                .iter()
+                .chain(&last.results)
+                .map(|m| &m.path)
+                .is_sorted()
+        );
+        assert_eq!(last.results.last().unwrap().path, "Journal/28-02-2024.md");
+        for (key, value) in [
+            ("cursor", "invalid"),
+            ("phrase", "library"),
+            ("sort", "modified_desc"),
+        ] {
+            let mut changed = args.clone();
+            changed[key] = json!(value);
+            assert!(run(changed).is_err());
+        }
+        args["cursor"] = json!(null);
+        args["limit"] = json!(1);
+        args["sort"] = json!("modified_desc");
+        let recent = run(args.clone()).unwrap();
+        assert_eq!(recent.results[0].path, "Journal/01-01-2024.md");
+        assert!(recent.results[0].modified_at.is_some());
+        args["sort"] = json!("daily_date_desc");
+        let latest = run(args.clone()).unwrap();
+        assert_eq!(latest.results[0].daily_date.as_deref(), Some("2024-02-28"));
+        args["cursor"] = json!(latest.next_cursor.unwrap());
+        args["limit"] = json!(2);
+        assert_eq!(
+            run(args.clone()).unwrap().results[0].path,
+            "Journal/27-02-2024.md"
+        );
+        fs::write(settings, r#"{"folder":"Journal","format":"YYYY-MM-DD"}"#).unwrap();
+        assert!(run(args).is_err());
+    }
+
+    #[test]
+    fn cross_vault_ties_use_vault_and_path_and_scope_cursor_to_all_generations() {
+        let root = tempfile::tempdir().unwrap();
+        for name in ["First", "Second"] {
+            let folder = root.path().join(name);
+            fs::create_dir_all(folder.join(".obsidian")).unwrap();
+            for path in ["2024-02-29.md", "2023-02-29.md"] {
+                fs::write(folder.join(path), "match").unwrap();
+            }
+        }
+        let vaults = Arc::new(
+            Vaults::new(vec!["First".into(), "Second".into()])
+                .unwrap()
+                .mount(root.path())
+                .unwrap(),
+        );
+        let index = WatchedIndex::start(vaults.clone()).unwrap();
+        let run = |args: serde_json::Value| {
+            serde_json::from_value::<SearchNotes>(args)
+                .unwrap()
+                .run(&index, &vaults)
+        };
+        let mut args = json!({"phrase":"match","sort":"daily_date_desc","limit":1});
+        let mut hits = vec![];
+        let first = run(args.clone()).unwrap();
+        assert_eq!(first.total_matches, 4);
+        for _ in 0..4 {
+            let page = run(args.clone()).unwrap();
+            args["cursor"] = json!(page.next_cursor);
+            let hit = page.results.into_iter().next().unwrap();
+            hits.push((hit.vault, hit.daily_date));
+        }
+        assert!(args["cursor"].is_null());
+        assert_eq!(
+            hits,
+            vec![
+                ("First".into(), Some("2024-02-29".into())),
+                ("Second".into(), Some("2024-02-29".into())),
+                ("First".into(), None),
+                ("Second".into(), None)
+            ]
+        );
+        args["cursor"] = json!(first.next_cursor);
+        let mut scoped = args.clone();
+        scoped["vault"] = json!("First");
+        assert!(run(scoped.clone()).is_err());
+        scoped["cursor"] = json!(null);
+        scoped["cursor"] = json!(run(scoped.clone()).unwrap().next_cursor);
+        let before = index.generation("Second").unwrap();
+        fs::write(root.path().join("Second/New.md"), "match").unwrap();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while index.generation("Second").unwrap() == before {
+            assert!(std::time::Instant::now() < deadline);
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(run(args).is_err());
+        assert!(run(scoped).is_ok());
     }
 
     #[test]
@@ -279,9 +502,10 @@ mod tests {
             .unwrap()
             .mount(root.path())
             .unwrap();
-        let index = WatchedIndex::start(Arc::new(vaults)).unwrap();
+        let vaults = Arc::new(vaults);
+        let index = WatchedIndex::start(vaults.clone()).unwrap();
         let query: SearchNotes = serde_json::from_value(json!({"query":"child"})).unwrap();
-        let result = serde_json::to_value(query.run(&index).unwrap()).unwrap();
+        let result = serde_json::to_value(query.run(&index, &vaults).unwrap()).unwrap();
         let hit = &result["results"][0];
         assert_eq!(hit["snippet_ranges"], json!([[2, 7], [12, 20]]));
         assert_eq!(hit["path_ranges"], json!([[0, 8]]));

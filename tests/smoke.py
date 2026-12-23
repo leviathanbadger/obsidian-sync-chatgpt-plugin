@@ -176,6 +176,7 @@ class LocalMcp(unittest.TestCase):
                 self.assertNotIn("max_wait_seconds", tool["inputSchema"].get("required", []))
 
         parameters = {t["name"]: t["inputSchema"]["properties"] for t in tools}
+        self.assertLessEqual({"cursor", "sort"}, parameters["search_notes"].keys())
         self.assertIn("property_filter", parameters["list_changes"])
         self.assertNotIn("property_filter", parameters["list_media_changes"])
         for name, key in (("create_comment", "idempotency_key"), ("get_comment", "expected_version"),
@@ -196,6 +197,7 @@ class LocalMcp(unittest.TestCase):
                 self.assertIn('"comment_count"', json.dumps(tool["outputSchema"]), tool["name"])
         # Clients may show just the individual status variants of a daily result.
         schemas = {t["name"]: t.get("outputSchema") for t in tools}
+        self.assertLessEqual({"total_matches", "has_more", "next_cursor"}, schemas["search_notes"]["properties"].keys())
         for name in ("read_file", "read_daily_note"):
             self.assertIn("revision", schemas[name]["required"])
             self.assertEqual(schemas[name]["properties"]["revision"]["type"], "string")
@@ -519,6 +521,15 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(long[flag])
             self.assertTrue(0 < len(long[key]) < len(paths))
             self.assertEqual([row["path"] for row in long[key]], paths[:len(long[key])])
+            if tool == "search_notes":
+                self.assertFalse(short["has_more"])
+                self.assertIsNone(short["next_cursor"])
+                self.assertEqual(long["total_matches"], len(paths))
+                self.assertTrue(long["has_more"])
+                rest = request(tool, cursor=long["next_cursor"], excerpt_length=1, **args)
+                self.assertEqual([row["path"] for row in long[key] + rest[key]], paths)
+                self.assertFalse(rest["has_more"])
+                self.assertIsNone(rest["next_cursor"])
             for row in long[key]:
                 self.assertTrue(maximum - 12 <= len(row[field]) <= maximum)
                 self.assertTrue(passage.startswith(row[field]))
@@ -1043,6 +1054,14 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual([hit["snippet"][a:b] for a, b in hit["snippet_ranges"]],
                          ["Children", "bought", "bicycles"])
         self.assertEqual(hit["line"], 2)
+        calendar = call("search_notes", vault="Example", folder="Daily Notes", source="note_text",
+                        phrase="Children", sort="daily_date_desc")["structuredContent"]
+        self.assertEqual(calendar["total_matches"], 1)
+        self.assertEqual(calendar["results"][0]["daily_date"], "2024-02-29")
+        self.assertFalse(calendar["has_more"])
+        self.assertIsNone(calendar["next_cursor"])
+        self.assertTrue(call("search_notes", query="child", cursor="invalid")["isError"])
+        self.assertTrue(call("search_notes", query="child", sort="invalid")["isError"])
         self.assertFalse(search("hiddenkeyword"))
         self.assertFalse(search("outsidekeyword"))
         for args in [{"query": " "}, {"query": "test", "vault": "Other"}, {"query": "a", "limit": 51}]:

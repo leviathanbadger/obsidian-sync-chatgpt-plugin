@@ -69,7 +69,7 @@ of `python` so the hidden prompt can read from the console.
 | `list_recent_notes` | `{"vault":"Example","since":"2026-01-01T00:00:00Z","limit":10}` | Markdown notes ordered by modification time, newest first. |
 | `list_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Each date's expected path, status and available revision. |
 | `read_daily_notes` | `{"vault":"Example","start_date":"2024-02-28","end_date":"2024-03-01"}` | Daily note contents, missing days and individual errors in date order. |
-| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
+| `search_notes` | `{"query":"Where did we fix that login bug?","vault":"Example","limit":5}` | Search by question, [filters](#properties-tags-and-filtered-search) or both. [Page or sort matches](#search-order-and-pagination). Returns vault, path, indexed revision, matched terms, score, snippet and line number. Omit `vault` for all vaults. |
 | `get_outline` | `{"vault":"Example","path":"Notes/Plan.md"}` | Note revision, line count, headings, block IDs and image references with source lines. |
 | `read_section` | `{"vault":"Example","path":"Notes/Plan.md","heading_path":["Launch","Review"]}` | Exact source by heading path, block ID or inclusive line range, with heading ancestry and revision. |
 | `get_video_metadata` | `{"vault":"Example","path":"Notes/Plan.md","video_index":0}` | Return [indexed video metadata](#optional-video-metadata) and the AI description or processing status. Accepts a note revision. |
@@ -1080,6 +1080,35 @@ to limit each snippet (1–2,048 characters, default 240). For example,
 match. Snippets break at whitespace and prioritize the matched word or
 phrase. An unbroken string or a match longer than the limit can still be cut.
 
+### Search order and pagination
+
+`search_notes` reports `total_matches` across all pages, `has_more` and
+`next_cursor`. The default page size is 10 and the maximum is 50. While
+`has_more` is true, pass `next_cursor` as `cursor` on the next call with
+the same vault, search criteria and sort. A short page can still have
+more results. The last page has a null cursor. If a searched vault's
+index changes or the reader restarts, start over without the cursor.
+
+For example, to find the latest daily notes mentioning a book, use
+
+```json
+{"vault":"Example","folder":"Journal","source":"note_text","phrase":"library book","sort":"daily_date_desc","limit":10}
+```
+
+- `relevance` is the default. Filter-only matches use vault and path order.
+- `daily_date_desc` sorts by the calendar date in each vault's configured
+  daily-note path, newest first. Hits with an exact matching path include
+  `daily_date`. Other notes follow the dated notes. Edits to older notes
+  do not change their calendar order. Changing the layout invalidates
+  cursors for this sort.
+- `modified_desc` orders by indexed file modification time, newest first,
+  and includes `modified_at` when available. `since` and `before` filter
+  modification times regardless of the sort.
+
+Date ties use relevance, then vault and path. To paginate media analysis
+on one results page, keep its search cursor and page size fixed while
+using `analysis_offset` and `analysis_snapshot`.
+
 Each search hit includes `snippet_ranges` and `path_ranges` for highlighting.
 Each pair gives a zero-based start and exclusive end in Unicode code points
 of the returned `snippet` or full `path`. Ranges are sorted and do not overlap.
@@ -1091,8 +1120,8 @@ lists only the winning form. For example, searching for `child` in
 Both `search_notes` and `get_note_context` count Unicode characters per
 excerpt and cap the combined MCP result at 256 KiB, including the structured
 and text copies. If the byte budget removes search hits, `truncated` is
-true and the highest-ranked hits are retained. Request shorter excerpts to
-fit more hits. Changing the length does not affect scores or require reindexing.
+true and the page retains a prefix in the selected order. Follow `next_cursor`
+to retrieve the omitted hits or request shorter excerpts to fit more per page. Changing the length does not affect scores or require reindexing.
 
 In `search_notes`, a non-null `image_index` identifies an AI-generated
 snippet. Pass the hit's `vault`, note `path`, `image_index` and `revision`

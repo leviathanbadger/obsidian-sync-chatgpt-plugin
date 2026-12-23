@@ -23,8 +23,23 @@ pub struct SearchMember {
     pub origin: Origin,
 }
 
+pub enum SearchOrder<'a> {
+    Relevance,
+    ModifiedDesc,
+    DailyDateDesc(&'a BTreeMap<&'a str, obsidian_vaults::DailyNotes>),
+}
+
+pub struct SearchWindow<'a> {
+    pub offset: usize,
+    pub limit: usize,
+    pub excerpt_length: Option<usize>,
+    pub order: SearchOrder<'a>,
+}
+
 #[derive(Debug)]
 pub struct Hit {
+    pub daily_date: Option<jiff::civil::Date>,
+    pub modified: Option<std::time::SystemTime>,
     pub file: FileId,
     pub revision: String,
     pub score: f64,
@@ -42,6 +57,8 @@ pub struct Hit {
 
 #[derive(Default)]
 struct Score<'a> {
+    daily_date: Option<jiff::civil::Date>,
+    modified: Option<std::time::SystemTime>,
     value: f64,
     best: f64,
     offset: Option<usize>,
@@ -334,9 +351,36 @@ impl Index {
         query: Option<&str>,
         vault: Option<&str>,
         limit: usize,
-        mut filters: Filters,
+        filters: Filters,
         excerpt_length: Option<usize>,
     ) -> Result<Vec<Hit>, &'static str> {
+        self.search_page(
+            query,
+            vault,
+            filters,
+            SearchWindow {
+                offset: 0,
+                limit,
+                excerpt_length,
+                order: SearchOrder::Relevance,
+            },
+        )
+        .map(|(hits, _)| hits)
+    }
+
+    pub(crate) fn search_page(
+        &self,
+        query: Option<&str>,
+        vault: Option<&str>,
+        mut filters: Filters,
+        window: SearchWindow<'_>,
+    ) -> Result<(Vec<Hit>, usize), &'static str> {
+        let SearchWindow {
+            offset,
+            limit,
+            excerpt_length,
+            order: sort,
+        } = window;
         if !(1..=50).contains(&limit) {
             return Err("Use a result limit between 1 and 50");
         }
@@ -346,17 +390,48 @@ impl Index {
         }
         let mut highlights = Highlights::default();
         let mut ranked = self.candidates(query, vault, &mut filters, &mut highlights)?;
+        let total = ranked.len();
+        if offset >= total {
+            return Ok((Vec::new(), total));
+        }
+        // Resolve each date once, before partitioning, so the newest hit
+        // can come from anywhere in the complete filtered set.
+        match sort {
+            SearchOrder::Relevance => {}
+            SearchOrder::ModifiedDesc => {
+                for (file, score) in &mut ranked {
+                    score.modified = self.docs[*file].metadata.modified;
+                }
+            }
+            SearchOrder::DailyDateDesc(layouts) => {
+                for (file, score) in &mut ranked {
+                    score.daily_date = layouts
+                        .get(file.vault.as_str())
+                        .and_then(|layout| layout.date_for_path(&file.path));
+                }
+            }
+        }
         // Partition first: only the returned page needs a complete sort.
         let order = |(a, x): &(&FileId, Score), (b, y): &(&FileId, Score)| {
-            y.value.total_cmp(&x.value).then_with(|| a.cmp(b))
+            y.daily_date
+                .cmp(&x.daily_date)
+                .then_with(|| y.modified.cmp(&x.modified))
+                .then_with(|| y.value.total_cmp(&x.value))
+                .then_with(|| a.cmp(b))
         };
-        if ranked.len() > limit {
-            ranked.select_nth_unstable_by(limit, order);
-            ranked.truncate(limit);
+        if offset > 0 {
+            ranked.select_nth_unstable_by(offset, order);
         }
-        ranked.sort_unstable_by(order);
-        Ok(ranked
+        let tail = &mut ranked[offset..];
+        if tail.len() > limit {
+            tail.select_nth_unstable_by(limit, order);
+        }
+        let count = limit.min(tail.len());
+        tail[..count].sort_unstable_by(order);
+        let hits = ranked
             .into_iter()
+            .skip(offset)
+            .take(count)
             .map(|(file, score)| {
                 let document = &self.docs[file];
                 let matched = score.offset.unwrap_or(0);
@@ -382,6 +457,8 @@ impl Index {
                 let phrase = filters.phrase.as_deref();
                 let excerpt = snippet(text, offset, phrase, excerpt_length);
                 Hit {
+                    daily_date: score.daily_date,
+                    modified: score.modified,
                     file: file.clone(),
                     revision: document.metadata.revision.clone(),
                     score: score.value,
@@ -413,6 +490,7 @@ impl Index {
                     }),
                 }
             })
-            .collect())
+            .collect();
+        Ok((hits, total))
     }
 }

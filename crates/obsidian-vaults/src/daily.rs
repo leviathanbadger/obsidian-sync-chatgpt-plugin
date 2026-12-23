@@ -36,16 +36,48 @@ impl DailyNotes {
         }
     }
 
+    fn pattern(&self) -> &str {
+        if self.format.is_empty() {
+            "YYYY-MM-DD"
+        } else {
+            &self.format
+        }
+    }
+
+    /// Reverse only the configured numeric layout. Round-trip to reject
+    /// lookalike paths, invalid dates, and inconsistent repeated tokens.
+    pub fn date_for_path(&self, path: &str) -> Option<Date> {
+        let folder = self.folder.trim_end_matches('/');
+        let stem = if folder.is_empty() {
+            path
+        } else {
+            path.strip_prefix(folder)?.strip_prefix('/')?
+        }
+        .strip_suffix(".md")?;
+        let pattern = self.pattern();
+        if stem.len() != pattern.len() {
+            return None;
+        }
+        let field = |token: &str| {
+            let start = pattern.find(token)?;
+            let digits = stem.get(start..start + token.len())?;
+            digits.bytes().all(|b| b.is_ascii_digit()).then_some(digits)
+        };
+        let date = Date::new(
+            field("YYYY")?.parse().ok()?,
+            field("MM")?.parse().ok()?,
+            field("DD")?.parse().ok()?,
+        )
+        .ok()?;
+        (self.path(date).ok()? == path).then_some(date)
+    }
+
     pub fn path(&self, date: Date) -> Result<String, VaultError> {
         if date.year() < 0 {
             return Err(VaultError::InvalidDate);
         }
         let date = date.to_string();
-        let pattern = if self.format.is_empty() {
-            "YYYY-MM-DD"
-        } else {
-            &self.format
-        };
+        let pattern = self.pattern();
         // Only numeric Obsidian date tokens are supported. Never guess a filename
         // for an unsupported format or one that omits part of the date.
         if pattern.contains("MMM")
@@ -106,7 +138,27 @@ pub fn daily_dates(
 
 #[cfg(test)]
 mod tests {
-    use super::daily_dates;
+    use super::{DailyNotes, daily_dates, parse_date};
+
+    #[test]
+    fn reverse_date_requires_exact_layout_and_valid_calendar_day() {
+        let layout = DailyNotes {
+            folder: "Journal/".into(),
+            format: "YYYY/DD-MM-YYYY".into(),
+        };
+        let leap = Some(parse_date("2024-02-29").unwrap());
+        assert_eq!(layout.date_for_path("Journal/2024/29-02-2024.md"), leap);
+        assert_eq!(DailyNotes::default().date_for_path("2024-02-29.md"), leap);
+        for path in [
+            "Journal/2024/29-02-2023.md",
+            "Journal/2023/29-02-2023.md",
+            "Journal/2024/29/02/2024.md",
+            "Other/2024/29-02-2024.md",
+            "Journal/2024/29-02-2024.txt",
+        ] {
+            assert!(layout.date_for_path(path).is_none());
+        }
+    }
     #[test]
     fn calendar_pages_include_endpoints_and_leap_days() {
         let (first, more) = daily_dates("2024-02-28", "2024-03-01", 0, 2).unwrap();
