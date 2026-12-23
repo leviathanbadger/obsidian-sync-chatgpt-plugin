@@ -176,7 +176,7 @@ and credentials and plugin code outside the reader.
 
 The separate `obsidian-writer` runs over stdio. For the Headless pilot,
 authenticated operator access through Kubernetes exec starts the planner.
-The optional [tunnel bridge](headless-writer.md#tunnel-access) offers eight
+The optional [tunnel bridge](headless-writer.md#tunnel-access) offers nine
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.
 The dedicated author owns the isolated writable replica, serializes Sync
 and edits, and defaults to human approval of the exact diff. Never grant

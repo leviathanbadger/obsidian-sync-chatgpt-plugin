@@ -189,7 +189,7 @@ On the first upgrade from a worker without writer support, run
 `python -I -B tools/tunnel_service.py restart`. Later route and writer image
 changes trigger the normal worker reload. Check `python -I -B tools/tunnel_service.py status`
 and [refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With
-event diagnostics enabled, look for eight planner tools in the latest
+event diagnostics enabled, look for nine planner tools in the latest
 complete discovery receipt. To revoke access, set `tunnel: false` and
 redeploy. Review pending work separately. Revocation does not cancel
 submitted proposals or stop an automatic worker.
@@ -204,7 +204,7 @@ exposed. Docker's secret scanner and local tool trace do not see these
 calls. Review proposed content for sensitive material before using the
 tunnel. The Windows checkout and kubeconfig must remain trusted.
 
-Supply the same `vault` on all eight calls, including lookups by proposal ID.
+Supply the same `vault` on all nine calls, including lookups by proposal ID.
 
 1. Check `get_edit_policy`, then use `list_edit_blocks` or `get_note_properties`
    on the writer replica for revision and conflict detection. The reader's
@@ -214,7 +214,10 @@ Supply the same `vault` on all eight calls, including lookups by proposal ID.
 3. Submit once with `apply_edits` and the preview's `proposal_id`. Poll
    `get_edit_status` for that ID or use `list_edit_queue` for pending work.
    A timeout can leave the outcome unknown. Check status before acting.
-   The bridge never retries a submission. `approved` still needs the author
+   The bridge never retries a submission.
+4. Use `cancel_edits` on an unapproved preview, pending request or conflict.
+   This shared queue has no caller ownership. Cancellation is final and
+   retries are safe. Replan with a new key. Approved work cannot be cancelled. `approved` still needs the author
    worker and publication still needs [verification](#verify-and-recover).
 
 ## Media review before approval

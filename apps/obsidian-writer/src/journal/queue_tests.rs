@@ -250,3 +250,25 @@ fn automatic_rebase_must_not_follow_a_task_into_a_template() {
         changed
     );
 }
+
+#[test]
+fn cancel_is_terminal_and_never_undoes_a_save() {
+    let (_base, mut cfg) = fixture();
+    let id = property(&cfg, "draft");
+    assert_eq!(cfg.cancel(&id).unwrap().status, Status::Cancelled);
+    assert_eq!(cfg.submit(&id).unwrap().status, Status::Cancelled);
+    let id = queued(&cfg, "manual");
+    for _ in 0..2 {
+        assert_eq!(cfg.cancel(&id).unwrap().status, Status::Cancelled);
+    }
+    assert_eq!(
+        cfg.review(&id, |_, _| panic!()).unwrap().status,
+        Status::Cancelled
+    );
+    assert!(cfg.queued().unwrap().is_empty());
+    cfg.approval.mode = ApprovalMode::Automatic;
+    let id = queued(&cfg, "ready");
+    assert!(cfg.cancel(&id).is_err());
+    cfg.pump(false, false, |_| panic!()).unwrap();
+    assert!(cfg.cancel(&id).is_err());
+}

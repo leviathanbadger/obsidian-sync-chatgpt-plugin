@@ -187,6 +187,9 @@ sys.exit(relay.relay([sys.executable, "-I", "-c", sys.argv[5]], os.environ, writ
             self.assertEqual(call("apply_edits", proposal_id=proposal)["status"], expected)
             self.assertEqual(call("get_edit_status", proposal_id=proposal)["status"], expected)
             self.assertEqual(note.read_bytes(), b"## Tasks\n")
+            if mode == "manual":
+                self.assertEqual(call("cancel_edits", proposal_id=proposal)["status"], "cancelled")
+                self.assertEqual(call("list_edit_queue")["total"], 0)
             if mode == "automatic":
                 worker = subprocess.Popen([WRITER, "worker", policy])
                 try:

@@ -8,7 +8,7 @@ See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 [queued Headless writes](docs/headless-writer.md). The separate writer
 defaults to [manual approval](docs/headless-writer.md#approval-queue) and
 also supports [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
-The [private tunnel can expose eight planner tools](docs/headless-writer.md#tunnel-access)
+The [private tunnel can expose nine planner tools](docs/headless-writer.md#tunnel-access)
 with a separate opt-in for each writable vault.
 The reader indexes local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write

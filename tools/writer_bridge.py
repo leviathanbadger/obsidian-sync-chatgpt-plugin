@@ -13,9 +13,9 @@ ROUTES = Path(__file__).resolve().parents[1] / "target/tunnel-probe/writer-route
 DEPLOYMENT = "deployment/obsidian-mcp"
 NAMES = {
     "get_edit_policy", "list_edit_queue", "get_note_properties", "list_edit_blocks",
-    "check_edit_conflicts", "preview_edits", "apply_edits", "get_edit_status",
+    "check_edit_conflicts", "preview_edits", "apply_edits", "get_edit_status", "cancel_edits",
 }
-BY_ID = {"apply_edits", "get_edit_status"}
+BY_ID = {"apply_edits", "get_edit_status", "cancel_edits"}
 MAX_REPLY = 8 * 1024 * 1024
 
 

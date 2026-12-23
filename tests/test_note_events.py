@@ -197,7 +197,7 @@ class Lifecycle(Fixture):
         describe = gateway_schema.describe
         self.assertIn("matching reader schemas 1/1", describe(receipt, {"read": tool}))
         combined = dict(receipt, schemas={**receipt["schemas"], "apply_edits": "digest"})
-        self.assertIn("planner tools advertised: 1/8", describe(combined, {"read": tool}))
+        self.assertIn("planner tools advertised: 1/9", describe(combined, {"read": tool}))
         diff = describe(receipt, {"read": dict(tool, inputSchema={}), "new": dict(name="new")})
         self.assertIn("Missing from Gateway: new", diff)
         self.assertIn("Different on Gateway: read", diff)

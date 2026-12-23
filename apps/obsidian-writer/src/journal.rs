@@ -54,6 +54,7 @@ pub enum Status {
     /// Cannot safely refresh this proposal. Replan or deny it.
     Conflicted,
     Denied,
+    Cancelled,
     Expired,
     Superseded,
     RecoveryRequired,
@@ -356,6 +357,27 @@ impl Config {
             return Err("Too many previews. Wait a minute before retrying");
         }
         Ok(())
+    }
+
+    pub fn cancel(&self, id: &str) -> Result<Receipt> {
+        let _guard = self.lock()?;
+        let mut record = self.lookup(id)?;
+        if self.tunnel_session && record.receipt.origin.is_some() {
+            return Err("Recovery proposals require the local planner");
+        }
+        match record.receipt.status {
+            Status::Cancelled => {}
+            Status::Preview | Status::AwaitingApproval | Status::Conflicted => {
+                record.receipt.status = Status::Cancelled;
+                self.save(&record)?;
+            }
+            _ => {
+                return Err(
+                    "Only unapproved previews, pending requests and conflicts can be cancelled. Check get_edit_status",
+                );
+            }
+        }
+        Ok(record.receipt)
     }
 
     pub fn submit(&self, id: &str) -> Result<Receipt> {

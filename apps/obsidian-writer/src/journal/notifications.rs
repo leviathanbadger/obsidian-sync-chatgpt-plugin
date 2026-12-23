@@ -33,6 +33,7 @@ impl Config {
                         | "preview_edits"
                         | "check_edit_conflicts"
                         | "apply_edits"
+                        | "cancel_edits"
                         | "get_edit_status"
                 ) {
                     router.remove_route(tool.name.as_ref());

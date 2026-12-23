@@ -160,6 +160,21 @@ impl Config {
             .map_err(Conflict::error)
     }
     #[tool(
+        description = "Withdraw an unapproved preview, pending submission or conflicted request by proposal ID. Any planner caller can cancel shared proposals. Never undoes or interrupts an approved save. Repeating cancellation is safe. For ambiguous placement cancel, rediscover targets and submit a new preview with a fresh idempotency key.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn cancel_edits(
+        &self,
+        Parameters(p): Parameters<Proposal>,
+    ) -> std::result::Result<Json<Receipt>, String> {
+        self.cancel(&p.proposal_id).map(Json).map_err(Into::into)
+    }
+
+    #[tool(
         description = "Get the latest proposal version, active input conflicts and local save status. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Published needs independent verification. Uncertain requires operator attention. Never retry a save.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
