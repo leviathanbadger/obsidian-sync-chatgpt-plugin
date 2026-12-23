@@ -197,24 +197,19 @@ def validate_chart(cli, vaults):
     disabled = writer_manifest({"enabled": False})
     assert "name: author-0" not in disabled and "OBSIDIAN_WRITER_TUNNEL" not in disabled
     manifest = writer_manifest(writes)
-    assert manifest.count("OBSIDIAN_WRITER_TUNNEL") == 1
-    assert "OBSIDIAN_WRITER_PATCHES" not in manifest
-    assert writer_manifest(dict(writes, allowPatches=True)).count("OBSIDIAN_WRITER_PATCHES") == 1
+    assert manifest.count("kind: Deployment") == 2
+    assert "VERIFY_EXPORT" in manifest and "VERIFY_URL" in manifest
+    assert "VERIFY_EXPORT" not in disabled and "writer-access" not in disabled
+    assert '"allowPatches":true' in writer_manifest(dict(writes, allowPatches=True))
     for legacy in (True, False):
         assert render([dict(first, writes=dict(writes, tunnel=legacy))]) != 0
-    digest = hashlib.sha256(first["name"].encode()).hexdigest()
-    for mode in ("manual", "automatic"):
-        exposed = writer_manifest(dict(writes, approval={"mode": mode}))
-        assert exposed.count("OBSIDIAN_WRITER_TUNNEL") == 1
-        planner = exposed.split("- name: planner-0", 1)[1].split("securityContext:", 1)[0]
-        assert "OBSIDIAN_WRITER_TUNNEL" in planner and f"sha256:{digest}:{mode}" in planner
     conditional = {"mode":"conditional", "simulate":True, "reapproveAfterRebase":False,
                    "conditional":{"default":"automatic","rules":[{"operations":["remove_task"],"action":"manual"}]}}
     obsolete = {"default": "manual", "rules": [{"action": "automatic", "moderation": {"flagged": False}}]}
     assert render([dict(first, writes=dict(writes, approval=dict(conditional, conditional=obsolete)))]) != 0
     moderated = writer_manifest(dict(writes,approval=conditional,
                                 moderation={"enabled":True,"images":True,"insertedText":True}))
-    assert f"sha256:{digest}:conditional" in moderated
+    assert "conditional" in moderated
     assert "reviewer-0" not in moderated and "/run/obsidian-openai" not in moderated
     assert "mediaService:" in moderated and "openaiApiKeyFile:" not in moderated and "imageAnalysis:" not in moderated
     for bad in ({"enabled":True},{"enabled":True,"videoDescriptions":True},{"categories":["made-up"]}):
@@ -239,7 +234,7 @@ def validate_chart(cli, vaults):
                               "sources": ["Reference/**"], "exclusions": ["Templates/**", "**/Draft*.md"],
                               "excludeTemplates": False})
     assert '"excludeTemplates":false' in scoped and '"**/*.md"' in scoped
-    planner = manifest.split("- name: planner-0", 1)[1].split("- name: reader", 1)[0]
+    planner = manifest.split("- name: planner", 1)[1].split("      volumes:", 1)[0]
     assert "/credentials" not in planner and "subPath: journal" in planner
     assert "subPath: replica" in planner and "readOnly: true" in planner.split("subPath: replica")[1]
     assert render([dict(desktop[0], writes=writes)]) != 0

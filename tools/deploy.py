@@ -1,4 +1,4 @@
-"""Sync Secrets, build and deploy the reader to Docker Desktop, then start its loopback forward."""
+"""Sync Secrets, build and deploy the reader and optional writer to Docker Desktop, then start its loopback forward."""
 import argparse
 import base64
 import hashlib
@@ -12,7 +12,8 @@ from urllib.request import urlopen
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-import writer_bridge
+import planner
+import secrets
 
 ROOT = Path(__file__).resolve().parents[1]
 CHART = ROOT / "charts/obsidian-mcp"
@@ -133,6 +134,8 @@ def check_mounts(volumes, entries):
 
 def sync_secrets(volumes):
     entries = local_secrets()
+    if ACCESS in entries:
+        sys.exit("Writer access is managed separately. Remove its entry from secrets.yaml.")
     check_mounts(volumes, entries)
     if not entries:
         return
@@ -153,12 +156,69 @@ def sync_secrets(volumes):
     print(f"Synced {len(items)} Secrets in mcp.")
 
 
+ACCESS = "obsidian-mcp-writer-access"
+READER = "obsidian-reader-mcp"
+WRITER = "obsidian-writer-mcp"
+LEGACY = "obsidian-mcp"
+
+
+def configure_access():
+    """Only the planner token goes to Docker. Neither secret enters Helm values."""
+    existing = kubectl("get", "secret", ACCESS, "--ignore-not-found", "-o", "json",
+                       error="Cannot check planner access.")
+    if not existing:
+        data = {key: secrets.token_hex(32) for key in ("verification", "token")}
+        secret = {"apiVersion":"v1", "kind":"Secret", "metadata":{"name":ACCESS},
+                  "type":"Opaque", "stringData":data}
+        kubectl("create", "-f", "-", payload=json.dumps(secret).encode(),
+                error="Cannot provision writer access. Check namespace mcp.")
+        token = data["token"].encode()
+    else:
+        try:
+            fields = json.loads(existing)["data"]
+            token, key = (base64.b64decode(fields[k], validate=True) for k in ("token", "verification"))
+            if token == key or any(len(v)!=64 or not all(c in b"0123456789abcdef" for c in v)
+                                   for v in (token,key)):
+                raise ValueError
+        except (KeyError, ValueError, TypeError):
+            sys.exit("Invalid writer access Secret.")
+    if subprocess.run(["docker", "mcp", "secret", "set", "obsidian-writer-mcp.token"],
+                      input=token, capture_output=True).returncode:
+        sys.exit("Cannot configure the planner token in Docker Desktop.")
+
+
+def volumes_for(name):
+    raw = kubectl("get", "deployment", name, "--ignore-not-found", "-o",
+                  "jsonpath={.spec.template.spec.volumes}", error="Cannot inspect volume bindings.")
+    return json.loads(raw or b"[]")
+
+
+def stop_legacy(volumes):
+    previous = volumes_for(LEGACY)
+    if not previous:
+        return False
+
+    def bindings(items):
+        return {(v["name"].split("-")[0], v["persistentVolumeClaim"]["claimName"])
+                for v in items if "persistentVolumeClaim" in v}
+
+    if bindings(previous) - bindings(volumes):
+        sys.exit("Retained volumes would be disconnected or repurposed. Pin existing claims before migrating.")
+    owner = kubectl("get", "deployment", LEGACY, "-o",
+                    'go-template={{index .metadata.annotations "meta.helm.sh/release-name"}}',
+                    error="Cannot verify Helm release ownership.")
+    if owner != LEGACY.encode():
+        sys.exit("Cannot migrate a Deployment outside the obsidian-mcp Helm release.")
+    kubectl("scale", "deployment/"+LEGACY, "--replicas=0", error="Cannot stop legacy deployment.")
+    kubectl("wait", "--for=delete", "pod", "-l", "app.kubernetes.io/instance="+LEGACY,
+            "--timeout=180s", error="Cannot confirm old replica shutdown.")
+    return True
+
+
 def displaced_readers(volumes):
     """Count old private replicas absent from every new mount, even after reordering."""
-    previous = kubectl("get", "deployment", "obsidian-mcp", "--ignore-not-found", "-o",
-                       "jsonpath={.spec.template.spec.volumes}",
-                       error="Cannot check existing replica mounts before upgrade.")
-    readers = {v["persistentVolumeClaim"]["claimName"] for v in json.loads(previous or b"[]")
+    previous = volumes_for(READER) or volumes_for(LEGACY)
+    readers = {v["persistentVolumeClaim"]["claimName"] for v in previous
                if v["name"].startswith("private-") and "persistentVolumeClaim" in v}
     mounted = {v["persistentVolumeClaim"]["claimName"] for v in volumes if "persistentVolumeClaim" in v}
     return len(readers - mounted)
@@ -166,6 +226,9 @@ def displaced_readers(volumes):
 
 def build(name, path, *options):
     tag = name + ":local"
+    if name == READER:
+        # Keep the original local tag for Compose and synthetic fixtures.
+        options = (*options, "-t", "obsidian-mcp:local")
     subprocess.run([*DOCKER, "build", "-t", tag, *options, path], check=True)
     digest = subprocess.check_output(
         [*DOCKER, "image", "inspect", "--format", "{{.Id}}", tag], text=True
@@ -178,7 +241,7 @@ def build(name, path, *options):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--no-forward", action="store_true", help="Leave port 8765 alone")
+    parser.add_argument("--no-forward", action="store_true", help="Let the tunnel worker manage the loopback forwards")
     parser.add_argument("--secrets-only", action="store_true",
                         help="Sync secrets.yaml without building, upgrading Helm or restarting the forward")
     args = parser.parse_args()
@@ -186,42 +249,49 @@ def main():
         if not SECRETS.is_file():
             sys.exit("Prepare secrets.yaml before rotating credentials.")
         # Check the running release, even if local values contain pending changes.
-        volumes = kubectl("get", "deployment", "obsidian-mcp", "-o",
-                          "jsonpath={.spec.template.spec.volumes}",
-                          error="Cannot read the running release. Use a full deploy for first install.")
-        sync_secrets(json.loads(volumes))
+        volumes = volumes_for(READER) or volumes_for(LEGACY)
+        if not volumes:
+            sys.exit("Cannot read the running release. Use a full deploy for first install.")
+        sync_secrets(volumes + volumes_for(WRITER))
         return
     if not VALUES.is_file():
         sys.exit("Copy charts/obsidian-mcp/values.yaml to values.local.yaml and configure the vaults.")
     cli = helm()
     subprocess.run([cli, "lint", "--strict", CHART, "-f", VALUES], check=True)
     manifest = subprocess.check_output([cli, "template", "obsidian-mcp", CHART, "-n", "mcp",
-                                        "-f", VALUES, "--show-only", "templates/deployment.yaml"])
-    deployment, = documents(manifest, "the rendered Deployment")
-    pod = deployment["spec"]["template"]["spec"]
-    sync_secrets(pod["volumes"])
+                                        "-f", VALUES])
+    pods = {doc["metadata"]["name"]: doc["spec"]["template"]["spec"]
+            for doc in documents(manifest, "the rendered chart") if doc["kind"] == "Deployment"}
+    pod = pods[READER]
+    volumes = [v for spec in pods.values() for v in spec["volumes"]]
+    sync_secrets([v for v in volumes if v["name"] not in {"verification", "planner-token"}])
+    if WRITER in pods:
+        configure_access()
     retired = displaced_readers(pod["volumes"])
     writer = None
     extra = []
     if pod.get("initContainers"):
         worker = build("obsidian-mcp-headless", ROOT / "tools/headless")
         extra = ["--set-string", f"headlessImage={worker}"]
-        if any(c["name"].startswith("author-") for c in pod["containers"]):
-            writer = build("obsidian-mcp-writer", ROOT, "--target", "writer",
+        if WRITER in pods:
+            writer = build(WRITER, ROOT, "--target", "writer",
                            "--build-arg", f"HEADLESS_IMAGE={worker}")
             extra += ["--set-string", f"writerImage={writer}"]
-    image = build("obsidian-mcp", ROOT)
+    image = build(READER, ROOT)
+    # During a rename automatic rollback could run two owners of an RWO volume
+    # on the same node. Stop the old pod first and fail closed on this upgrade.
+    migration = stop_legacy(volumes)
     subprocess.run([
         cli, "upgrade", "--install", "obsidian-mcp", CHART,
         "--kube-context", "docker-desktop", "--namespace", "mcp", "--create-namespace",
         "-f", VALUES, "--set-string", f"image={image}", *extra,
-        "--wait", "--timeout", "10m", "--rollback-on-failure",
+        "--wait", "--timeout", "10m", *([] if migration else ["--rollback-on-failure"]),
     ], check=True)
     if retired:
         print(f"Storage cleanup reminder: {retired} previous Headless reader PVC(s) are no longer mounted. "
               "Verify Sync and indexing, then remove only confirmed obsolete reader claims. "
               "See docs/helm-headless.md#changing-replica-storage.")
-    writer_bridge.install(pod["containers"], writer)
+    planner.install(hashlib.sha256(manifest + writer.encode()).hexdigest() if writer else None)
     if not args.no_forward:
         subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
 

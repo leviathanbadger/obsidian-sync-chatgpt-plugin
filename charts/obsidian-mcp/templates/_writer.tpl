@@ -1,7 +1,6 @@
 {{/* The author owns the whole dedicated claim. The planner gets only the
      read-only replica and a separate writable journal subdirectory. */}}
 {{- define "obsidian-mcp.writer" -}}
-{{- $author := ne .role "planner" -}}
 name: {{ .role }}-{{ .index }}
 image: {{ .image | quote }}
 imagePullPolicy: Never
@@ -9,37 +8,24 @@ imagePullPolicy: Never
 command: ["node", "/opt/author.mjs", "init"]
 {{- else if eq .role "author" }}
 command: ["obsidian-writer-mcp", "worker", "/etc/obsidian-mcp/config.yaml"]
-{{- else }}
-command: ["node", "-e", "process.on('SIGTERM', () => process.exit(0)); setInterval(() => {}, 60000)"]
 {{- end }}
 env:
   - name: VAULT
     value: {{ .vault.name | replace "$" "$$" | quote }}
-  {{- if not $author }}
-  {{- $approval := default dict .vault.writes.approval }}
-  {{- if .vault.writes.allowPatches }}
-  - name: OBSIDIAN_WRITER_PATCHES
-    value: "true"
-  {{- end }}
-  - name: OBSIDIAN_WRITER_TUNNEL
-    value: {{ printf "sha256:%s:%s" (sha256sum .vault.name) (default "manual" $approval.mode) | quote }}
+  {{- if eq .role "author" }}
+  - name: VERIFY_URL
+    value: "http://{{ .release }}-verification:9092/v1/verify"
   {{- end }}
   - name: HOME
     value: /private
   - name: OBSIDIAN_WRITER_ROLE
-    value: {{ ternary "author" "planner" $author | quote }}
-securityContext:
-  runAsUser: 1000
-  runAsGroup: 1000
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: true
-  capabilities:
-    drop: ["ALL"]
+    value: author
+{{ include "obsidian-mcp.writerSecurity" . }}
 volumeMounts:
   - name: config
-    mountPath: /etc/obsidian-mcp
+    mountPath: /etc/obsidian-mcp/config.yaml
+    subPath: config.yaml
     readOnly: true
-  {{- if $author }}
   - name: author-{{ .index }}
     mountPath: /private
   - name: credentials-{{ .index }}
@@ -48,20 +34,39 @@ volumeMounts:
   - name: author-tmp-{{ .index }}
     mountPath: /tmp
   {{- if eq .role "author" }}
-  - name: vault-{{ .index }}
-    mountPath: /observed
-    readOnly: true
-  - name: status
-    mountPath: /sync-status
+  - name: verification
+    mountPath: /run/verify
     readOnly: true
   {{- end }}
-  {{- else }}
-  - name: author-{{ .index }}
-    mountPath: /private/replica
-    subPath: replica
-    readOnly: true
-  - name: author-{{ .index }}
-    mountPath: /private/journal
-    subPath: journal
-  {{- end }}
+{{- end }}
+
+{{- define "obsidian-mcp.writerSecurity" -}}
+securityContext:
+  runAsUser: 1000
+  runAsGroup: 1000
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: ["ALL"]
+{{- end }}
+
+{{- define "obsidian-mcp.readerName" -}}
+{{ ternary "obsidian-reader-mcp" .Release.Name (eq .Release.Name "obsidian-mcp") }}
+{{- end }}
+
+{{- define "obsidian-mcp.writerName" -}}
+{{ ternary "obsidian-writer-mcp" (printf "%s-writer" .Release.Name) (eq .Release.Name "obsidian-mcp") }}
+{{- end }}
+
+{{- define "obsidian-mcp.hasWriter" -}}
+{{- range .Values.vaults }}{{ if and .writes .writes.enabled }}1{{ end }}{{ end }}
+{{- end }}
+
+{{- define "obsidian-mcp.access" -}}
+secret:
+  secretName: {{ first . }}-writer-access
+  defaultMode: 0440
+  items:
+    - key: {{ last . }}
+      path: {{ last . }}
 {{- end }}

@@ -46,7 +46,9 @@ def redis(release, socket, *args, data=None):
                           *args, payload=data, error="Cannot access the local cache.")
 
 
-def migrate(apply=False, source="obsidian-mcp", target="media-service"):
+def migrate(apply=False, source=None, target="media-service"):
+    if source is None:
+        source = deploy.READER if deploy.volumes_for(deploy.READER) else deploy.LEGACY
     cursor = "0"
     found = copied = 0
     while True:

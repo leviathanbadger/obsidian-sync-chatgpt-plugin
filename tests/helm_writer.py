@@ -7,11 +7,10 @@ from pathlib import Path
 import re
 import subprocess
 import uuid
-from tempfile import TemporaryDirectory
-from unittest.mock import patch
+import hmac
 
 from helm_sidecars import KUBE, deploy, start_origin, fixture_png
-import writer_bridge
+import planner
 import deploy_media
 import migrate_media_cache
 
@@ -43,10 +42,13 @@ def main():
     writer = "obsidian-writer-mcp"
 
     def execute(role, *args, data=None, fail=False):
+        deployment = {"api":api, "planner":release+"-writer","author":release+"-writer"}.get(role, release)
+        if role == "planner":
+            args = ("env", "VAULT=First", *args)
         cmd = [*KUBE, "exec", *(["-i"] if data is not None else []),
-               "deployment/" + (api if role == "api" else release), "-c",
-               role if role in ("api", "redis", "reader") else role + "-0", "--", *args]
-        result = subprocess.run(cmd, input=data, text=True, capture_output=True, timeout=45)
+               "deployment/" + deployment, "-c",
+               role if role in ("api", "redis", "reader", "planner") else role + "-0", "--", *args]
+        result = subprocess.run(cmd, input=data, encoding='utf-8', capture_output=True, timeout=45)
         assert (result.returncode != 0) == fail, (role, result.stderr[:300])
         return result.stdout.strip()
 
@@ -54,6 +56,7 @@ def main():
         for kind, name, spec in [
             *(("Secret", release + "-" + name, {"stringData": {"apiKey": "fixture-only"}})
               for name in ("gemini", "youtube", "openai")),
+            ("Secret", release+"-writer-access", {"stringData": {"token":"a"*64,"verification":"b"*64}}),
             ("Secret", release, {"stringData": {"authToken": "session-First",
                 "remoteVaultId": "remote-First", "encryptionPassword": "key-First"}}),
             ("PersistentVolumeClaim", release + "-cache", {"spec": {"accessModes": ["ReadWriteOnce"],
@@ -115,7 +118,34 @@ def main():
                        input=json.dumps(values), text=True, check=True)
         cleanup.callback(subprocess.run, [*helm, "uninstall", release, "--wait"], check=True)
         subprocess.run([*KUBE, "rollout", "status", "deployment/" + release, "--timeout=110s"], check=True)
-        for folder in ["/credentials", "/run/obsidian-openai", "/run/obsidian-gemini", "/run/obsidian-cache"]:
+        subprocess.run([*KUBE, "rollout", "status", "deployment/"+release+"-writer", "--timeout=110s"], check=True)
+
+        def post(role, url, body, headers):
+            script = """
+            const req=JSON.parse(require('fs').readFileSync(0,'utf8'));
+            fetch(req.url,{method:'POST',body:req.body,headers:req.headers})
+              .then(async r=>console.log(JSON.stringify([r.status,await r.text()])));
+            """
+            return json.loads(execute(role, "node", "-e", script,
+                data=json.dumps(dict(url=url,body=body,headers=headers))))
+
+        def verify(path="Notes/Example.md", since=0, key=b"b"*64):
+            body=json.dumps(dict(vault="First", path=path, nonce="0"*64, since=since,
+                revision="sha256:"+hashlib.sha256(b"Synthetic First").hexdigest()))
+            def sign(prefix):
+                return base64.b64encode(hmac.digest(key,(prefix+body).encode(),"sha256")).decode()
+            status,response=post("author", f"http://{release}-verification:9092/v1/verify",
+                                 body, {"x-verification":sign("request:")})
+            if status==200:
+                assert response==sign("confirmed:")
+            return status
+
+        assert verify(key=b"x"*64)==401
+        assert verify(since=9999999999)==409
+        assert verify(path="../Notes/Example.md")==409
+        assert verify()==200
+        execute("author","test","!","-e","/run/planner")
+        for folder in ["/run/verify", "/credentials", "/run/obsidian-openai", "/run/obsidian-gemini", "/run/obsidian-cache"]:
             execute("planner", "test", "!", "-e", folder)
         for folder in ["/private", "/vaults", "/credentials"]:
             execute("api", "test", "!", "-e", folder)
@@ -173,7 +203,7 @@ def main():
                    "insertedText":False,"classifier":None}
         fingerprint = b"sha256:" + hashlib.sha256(json.dumps(options, separators=(",", ":")).encode()).hexdigest().encode()
         seed(cache_key(b"moderation:v1", b"First", fingerprint, b'"Synthetic video analysis"'), '["violence"]')
-        execute("planner", "test", "!", "-w", "/private/replica")
+        execute("planner", "test", "!", "-w", "/workspaces/0/replica")
         execute("planner", writer, "refresh", policy, fail=True)
         execute("author", "node", "-e", "require('fs').writeFileSync('/tmp/remote','## Tasks\\n')")
         execute("author", writer, "refresh", policy)
@@ -219,23 +249,25 @@ def main():
                           "/dev/null", data="DENY\n")
         assert "WARNING" in warning and "video_unavailable" in warning
         print("Unavailable video surfaced in queue and human review.")
-        # Run the actual private stdio transport against this fixture only.
-        folder = Path(cleanup.enter_context(TemporaryDirectory()))
-        cleanup.enter_context(patch.object(writer_bridge, "ROUTES", folder / "routes.json"))
-        cleanup.enter_context(patch.object(writer_bridge, "DEPLOYMENT", "deployment/" + release))
-        deployment = json.loads(subprocess.check_output([*KUBE, "get", "deployment", release, "-o", "json"]))
-        writer_bridge.install(deployment["spec"]["template"]["spec"]["containers"], author)
-        bridge = writer_bridge.Bridge()
-        binding = bridge.routes["planner-0"]
-        execute("planner", writer, "serve-tunnel", policy, binding.replace(":conditional", ":automatic"),
-                data="", fail=True)
-        execute("author", writer, "serve-tunnel", policy, binding, data="", fail=True)
-        page = {"tools": [{"name": "list_blocks"}]}
-        bridge.augment(page)
-        assert {t["name"] for t in page["tools"]} == writer_bridge.NAMES | {"list_blocks"}
+        def rpc(method, params, token="a"*64):
+            return post("planner","http://127.0.0.1:8766/mcp",
+                        json.dumps(dict(jsonrpc="2.0", id=1, method=method, params=params)),
+                        {"authorization":"Bearer "+token, "content-type":"application/json",
+                         "accept":"application/json, text/event-stream"})
+
+        assert rpc("tools/list", {}, "wrong")[0]==401
+        status, raw=rpc("tools/list", {})
+        assert status==200, raw
+        page=json.loads(raw)["result"]
+        assert {t["name"] for t in page["tools"]} == planner.NAMES
+        assert all("vault" in t["inputSchema"]["required"] for t in page["tools"])
+        for name,vault in [("get_edit_policy","Unknown"),("preview_undo","First"),
+                           ("list_blocks","First"),("rebase_edits","First")]:
+            result=json.loads(rpc("tools/call",dict(name=name,arguments={"vault":vault}))[1])
+            assert "error" in result or result["result"]["isError"]
 
         def call(tool, **kwargs):
-            response = bridge.call(tool, {"vault": "First", **kwargs})
+            response=json.loads(rpc("tools/call",dict(name=tool,arguments={"vault":"First",**kwargs}))[1])
             assert "result" in response and not response["result"].get("isError"), response
             return response["result"]["structuredContent"]
 
@@ -244,7 +276,7 @@ def main():
         assert call("get_note_properties", path="Plan.md")["properties"] == {}
         assert not call("check_edit_conflicts", **request)["conflicts"]
         selection = r'jsonpath={range .spec.template.spec.containers[*]}{.name}{"\t"}{.env[?(@.name=="VAULT")].value}{"\n"}{end}'
-        names = subprocess.check_output([*KUBE, "get", "deployment", release, "-o", selection], text=True)
+        names = subprocess.check_output([*KUBE, "get", "deployment", release+"-writer", "-o", selection], text=True)
         assert "author-0\tFirst" in names.splitlines()
 
         def desktop(kind, **params):
@@ -266,7 +298,7 @@ def main():
         assert call("list_edit_queue")["pending"][0]["proposal_id"] == proposal
         assert call("get_edit_status", proposal_id=proposal)["status"] == "awaiting_approval"
         assert execute("author", "cat", "/tmp/remote") == "## Tasks"
-        print("Verified bound planner discovery, preview and manual submission via the tunnel adapter.")
+        print("Verified bound planner discovery, preview and manual submission via authenticated HTTP.")
         assert re.fullmatch(r"[0-9a-f]{64}\.[0-9a-f-]{36}", proposal)
         execute("author", writer, "refresh", policy)
         assert json.loads(execute("author", writer, "pending", policy))["pending"][0]["proposal_id"] == proposal

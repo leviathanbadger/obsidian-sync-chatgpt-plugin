@@ -156,21 +156,60 @@ class DeployTest(unittest.TestCase):
         with patch.object(deploy, "kubectl", return_value=b""):
             self.assertEqual(deploy.displaced_readers(before), 0)
 
+    def test_legacy_migration_requires_owned_deployment_and_preserves_volume_roles(self):
+        def volume(name, claim):
+            return {"name": name, "persistentVolumeClaim": {"claimName": claim}}
+
+        previous = [volume("private-0", "reader"), volume("redis-data", "cache")]
+        with (patch.object(deploy, "volumes_for", return_value=previous),
+              patch.object(deploy, "kubectl", return_value=b"other") as kube):
+            for invalid in (previous[:1], [volume("author-0", "reader"), previous[1]]):
+                with self.assertRaisesRegex(SystemExit, "Retained"):
+                    deploy.stop_legacy(invalid)
+            kube.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "outside"):
+                deploy.stop_legacy(previous)
+            kube.return_value = b"obsidian-mcp"
+            self.assertTrue(deploy.stop_legacy(previous))
+            self.assertEqual([call.args[0] for call in kube.call_args_list],
+                             ["get", "get", "scale", "wait"])
+
+    def test_only_planner_credential_goes_to_docker_stdin(self):
+        with (patch.object(deploy, "kubectl", return_value=b"") as kube,
+              patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as docker):
+            deploy.configure_access()
+            created = json.loads(kube.call_args.kwargs["payload"])["stringData"]
+            self.assertNotEqual(created["token"], created["verification"])
+            self.assertEqual(docker.call_args.kwargs["input"], created["token"].encode())
+            self.assertNotIn(created["token"], str(docker.call_args.args))
+            self.assertNotIn(created["verification"], str(docker.call_args))
+            data = {k: base64.b64encode(v.encode()).decode() for k, v in created.items()}
+            kube.return_value = json.dumps({"data": data}).encode()
+            deploy.configure_access()
+            self.assertEqual(docker.call_args.kwargs["input"], created["token"].encode())
+            data["verification"] = data["token"]
+            kube.return_value = json.dumps({"data": data}).encode()
+            with self.assertRaisesRegex(SystemExit, "Invalid writer access"):
+                deploy.configure_access()
+            self.assertEqual(docker.call_count, 2)
+
     def test_routes_follow_successful_upgrades_only(self):
-        pod = {"volumes": [], "containers": [{"name": "author-0"}, {"name": "planner-0"}],
+        pod = {"volumes": [], "containers": [{"name": "author-0"}, {"name": "planner"}],
                "initContainers": [{"name": "prepare-0"}]}
-        deployment = {"spec": {"template": {"spec": pod}}}
+        deployment = {"kind":"Deployment", "metadata":{"name":deploy.READER},"spec": {"template": {"spec": pod}}}
         with (patch.object(deploy, "VALUES", self.path),
               patch.object(deploy, "helm", return_value="helm"),
               patch.object(sys, "argv", ["deploy.py", "--no-forward"]),
               patch.object(subprocess, "run") as run,
               patch.object(subprocess, "check_output", return_value=b"rendered"),
-              patch.object(deploy, "documents", return_value=[deployment]),
+              patch.object(deploy, "documents", return_value=[deployment,dict(deployment,metadata={"name":deploy.WRITER})]),
               patch.object(deploy, "sync_secrets"),
               patch.object(deploy, "displaced_readers", return_value=2),
               redirect_stdout(self.output),
               patch.object(deploy, "build", side_effect=lambda name, *_: name + ":fixture"),
-              patch.object(deploy.writer_bridge, "install") as install):
+              patch.object(deploy, "stop_legacy", return_value=False),
+              patch.object(deploy, "configure_access"),
+              patch.object(deploy.planner, "install") as install):
             run.side_effect = [None, subprocess.CalledProcessError(1, "helm"), None, None]
             with self.assertRaises(subprocess.CalledProcessError):
                 deploy.main()
@@ -178,10 +217,11 @@ class DeployTest(unittest.TestCase):
             self.assertNotIn("Storage cleanup reminder", self.output.getvalue())
             deploy.main()
             self.assertIn("Storage cleanup reminder: 2", self.output.getvalue())
-            install.assert_called_once_with(pod["containers"], "obsidian-mcp-writer:fixture")
+            install.assert_called_once()
+            self.assertEqual(len(install.call_args.args[0]),64)
 
     def test_failed_sync_prevents_build_and_upgrade(self):
-        deployment = {"spec": {"template": {"spec": {"volumes": [PROVIDER]}}}}
+        deployment = {"kind":"Deployment", "metadata":{"name":deploy.READER},"spec": {"template": {"spec": {"volumes": [PROVIDER]}}}}
         with (patch.object(deploy, "VALUES", self.path),
               patch.object(deploy, "helm", return_value="helm"),
               patch.object(sys, "argv", ["deploy.py", "--no-forward"]),

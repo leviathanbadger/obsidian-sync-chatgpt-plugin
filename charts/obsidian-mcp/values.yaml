@@ -51,7 +51,7 @@ gemini:
 # The local deployment script sets the tag to the built image's ID.
 image: obsidian-mcp:local
 headlessImage: obsidian-mcp-headless:local
-writerImage: obsidian-mcp-writer:local
+writerImage: obsidian-writer-mcp:local
 
 # Private Redis socket shared with the reader. Keep the claim across upgrades.
 redis:

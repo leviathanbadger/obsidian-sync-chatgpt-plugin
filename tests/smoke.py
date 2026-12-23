@@ -37,7 +37,7 @@ def scrape(port):
 
 
 def deployment():
-    return json.loads(kube("get", "deployment/obsidian-mcp", "-o", "json"))["spec"]["template"]["spec"]
+    return json.loads(kube("get", "deployment/obsidian-reader-mcp", "-o", "json"))["spec"]["template"]["spec"]
 
 
 def reader():
@@ -95,8 +95,10 @@ class LocalMcp(unittest.TestCase):
                 self.assertEqual(volume["emptyDir"]["sizeLimit"], "128Mi")
             else:
                 self.assertTrue(mount["readOnly"])
-        tcp = kube("exec", "deployment/obsidian-mcp", "-c", "reader", "--", "cat", "/proc/net/tcp")
+        tcp = kube("exec", "deployment/obsidian-reader-mcp", "-c", "reader", "--", "cat", "/proc/net/tcp")
         expected = ["0100007F:223D"]
+        if "/run/verify" in targets:
+            expected.append("00000000:2384")
         if any(p["name"] == "metrics" for p in container.get("ports", [])):
             expected.append("00000000:2383")
         self.assertCountEqual([row.split()[1] for row in tcp.splitlines()[1:]
@@ -266,7 +268,7 @@ class LocalMcp(unittest.TestCase):
             self.assertTrue(result["isError"])
             self.assertNotIn("structuredContent", result)
 
-        logs = kube("logs", "deployment/obsidian-mcp", "-c", "reader")
+        logs = kube("logs", "deployment/obsidian-reader-mcp", "-c", "reader")
         self.assertNotIn(nonce, logs)
         for receipt in receipts:
             self.assertRegex(logs, rf"(?m)^timestamp=\d+ receipt_id={receipt}$")

@@ -1,0 +1,108 @@
+{{- if include "obsidian-mcp.hasWriter" . }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "obsidian-mcp.writerName" . | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ include "obsidian-mcp.writerName" . | quote }}
+  template:
+    metadata:
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/config.yaml") . | sha256sum }}
+      labels:
+        app.kubernetes.io/instance: {{ include "obsidian-mcp.writerName" . | quote }}
+        app.kubernetes.io/name: obsidian-writer-mcp
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      initContainers:
+        {{- range $i, $vault := .Values.vaults }}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        - {{ include "obsidian-mcp.writer" (dict "role" "prepare" "index" $i "vault" $vault "image" $.Values.writerImage) | indent 10 | trim }}
+        {{- end }}
+        {{- end }}
+      containers:
+        {{- range $i, $vault := .Values.vaults }}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        - {{ include "obsidian-mcp.writer" (dict "role" "author" "index" $i "vault" $vault "image" $.Values.writerImage "release" $.Release.Name) | indent 10 | trim }}
+        {{- end }}
+        {{- end }}
+        - name: planner
+          image: {{ .Values.writerImage | quote }}
+          imagePullPolicy: Never
+          command: ["obsidian-writer-mcp", "http"]
+          env:
+            - name: OBSIDIAN_WRITER_ROLE
+              value: planner
+            - name: PLANNER_WORKSPACES
+              value: "1"
+          {{- include "obsidian-mcp.writerSecurity" . | nindent 10 }}
+          readinessProbe: &probe
+            exec:
+              command: ["node", "-e", "fetch('http://127.0.0.1:8766/livez').then(r=>process.exit(r.ok ? 0 : 1))"]
+            timeoutSeconds: 4
+            periodSeconds: 10
+          livenessProbe: *probe
+          volumeMounts:
+            - name: config
+              mountPath: /etc/obsidian-mcp/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: planner-token
+              mountPath: /run/planner
+              readOnly: true
+            {{- range $i, $vault := .Values.vaults }}
+            {{- if and $vault.writes $vault.writes.enabled }}
+            - name: author-{{ $i }}
+              mountPath: /workspaces/{{ $i }}/replica
+              subPath: replica
+              readOnly: true
+            - name: author-{{ $i }}
+              mountPath: /workspaces/{{ $i }}/journal
+              subPath: journal
+            {{- end }}
+            {{- end }}
+      volumes:
+        - name: config
+          configMap:
+            name: {{ .Release.Name | quote }}
+        - name: planner-token
+          {{- include "obsidian-mcp.access" (list .Release.Name "token") | nindent 10 }}
+        - name: verification
+          {{- include "obsidian-mcp.access" (list .Release.Name "verification") | nindent 10 }}
+        {{- range $i, $vault := .Values.vaults }}
+        {{- if and $vault.writes $vault.writes.enabled }}
+        - name: author-{{ $i }}
+          persistentVolumeClaim:
+            claimName: {{ include "obsidian-mcp.claim" (list $.Release.Name $vault "author") | quote }}
+        - name: author-tmp-{{ $i }}
+          emptyDir: {}
+        - name: credentials-{{ $i }}
+          secret:
+            secretName: {{ $vault.headless.secretName | quote }}
+            defaultMode: 0440
+        {{- end }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ .Release.Name }}-verification
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name | quote }}
+  ports:
+    - name: verification
+      port: 9092
+      targetPort: 9092
+{{- end }}
