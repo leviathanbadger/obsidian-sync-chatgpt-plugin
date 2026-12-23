@@ -68,6 +68,7 @@ export interface Detail {
       removed: string;
       inserted: string;
       before_revision: string;
+      after_revision: string;
       outcomes: {
         id: string;
         status: string;

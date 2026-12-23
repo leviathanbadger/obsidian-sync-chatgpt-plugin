@@ -25,7 +25,7 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
 
 ## Review queued edits on Windows
 
-Vault Companion 0.3.0 includes an optional approval inbox. Upgrade the
+Vault Companion 0.4.0 includes an optional approval inbox. Upgrade the
 [Headless author](../docs/headless-writer.md#configure-one-vault) first.
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
@@ -42,18 +42,29 @@ the planner available to the private tunnel when deployed.
    edits**. The count covers requests awaiting a person and conflicts.
    Automatic submissions that already have approval are excluded. Media
    warnings still require a decision in automatic mode.
-3. Select **Review**. Read the destination, version, operation results,
-   conflicts, moderation and media warnings and exact changes. The policy
-   panel shows matching rules, simulation results and earlier assessments. Expand the proposal details
-   for escaped text and the original revision. Returned content is plain
-   text. Links, images, Markdown and plugin code stay inert.
-4. **Approve** followed by **Approve and publish** authorizes the reviewed
-   operations for publication to Obsidian Sync. The author may relocate
+3. A single new request opens directly. For multiple requests choose
+   **Review**. Check the destination, version, operation results, policy
+   assessments and warnings. The preview shows line numbers before and
+   after the change, with up to five unchanged lines on each side. Use
+   **Show more context** to expand a gap. Links, images, Markdown and plugin
+   code stay inert. Expand the proposal details for exact escaped text,
+   byte offset and both revisions.
+
+   The plugin reads the destination in the open vault and verifies the
+   SHA-256 revisions of both the original and the reconstructed result.
+   If verification fails, the raw edit stays visible but publishing is
+   unavailable. Check the vault and Sync, then choose **Reload preview**.
+   You can still deny the proposal or dismiss a conflict.
+4. **Approve and publish** immediately authorizes publication to Obsidian
+   Sync. If screening is incomplete or raises a warning, inspect the content
+   before choosing **Accept warning and publish**. Both buttons authorize
+   a real edit even when conditional approval rules are in simulation.
+   The author may relocate
    them after an independent change. Set `writes.approval.reapproveAfterRebase`
    to `true` to require the latest preview. **Deny** always requires the
-   current version and confirmation. A conflict can only be dismissed. Cancel or close before
-   confirmation to leave the proposal untouched. After confirmation the
-   author can finish even if you close the window.
+   current version and confirmation. A conflict can only be dismissed.
+   Choose **All requests** or close the window to leave an edit pending.
+   Once dispatched, a decision can finish even if you close the window.
 5. If the author reports a change, inspect the latest preview. If a decision
    times out, use **Check last decision** during the current session or
    check `get_edit_status` with the proposal ID. Never resubmit to resolve

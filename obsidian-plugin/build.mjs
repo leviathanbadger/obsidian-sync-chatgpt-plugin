@@ -4,6 +4,7 @@ import { copyFile, readFile } from "node:fs/promises";
 // Keep the bundled parser's license notices in the three-file installation.
 const notices = await Promise.all(
   [
+    "diff/LICENSE",
     "markdown-it/LICENSE",
     "entities/LICENSE",
     "linkify-it/LICENSE",

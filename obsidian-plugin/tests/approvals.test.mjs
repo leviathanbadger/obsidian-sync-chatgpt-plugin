@@ -4,6 +4,8 @@ import { load } from "./load.mjs";
 
 const { Author, visible } = await load("approval-client");
 const { ApprovalAlerts } = await load("approval-alerts");
+const { revision } = await load("selection");
+const { reviewDiff, localContext } = await load("approval-diff");
 const vault = "Test $1";
 const containers = "author-12\tTest $$1\nplanner-0\tOther\n";
 const version = {
@@ -152,12 +154,89 @@ test("Native fallback keeps paths private, opens only on click and expires with 
   assert.equal(opens, 1);
 });
 
-test("Review renders inert text, cancel is a no-op, and approval requires a second explicit action", async (t) => {
+function preview(prefix, removed, inserted, suffix = "") {
+  return {
+    offset: Buffer.byteLength(prefix),
+    removed,
+    inserted,
+    outcomes: [],
+    before_revision: revision(prefix + removed + suffix),
+    after_revision: revision(prefix + inserted + suffix),
+  };
+}
+
+test("Context preserves UTF-8 byte offsets, repeated tasks, CRLF and missing final newlines", () => {
+  const prefix = "## 📋 Café\r\n- [ ] Repeat\r\n";
+  const line = "- [ ] Repeat\r\n";
+  for (const [start, removed, inserted, end] of [
+    [prefix, "", line, line],
+    [prefix, line, "", line],
+    ["", "", "New top line\n", prefix],
+    [prefix, "End", "New end", ""],
+    [prefix, line, line.replace("\r", ""), ""],
+    ["", "", "First line", ""],
+    [prefix, "Old\nKeep\nOld\n", "New\nKeep\nNew\n", "Last"],
+    ["", "Old\n".repeat(1025), "New\n".repeat(1025), ""],
+  ]) {
+    const before = start + removed + end;
+    const runs = reviewDiff(before, preview(start, removed, inserted, end));
+    const reconstruct = (omit) =>
+      runs
+        .filter((r) => r.sign !== omit)
+        .flatMap((r) => r.lines)
+        .join("");
+    assert.equal(reconstruct("+"), before);
+    assert.equal(reconstruct("-"), start + inserted + end);
+  }
+  const runs = reviewDiff(prefix + line, preview(prefix, "", line, line));
+  assert.equal(runs[1].newLine, 3);
+  assert.equal(runs[2].oldLine, 3);
+  assert.equal(runs[2].newLine, 4);
+  const batch = reviewDiff("a\nb\nc\n", preview("", "a\nb\nc\n", "x\nb\ny\n"));
+  assert.deepEqual(
+    batch.map((r) => r.sign),
+    ["-", "+", " ", "-", "+"],
+  );
+});
+
+test("Context requires exact local bytes, valid boundaries, both revisions and a stable file", async () => {
+  const text = "😀\nold";
+  const p = preview("😀\n", "old", "new");
+  for (const changes of [
+    { offset: 3 },
+    { offset: -1 },
+    { offset: 1.5 },
+    { offset: NaN },
+    { removed: "Old" },
+    { inserted: "changed" },
+    { before_revision: revision("other") },
+    { after_revision: undefined },
+    preview("😀\no", "ld", "new"),
+  ])
+    assert.equal(reviewDiff(text, { ...p, ...changes }), undefined);
+  const detail = { path: row.path, receipt: { preview: p } };
+  const file = { path: row.path, extension: "md", stat: { size: 9 } };
+  const app = {
+    vault: {
+      getFileByPath: () => file,
+      read: async () => {
+        file.path = "Moved.md";
+        return text;
+      },
+    },
+    metadataCache: { getFileCache: () => null },
+  };
+  assert.equal(await localContext(app, detail), undefined);
+  app.vault.getFileByPath = () => null;
+  assert.equal(await localContext(app, detail), undefined);
+});
+
+test("A single review opens directly, shows inert context, and publishes only once from the reviewed version", async (t) => {
   const buttons = new Map(),
     text = [];
   const el = {
     empty() {
-      buttons.clear();
+      if (this === el) buttons.clear();
     },
     addClass() {},
     show() {},
@@ -193,6 +272,16 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
     alias: { obsidian: "./tests/obsidian-stub.mjs" },
   });
   const decisions = [];
+  const prefix =
+    "## Tasks\n### Family\n" + "Earlier\n".repeat(10) + "- [ ] Dinner\n";
+  const suffix = "\t- [ ] Drinks\nNext\n";
+  const p = preview(
+    prefix,
+    "\t- [ ] old\n",
+    "\t- [ ] <img src=remote>\n",
+    suffix,
+  );
+  let local = prefix + p.removed + suffix;
   const receipt = {
     ...version,
     conflicts: [],
@@ -206,13 +295,7 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
       would_auto_approve: false,
       reasons: ["Rule 2 sensitive"],
     })),
-    preview: {
-      offset: 4,
-      removed: "old",
-      inserted: "<img src=remote>",
-      outcomes: [],
-      before_revision: "abc",
-    },
+    preview: p,
   };
   const author = {
     vault,
@@ -224,13 +307,30 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
     },
     close() {},
   };
-  const owner = new Approvals({}, author, el);
+  const file = {
+    path: row.path,
+    extension: "md",
+    stat: { size: local.length },
+  };
+  const app = {
+    vault: { getFileByPath: () => file, read: async () => local },
+    metadataCache: {
+      getFileCache: () => ({
+        headings: ["Tasks", "Family"].map((heading, line) => ({
+          heading,
+          level: line + 2,
+          position: { start: { line } },
+        })),
+      }),
+    },
+  };
+  const owner = new Approvals(app, author, el);
   const tick = () => new Promise((resolve) => setImmediate(resolve));
   owner.open();
   await tick();
-  await buttons.get("Review")();
-  await tick();
-  assert.ok(text.includes("<img src=remote>"));
+  assert.ok(!buttons.has("Review"));
+  assert.ok(!buttons.has("Approve and publish"));
+  assert.ok(buttons.has("Accept warning and publish"));
   for (const msg of [
     "Content requires inspection",
     "Earlier assessments",
@@ -238,22 +338,70 @@ test("Review renders inert text, cancel is a no-op, and approval requires a seco
     "Rule 2 sensitive",
     "Moderation incomplete",
     "Flagged: custom",
+    "Tasks › Family",
+    "Dinner",
+    "Drinks",
+    "+ ⇥   - [ ] <img src=remote>",
+    "- ⇥   - [ ] old",
   ])
     assert.ok(
       text.some((v) => v?.includes(msg)),
       msg,
     );
-  buttons.get("Approve\u2026")();
+  const more = [...buttons.keys()].find((s) =>
+    s.startsWith("Show more context"),
+  );
+  buttons.get(more)();
+  assert.ok(text.some((s) => s?.includes("### Family")));
+  const stale = buttons.get("Accept warning and publish");
+  buttons.get("Deny")();
   buttons.get("Cancel")();
   await tick();
+  stale();
   assert.deepEqual(decisions, []);
+  local = "Updated elsewhere";
   buttons.get("Review")();
   await tick();
-  buttons.get("Approve\u2026")();
-  const confirm = buttons.get("Approve and publish");
+  assert.ok(!buttons.has("Accept warning and publish"));
+  assert.ok(!buttons.has("Approve and publish"));
+  assert.ok(text.some((s) => s?.includes("Cannot verify")));
+  local = prefix + p.removed + suffix;
+  buttons.get("Reload preview")();
+  await tick();
+  const confirm = buttons.get("Accept warning and publish");
   confirm();
   confirm();
   await tick();
   assert.deepEqual(decisions, [[receipt, "approve"]]);
+  assert.ok(buttons.has("Review"));
+  assert.ok(!buttons.has("Accept warning and publish"));
+  author.inspect = async () => ({
+    path: row.path,
+    receipt: { ...receipt, status: "conflicted" },
+    media_warning: false,
+  });
+  buttons.get("Review")();
+  await tick();
+  assert.ok(!buttons.has("Approve and publish"));
+  assert.ok(buttons.has("Dismiss conflict"));
+  buttons.get("← All requests")();
+  await tick();
+  const clean = {
+    ...receipt,
+    screening: { checked: 1, unavailable: false, categories: [] },
+  };
+  author.inspect = async () => ({
+    path: row.path,
+    receipt: clean,
+    media_warning: false,
+  });
+  buttons.get("Review")();
+  await tick();
+  buttons.get("Approve and publish")();
+  await tick();
+  assert.deepEqual(decisions, [
+    [receipt, "approve"],
+    [clean, "approve"],
+  ]);
   owner.close();
 });

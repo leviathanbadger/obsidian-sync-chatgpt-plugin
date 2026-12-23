@@ -7,6 +7,7 @@ import {
   type Pending,
 } from "./approval-client";
 import { ApprovalAlerts } from "./approval-alerts";
+import { localContext, showDiff, type Context } from "./approval-diff";
 import { errorText } from "./client";
 
 export class Approvals {
@@ -100,7 +101,7 @@ function warn(el: HTMLElement, text: string) {
 function meta(el: HTMLElement, text: string) {
   el.createDiv({ cls: "vc-meta", text: visible(text) });
 }
-function notes(el: HTMLElement, detail: Detail) {
+function notes(el: HTMLElement, detail: Detail, context: Context) {
   const r = detail.receipt;
   const p = r.preview;
   el.createEl("h3", { text: visible(detail.path) });
@@ -180,18 +181,23 @@ function notes(el: HTMLElement, detail: Detail) {
       .join(" · ");
     (item.status === "skipped" ? warn : meta)(el, text);
   }
-  el.createEl("h4", { text: "Exact change at byte " + p.offset });
-  const diff = el.createDiv({ cls: "vc-diff" });
-  for (const [title, text, cls] of [
-    ["Removed", p.removed, "vc-minus"],
-    ["Inserted", p.inserted, "vc-plus"],
-  ] as const) {
-    if (!text) continue;
-    const box = diff.createDiv({ cls });
-    box.createEl("strong", { text: title });
-    box.createEl("pre", {
-      text: visible(text).replaceAll("\n", "↵\n").replaceAll("\t", "⇥   "),
-    });
+  if (context) showDiff(el, context);
+  else {
+    warn(
+      el,
+      "Cannot verify this preview against the local note. Check Sync and reload the preview before approving.",
+    );
+    for (const [title, text, cls] of [
+      ["Removed", p.removed, "vc-minus"],
+      ["Inserted", p.inserted, "vc-plus"],
+    ] as const) {
+      if (!text) continue;
+      el.createEl("strong", { text: title });
+      el.createEl("pre", {
+        cls,
+        text: visible(text).replaceAll("\n", "↵\n").replaceAll("\t", "⇥   "),
+      });
+    }
   }
   if (r.media_review.length) {
     el.createEl("h4", { text: "Media review" });
@@ -236,6 +242,8 @@ function notes(el: HTMLElement, detail: Detail) {
       [
         r.proposal_id,
         p.before_revision,
+        p.after_revision,
+        "Byte offset " + p.offset,
         JSON.stringify(p.removed),
         JSON.stringify(p.inserted),
       ].join("\n"),
@@ -246,6 +254,7 @@ function notes(el: HTMLElement, detail: Detail) {
 class Inbox extends Modal {
   private generation = 0;
   private listing = true;
+  private initial = true;
 
   constructor(
     private owner: Approvals,
@@ -272,6 +281,7 @@ class Inbox extends Modal {
   }
   waiting() {
     this.generation++;
+    this.initial = false;
     this.listing = false;
     this.contentEl.setText(
       "Waiting for the author. Closing this window will not cancel the decision.",
@@ -282,6 +292,17 @@ class Inbox extends Modal {
   }
   queue(rows: Pending[], error?: string) {
     if (!this.listing) return;
+    const initial = this.initial;
+    this.initial = false;
+    if (
+      initial &&
+      !error &&
+      rows.length === 1 &&
+      rows[0]!.proposal_id !== this.owner.last?.id
+    ) {
+      void this.inspect(rows[0]!);
+      return;
+    }
     const el = this.contentEl;
     el.empty();
     new Setting(el)
@@ -345,37 +366,55 @@ class Inbox extends Modal {
     try {
       const data = await this.owner.author.inspect(row.proposal_id);
       if (this.generation !== generation) return;
+      const context = await localContext(this.owner.app, data);
+      if (this.generation !== generation) return;
       content.empty();
       if (data.receipt.preview_version !== row.preview_version)
         warn(content, "The preview changed. This is the latest version.");
-      notes(content, data);
+      notes(content, data, context);
+      if (!context)
+        el.createEl("button", { text: "Reload preview" }).onclick = () =>
+          void this.inspect(row);
+      const publish = context && data.receipt.status === "awaiting_approval";
+      if (publish && data.receipt.approval_history?.at(-1)?.simulation)
+        meta(
+          el,
+          "Only the approval rules are simulated. Publishing sends the edit to Obsidian Sync.",
+        );
       const actions = new Setting(el);
       actions.addButton((b) =>
         b
           .setButtonText(
             data.receipt.status === "conflicted" ? "Dismiss conflict" : "Deny",
           )
-          .onClick(() => this.confirm(data, "deny")),
+          .onClick(() => {
+            if (this.generation === generation) this.confirmDenial(data);
+          }),
       );
-      if (data.receipt.status === "awaiting_approval")
-        actions.addButton((b) =>
-          b
-            .setButtonText("Approve…")
-            .setCta()
-            .onClick(() => this.confirm(data, "approve")),
-        );
+      if (publish)
+        actions.addButton((b) => {
+          if (data.media_warning)
+            b.setButtonText("Accept warning and publish").setWarning();
+          else b.setButtonText("Approve and publish").setCta();
+          b.onClick(() => {
+            if (this.generation !== generation) return;
+            b.setDisabled(true);
+            void this.owner.decide(data, "approve");
+          });
+        });
     } catch (e) {
-      if (this.generation === generation) warn(content, errorText(e));
+      if (this.generation === generation) {
+        content.empty();
+        warn(content, errorText(e));
+      }
     }
   }
-  private confirm(detail: Detail, decision: Decision) {
-    const approve = decision === "approve";
+  private confirmDenial(detail: Detail) {
+    const generation = ++this.generation;
     const el = this.contentEl;
     el.empty();
     el.createEl("h3", {
-      text: approve
-        ? "Publish this edit to Obsidian Sync?"
-        : "Deny this proposal?",
+      text: "Deny this proposal?",
     });
     el.createEl("strong", { text: visible(detail.path) });
     meta(
@@ -385,22 +424,18 @@ class Inbox extends Modal {
         " · " +
         detail.receipt.proposal_id,
     );
-    if (approve && detail.media_warning)
-      warn(
-        el,
-        "You are accepting a content warning. Confirm only after inspecting the affected content.",
-      );
     const actions = new Setting(el);
     actions.addButton((b) =>
       b.setButtonText("Cancel").onClick(() => this.list()),
     );
     actions.addButton((b) =>
       b
-        .setButtonText(approve ? "Approve and publish" : "Confirm denial")
+        .setButtonText("Confirm denial")
         .setWarning()
         .onClick(() => {
+          if (this.generation !== generation) return;
           b.setDisabled(true);
-          void this.owner.decide(detail, decision);
+          void this.owner.decide(detail, "deny");
         }),
     );
   }
