@@ -54,13 +54,37 @@ pub enum Operation {
         #[schemars(length(max = 128))]
         new_lines: Vec<String>,
     },
-    /// Select a unique direct child or append a new heading. Use parent_heading_line 0 for root.
+    /// Reuse a unique direct child in place. Position applies only to a new heading
+    /// and defaults to last. Choose parent_heading_line (0 for root) or section_ref.
     EnsureSection {
         id: String,
         title: String,
         parent_heading_line: Option<usize>,
         section_ref: Option<String>,
         level: Option<u8>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        position: Option<SectionPosition>,
+    },
+    /// Rename a heading without moving it or updating links. Choose its original
+    /// heading_line or an earlier section_ref. Only the literal title changes.
+    UpdateSection {
+        id: String,
+        heading_line: Option<usize>,
+        section_ref: Option<String>,
+        title: String,
+    },
+    /// Move a heading with its entire section, including all descendants.
+    /// Choose the source by heading_line or section_ref. Omit the destination
+    /// parent to reorder siblings. A new parent defaults to last position.
+    MoveSection {
+        id: String,
+        heading_line: Option<usize>,
+        section_ref: Option<String>,
+        /// Original destination parent heading, or 0 for the note root.
+        parent_heading_line: Option<usize>,
+        /// Earlier section operation identifying the destination parent.
+        parent_section_ref: Option<String>,
+        position: Option<SectionPosition>,
     },
     /// Use one section or task parent. Use heading_line 0 before the first heading.
     CreateTask {
@@ -115,6 +139,23 @@ pub enum Operation {
     },
 }
 
+/// Position among direct sibling headings. For before/after supply exactly one
+/// original heading_line or earlier section_ref. After follows the entire subtree.
+#[derive(Deserialize, Serialize, JsonSchema)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum SectionPosition {
+    First {},
+    Last {},
+    Before {
+        heading_line: Option<usize>,
+        section_ref: Option<String>,
+    },
+    After {
+        heading_line: Option<usize>,
+        section_ref: Option<String>,
+    },
+}
+
 #[derive(Deserialize, Serialize, JsonSchema)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Position {
@@ -131,6 +172,58 @@ pub enum Position {
 }
 
 impl Operation {
+    pub(crate) fn section_anchors(&self) -> [Option<usize>; 2] {
+        let (parent, position) = match self {
+            Self::EnsureSection {
+                parent_heading_line,
+                position,
+                ..
+            }
+            | Self::MoveSection {
+                parent_heading_line,
+                position,
+                ..
+            } => (*parent_heading_line, position),
+            Self::CreateTask {
+                heading_line,
+                parent_line,
+                ..
+            }
+            | Self::CopyTask {
+                heading_line,
+                parent_line,
+                ..
+            }
+            | Self::MoveTask {
+                heading_line,
+                parent_line,
+                ..
+            } => return [*heading_line, *parent_line],
+            _ => return [None, None],
+        };
+        let anchor = match position {
+            Some(
+                SectionPosition::Before { heading_line, .. }
+                | SectionPosition::After { heading_line, .. },
+            ) => *heading_line,
+            _ => None,
+        };
+        [parent, anchor]
+    }
+
+    pub(crate) fn destination_ref(&self) -> Option<&str> {
+        match self {
+            Self::CreateTask { section_ref, .. }
+            | Self::CopyTask { section_ref, .. }
+            | Self::MoveTask { section_ref, .. }
+            | Self::EnsureSection { section_ref, .. } => section_ref.as_deref(),
+            Self::MoveSection {
+                parent_section_ref, ..
+            } => parent_section_ref.as_deref(),
+            _ => None,
+        }
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Patch { id, .. }
@@ -138,6 +231,8 @@ impl Operation {
             | Self::CopyTask { id, .. }
             | Self::UpdateTask { id, .. }
             | Self::EnsureSection { id, .. }
+            | Self::UpdateSection { id, .. }
+            | Self::MoveSection { id, .. }
             | Self::MoveTask { id, .. }
             | Self::RemoveTask { id, .. } => id,
         }

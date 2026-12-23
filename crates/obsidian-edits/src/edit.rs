@@ -130,6 +130,13 @@ pub fn apply(
     let note = &input.note;
     let mut doc = input.doc.clone();
     let mut owners = input.owners.clone();
+    let mut sections = sections::Sections {
+        doc: &mut doc,
+        note,
+        owners: &mut owners,
+        targets,
+        defaults: levels,
+    };
     let mut removed = false;
     let id = match op {
         Patch {
@@ -155,12 +162,50 @@ pub fn apply(
             section_ref,
             title,
             level,
+            position,
             ..
         } => {
-            let line = targets.line(&doc, *parent_heading_line, section_ref.as_deref())?;
-            let (id, owner) = sections::ensure(&mut doc, note, line, title, *level, levels)?;
-            owners.insert(id, owner);
-            id
+            let line = sections.targets.line(
+                sections.doc,
+                *parent_heading_line,
+                section_ref.as_deref(),
+            )?;
+            sections.ensure(line, title, *level, position.as_ref())?
+        }
+        UpdateSection {
+            heading_line,
+            section_ref,
+            title,
+            ..
+        } => {
+            let line =
+                sections
+                    .targets
+                    .line(sections.doc, *heading_line, section_ref.as_deref())?;
+            sections.update(line, title)?
+        }
+        MoveSection {
+            heading_line,
+            section_ref,
+            parent_heading_line,
+            parent_section_ref,
+            position,
+            ..
+        } => {
+            let line =
+                sections
+                    .targets
+                    .line(sections.doc, *heading_line, section_ref.as_deref())?;
+            let parent = if parent_heading_line.is_some() || parent_section_ref.is_some() {
+                Some(sections.targets.line(
+                    sections.doc,
+                    *parent_heading_line,
+                    parent_section_ref.as_deref(),
+                )?)
+            } else {
+                None
+            };
+            sections.move_tree(line, parent, position.as_ref())?
         }
         RemoveTask {
             line,

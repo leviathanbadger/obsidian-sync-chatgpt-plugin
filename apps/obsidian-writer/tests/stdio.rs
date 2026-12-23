@@ -66,6 +66,9 @@ fn stdio_client_can_queue_but_cannot_approve() {
         "operations",
         "copy_task",
         "ensure_section",
+        "move_section",
+        "update_section",
+        "parent_section_ref",
         "position",
         "expected_marker",
         "task_ref",
@@ -102,6 +105,25 @@ fn stdio_client_can_queue_but_cannot_approve() {
         let response = call(id, "tools/call", json!({"name":name,"arguments":args}));
         assert_eq!(response["structuredContent"]["status"], "awaiting_approval");
     }
+    let sections = call(
+        6,
+        "tools/call",
+        json!({
+            "name":"preview_edits","arguments":{
+                "vault":"fixture","idempotency_key":"sections",
+                "destination":{"path":"List.md","revision":content_revision(text)},
+                "operations":[
+                    {"id":"new","op":"ensure_section","title":"New","parent_heading_line":0,"position":{"kind":"first"}},
+                    {"id":"move","op":"move_section","heading_line":3,"parent_section_ref":"new","position":{"kind":"last"}},
+                    {"id":"rename","op":"update_section","section_ref":"move","title":"Open tasks"}
+                ]
+            }
+        }),
+    );
+    assert_eq!(
+        sections["structuredContent"]["preview"]["inserted"],
+        "## New\n### Open tasks\n"
+    );
     drop(input);
     assert!(server.wait().unwrap().success());
     let review = Command::new(env!("CARGO_BIN_EXE_obsidian-writer"))

@@ -10,6 +10,8 @@ pub struct Targets {
     pub refs: BTreeMap<String, usize>,
     // Remember the last insertion at a stable gap for repeated first/after.
     pub tails: BTreeMap<(Option<usize>, Option<usize>, usize), usize>,
+    // (destination parent, preceding sibling), keyed by stable row IDs.
+    pub section_tails: BTreeMap<(Option<usize>, Option<usize>), usize>,
     pub original_len: usize,
 }
 

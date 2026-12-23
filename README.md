@@ -1248,7 +1248,7 @@ HTTP dependency.
 | --- | --- |
 | [apps/obsidian-mcp](apps/obsidian-mcp/src) | Load YAML, check mounts before startup and serve MCP over HTTP. |
 | [apps/obsidian-writer](apps/obsidian-writer/src) | Preview explicit offline batches over stdio and review them locally on synthetic notes. |
-| [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits and [opt-in text patches](docs/limited-writes.md#exact-body-patches), then validate the resulting Markdown structure. |
+| [crates/obsidian-edits](crates/obsidian-edits/src) | Plan revision-pinned task edits, [section edits](docs/limited-writes.md#position-move-and-rename-sections) and [opt-in text patches](docs/limited-writes.md#exact-body-patches), then validate the resulting Markdown structure. |
 | [apps/tunnel-probe](apps/tunnel-probe/src) | Run only the echo tool over stdio without vault mounts or configuration. |
 | [crates/mcp-probe](crates/mcp-probe/src) | Validate the nonce and issue a fresh receipt for both servers. |
 | [crates/obsidian-fs](crates/obsidian-fs/src) | Check portable paths and open files relative to directory handles for vaults, Sync reports and the remote image cache. |

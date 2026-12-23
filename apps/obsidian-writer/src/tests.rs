@@ -68,6 +68,33 @@ fn patch_requires_permission_and_fresh_approval_even_for_best_effort() {
 }
 
 #[test]
+fn section_edits_require_review_and_save_one_exact_result() {
+    let (_base, cfg) = fixture();
+    let path = cfg.root.join("List.md");
+    let original = fs::read_to_string(&path).unwrap();
+    let batch=serde_json::from_value(json!({
+        "vault":"sample","idempotency_key":"sections",
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "operations":[
+            {"id":"new","op":"ensure_section","title":"Next","parent_heading_line":0,"position":{"kind":"after","heading_line":1}},
+            {"id":"rename","op":"update_section","heading_line":1,"title":"Today"},
+            {"id":"move","op":"move_section","section_ref":"new","position":{"kind":"before","section_ref":"rename"}}
+        ]
+    })).unwrap();
+    let id = cfg.preview(batch).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    assert_eq!(
+        cfg.review(&id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    assert_eq!(
+        fs::read_to_string(path).unwrap(),
+        "## Next\n## Today\n- [ ] Temp\n"
+    );
+}
+
+#[test]
 fn approval_is_separate_and_repeat_delivery_is_historical() {
     let (base, cfg) = fixture();
     let retry = request(&cfg);

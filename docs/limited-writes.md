@@ -137,7 +137,7 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
 
-The offline planner implements W0 through W4. Live execution, Sync and
+The offline planner implements W0 through W5. Live execution, Sync and
 remote approval remain future work.
 
 | Stage | Scope | Required evidence |
@@ -147,6 +147,7 @@ remote approval remain future work.
 | W2 | Explicit `ensure_section` and independent best-effort edits. | Confirm inferred heading levels, dependency handling and the exact accepted subset. |
 | W3 | Move between parents or sections and remove task trees. | Verify full affected spans, indentation, descendants and unaffected neighbors. |
 | W4 | Opt-in [exact body patches](#exact-body-patches) alongside task operations. | Require exact original lines, reject overlapping ranges and protect structured content. |
+| W5 | [Position, move and rename sections](#heading-selection-and-creation). | Preserve the complete subtree and verify the resulting heading hierarchy. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -279,8 +280,7 @@ an explicit existing parent, earlier section reference or note root.
 Reuse a unique direct child of that name. Require a line to disambiguate
 duplicates. An empty filtered task result never proves a heading is missing.
 
-1. For a new section, append after the last sibling's full subtree inside
-   the parent. Use an explicit level if supplied. Otherwise follow nearby
+1. For a new section, use an explicit level if supplied. Otherwise follow
    direct siblings, including skipped levels. If there are no siblings,
    consult the direct children of peer sections under the same grandparent.
    Mixed evidence requires an explicit level.
@@ -293,6 +293,53 @@ duplicates. An empty filtered task result never proves a heading is missing.
    too deep can become a child of its intended sibling. Reparse and reject
    changes to existing heading ancestry or unrelated content ownership.
    Use `direct_end_line` for direct tasks and `end_line` for the section tree.
+
+#### Position, move and rename sections
+
+`ensure_section` selects the parent by `parent_heading_line` (0 for the
+note root) or an earlier `section_ref`. Its optional `position` applies
+only when creating a heading. An existing match stays in place.
+
+Both `ensure_section` and `move_section` use these positions among the
+destination parent's direct children.
+
+| `position.kind` | Placement |
+| --- | --- |
+| `first` | After the parent's introduction and direct tasks, before its first child. |
+| `last` | After the last child's entire subtree. The default for creation and reparenting. |
+| `before` | Before the sibling identified by `heading_line` or `section_ref`. |
+| `after` | After that sibling's entire subtree, including nested headings. |
+
+For `before` and `after`, supply exactly one anchor **inside** `position`.
+Repeated placements at the same gap preserve request order. Use a section
+operation's ID to refer to its result later in the batch.
+
+- `move_section` takes a source `heading_line` or `section_ref`. Supply just
+  a position to reorder siblings. To reparent, supply `parent_heading_line`
+  (0 for root) or `parent_section_ref`. The entire section moves with its
+  tasks, text and descendants. Reparenting infers the destination level
+  and shifts all descendant levels equally. Level changes require ATX
+  headings. Cycles, H6 overflow, ambiguous levels, unsafe markup and
+  unexpected changes to surrounding sections block the move.
+- `update_section` takes a source `heading_line` or `section_ref` and a new
+  `title`. It preserves the heading level, position, body and surrounding
+  whitespace. Use plain single-line ATX or Setext titles. Check references
+  after renaming because links to the old heading remain unchanged.
+
+For example, these operations create or reuse a top-level destination,
+move the original section at line 12 into it, then rename the moved heading.
+The reference in the last operation explicitly depends on the move.
+
+```json
+[
+  {"id": "archive", "op": "ensure_section", "parent_heading_line": 0,
+   "title": "Archive", "position": {"kind": "after", "heading_line": 4}},
+  {"id": "moved", "op": "move_section", "heading_line": 12,
+   "parent_section_ref": "archive", "position": {"kind": "first"}},
+  {"id": "renamed", "op": "update_section", "section_ref": "moved",
+   "title": "Completed projects"}
+]
+```
 
 ### Failure policy
 

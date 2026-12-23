@@ -112,15 +112,29 @@ impl Batch {
             && outcomes.iter().any(|o| o.status == "skipped")
         {
             for (index, id) in new_sections.into_iter().rev() {
+                let failed_child = self.operations.iter().zip(&outcomes).any(|(op, outcome)| {
+                    outcome.status == "skipped"
+                        && op.destination_ref().and_then(|name| targets.refs.get(name)) == Some(&id)
+                });
+                if !failed_child {
+                    continue;
+                }
                 let line = current.doc.original(id)?;
                 let h = &current.note.headings[document::heading(&current.note, line)?];
-                if current.note.tasks_in(h.lines).is_empty() {
+                if current.doc.rows[line..h.lines.end]
+                    .iter()
+                    .all(|row| row.text.trim().is_empty())
+                {
                     current.doc.rows.remove(line - 1);
                     current.owners.remove(&id);
                     current.note = obsidian_markdown::Structure::parse(&current.doc.render());
+                    for outcome in &mut outcomes[index..] {
+                        if targets.refs.get(&outcome.id) == Some(&id) {
+                            outcome.status = "skipped".into();
+                            outcome.reason = Some("No surviving content in new section".into());
+                        }
+                    }
                     targets.refs.retain(|_, target| *target != id);
-                    outcomes[index].status = "skipped".into();
-                    outcomes[index].reason = Some("No surviving tasks in new section".into());
                 }
             }
         }
@@ -190,6 +204,23 @@ impl Batch {
         // Compute all ranges on the original revision so both participants
         // in a conflict are skipped under best_effort, regardless of order.
         let span_for = |op: &Operation| {
+            if let MoveSection {
+                heading_line: Some(line),
+                ..
+            }
+            | UpdateSection {
+                heading_line: Some(line),
+                ..
+            } = op
+            {
+                let h = &input.note.headings[document::heading(&input.note, *line).ok()?];
+                let end = if matches!(op, MoveSection { .. }) {
+                    h.lines.end
+                } else {
+                    *line
+                };
+                return Some(*line..=end);
+            }
             if let Patch {
                 start_line,
                 old_lines,
@@ -217,6 +248,17 @@ impl Batch {
                     }
             );
             for (other, other_span) in self.operations.iter().zip(&spans) {
+                // Use a result reference to target a heading after its move.
+                if matches!(op, MoveSection { .. })
+                    && other
+                        .section_anchors()
+                        .into_iter()
+                        .flatten()
+                        .any(|n| span.contains(&n))
+                {
+                    conflicts.insert(op.id());
+                    conflicts.insert(other.id());
+                }
                 let (parent, position) = match other {
                     CreateTask {
                         parent_line,
