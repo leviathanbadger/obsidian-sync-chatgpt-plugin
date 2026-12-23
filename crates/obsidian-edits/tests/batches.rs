@@ -11,6 +11,25 @@ fn plan(text: &str, ops: Value) -> Result<(Preview, String)> {
 }
 
 #[test]
+fn completion_of_a_parent_and_child_keeps_other_lines_out_of_review() {
+    let text = "## Plan\r\n- [ ] Café\r\n\t- [⭐] Tea\r\n- [ ] Other\r\n";
+    let (preview, after) = plan(
+        text,
+        json!([
+            {"op":"update_task","line":2,"id":"p","expected_marker":" ","marker":"x"},
+            {"op":"update_task","line":3,"id":"c","expected_marker":"⭐","marker":"x"}
+        ]),
+    )
+    .unwrap();
+    assert_eq!(preview.removed, "- [ ] Café\r\n\t- [⭐] Tea\r\n");
+    assert_eq!(preview.inserted, "- [x] Café\r\n\t- [x] Tea\r\n");
+    assert_eq!(
+        after,
+        "## Plan\r\n- [x] Café\r\n\t- [x] Tea\r\n- [ ] Other\r\n"
+    );
+}
+
+#[test]
 fn stable_lines_repeated_priorities_and_refs() {
     let text = "## Chores\r\n- [ ] Paint\r\n\t- [x] Prime\r\n- [ ] Clean";
     let (preview,result)=plan(text,json!([
@@ -82,7 +101,7 @@ fn inferred_sections_and_read_only_sources() {
     assert_eq!(p.outcomes[0].heading_level, Some(3));
     assert_eq!(
         result,
-        "# Tasks\n### Old\n### New\n- [/] A 📅 2031-05-01\n\t* [x] B\n# Other\n"
+        "# Tasks\n### Old\n### New\n* [/] A 📅 2031-05-01\n\t* [x] B\n# Other\n"
     );
 }
 

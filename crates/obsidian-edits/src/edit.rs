@@ -62,6 +62,7 @@ fn replace_body(
 
 // Reindent only a shared literal prefix. Never guess tab columns.
 fn place_rows(mut rows: Vec<Row>, place: &Place, old_prefix: &str, copy: bool) -> Result<Vec<Row>> {
+    let mut remaining = MAX_NOTE;
     for (i, row) in rows.iter_mut().enumerate() {
         let text = &row.text;
         inert(text)?;
@@ -79,6 +80,9 @@ fn place_rows(mut rows: Vec<Row>, place: &Place, old_prefix: &str, copy: bool) -
         let rest = text
             .strip_prefix(old_prefix)
             .ok_or("Inconsistent indentation")?;
+        remaining = remaining
+            .checked_sub(place.indent.len() + rest.len())
+            .ok_or("Reindented subtree exceeds size limit")?;
         row.text = if i == 0 {
             format!("{}{}{}", place.indent, place.bullet, &rest[1..])
         } else {
@@ -219,8 +223,12 @@ pub fn apply(
                     {
                         return Err("Links require explicit task text");
                     }
-                    let (n, _) = other.doc.item(&other.note, *line)?;
+                    let (n, bullet) = other.doc.item(&other.note, *line)?;
                     let rows = &other.doc.rows[line - 1..t.end_line];
+                    // Keep the original bullet when starting a new list.
+                    if place.empty {
+                        place.bullet = bullet;
+                    }
                     let mut copied = place_rows(rows.to_vec(), &place, &rows[0].text[..n], true)?;
                     let mut ids = BTreeMap::new();
                     for row in &mut copied {
@@ -234,7 +242,10 @@ pub fn apply(
                 MoveTask { line, .. } => {
                     let from = targets.line(&doc, Some(*line), None)?;
                     let t = task(note, from)?;
-                    let (n, _) = doc.item(note, from)?;
+                    let (n, bullet) = doc.item(note, from)?;
+                    if place.empty {
+                        place.bullet = bullet;
+                    }
                     let rows = doc.rows[from - 1..t.end_line].to_vec();
                     let ids = rows.iter().map(|r| (r.id, r.id)).collect();
                     transplant(&mut owners, &input.owners, &rows, &ids, &place)?;

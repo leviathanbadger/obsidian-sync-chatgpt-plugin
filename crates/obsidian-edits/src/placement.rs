@@ -35,6 +35,7 @@ impl Targets {
 }
 
 pub struct Place {
+    pub empty: bool,
     pub at: usize,
     pub indent: String,
     pub bullet: char,
@@ -165,6 +166,7 @@ impl Selector<'_> {
             }
         }
         Ok(Place {
+            empty: list.is_none(),
             at,
             indent,
             bullet,

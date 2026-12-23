@@ -140,14 +140,31 @@ impl Batch {
             .zip(after.bytes())
             .take_while(|(a, b)| a == b)
             .count();
-        let offset = before.floor_char_boundary(offset);
+        // Reviewers need the whole task line, even for a single marker change.
+        let offset = if before == after {
+            before.len()
+        } else {
+            before.as_bytes()[..offset]
+                .iter()
+                .rposition(|&b| b == b'\n')
+                .map_or(0, |i| i + 1)
+        };
         let suffix = before[offset..]
             .bytes()
             .rev()
             .zip(after[offset..].bytes().rev())
             .take_while(|(a, b)| a == b)
             .count();
-        let suffix = before.len() - before.ceil_char_boundary(before.len() - suffix);
+        let suffix = if before[..before.ceil_char_boundary(before.len() - suffix)].ends_with('\n')
+            && after[..after.ceil_char_boundary(after.len() - suffix)].ends_with('\n')
+        {
+            suffix
+        } else {
+            before.as_bytes()[before.len() - suffix..]
+                .iter()
+                .position(|&b| b == b'\n')
+                .map_or(0, |i| suffix - i - 1)
+        };
         let removed = &before[offset..before.len() - suffix];
         let inserted = &after[offset..after.len() - suffix];
         if removed.len() + inserted.len() > 128 * 1024 {
@@ -173,7 +190,10 @@ impl Batch {
             let Some(t) = op.edited_line().and_then(|n| task(&input.note, n).ok()) else {
                 continue;
             };
-            let span = t.line..=t.end_line;
+            // A first-line edit can coexist with another update to a child.
+            // Moving/removing a subtree owns its complete span.
+            let stationary = matches!(op, UpdateTask { position: None, .. });
+            let span = t.line..=if stationary { t.line } else { t.end_line };
             for other in &self.operations {
                 let (parent, position) = match other {
                     CreateTask {
@@ -200,7 +220,6 @@ impl Batch {
                     ) => *task_line,
                     _ => None,
                 };
-                let stationary = matches!(op, UpdateTask { position: None, .. });
                 if (op.id() != other.id()
                     && other.edited_line().is_some_and(|line| span.contains(&line)))
                     || (!stationary
