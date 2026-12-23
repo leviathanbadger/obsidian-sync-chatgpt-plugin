@@ -109,10 +109,10 @@ directory. Give only trusted local clients the process handles. Use
 The prototype edits the locked existing file in place, without creating
 a missing note. This is **not crash-atomic**. Unix file locks are advisory.
 The executor saves a private `before-*.bak` and records `recovery_required`
-before writing. If interrupted, stop the writer, compare the saved note,
-backup and recorded revisions manually, and reconcile before starting a
-new fixture. Never replay a save to recover. The journal blocks new
-submissions while recovery is outstanding.
+before writing. Startup and `obsidian-writer recover POLICY.json` reconcile
+verified versions without replaying edits. Ambiguous states block writes.
+See [conflicts and recovery](writer-recovery.md) for `check_edit_conflicts`,
+`rebase_edits`, `preview_undo`, journal recovery and offline Sync comparisons.
 
 Limits include 64 operations, eight source notes, 64 KiB per normalized
 request, 256 KiB and 16,384 lines per note, 4 KiB per new text field and
@@ -148,7 +148,7 @@ against the desktop directory or offer arbitrary shell or plugin commands.
 
 ## Delivery order
 
-The offline planner implements W0 through W7. Live execution, Sync and
+The offline planner implements W0 through W8. Live execution, Sync and
 remote approval remain future work.
 
 | Stage | Scope | Required evidence |
@@ -161,6 +161,7 @@ remote approval remain future work.
 | W5 | [Position, move and rename sections](#heading-selection-and-creation). | Preserve the complete subtree and verify the resulting heading hierarchy. |
 | W6 | [Edit paragraphs and checkbox lists](#paragraphs-and-task-lists). | Verify block boundaries, native IDs, sibling order, nested tasks and explicit confirmation of deleted prose. |
 | W7 | [Edit properties, tags and aliases](#properties-tags-and-aliases). | Validate typed values, preserve unrelated YAML and the Markdown body, and refuse stale field changes. |
+| W8 | [Conflict reporting, semantic rebase, recovery, undo and offline Sync comparisons](writer-recovery.md). | Recheck identities, approvals and exact revisions. Keep divergent saves blocked. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -198,13 +199,16 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   direct list membership. Extra siblings can be retained. Inserting prose
   above the first list can shift a later list without invalidating its edits.
   A move, copy, reorder or removal requires an unchanged subtree. A marker
-  already set as requested can return `unchanged`. Missing, ambiguous or
+  already set as requested can return `unchanged`. A text-only task edit
+  preserves an independent marker change unless an explicit hash pins the
+  entire subtree. Missing, ambiguous or
   modified targets require fresh discovery. No nearest-line fallback is used.
 - `strict` rejects any stale input. `preview_only` allows inspecting a rebased
   diff but requires a fresh preview against current revisions before queuing.
   `resolution` reports the original and resolved revisions and per-selector
   locations. Review still checks the exact inputs and diff. A change after
-  preview requires a new request and idempotency key.
+  preview requires a new preview and idempotency key. Use `rebase_edits`
+  to reuse an eligible semantic request with fresh approval.
 - Discovery retains structural fingerprints and coordinates in private
   state for up to one hour of reuse, bounded to 32 snapshots and 32 MiB.
   Cleanup runs on discovery and new previews. The reader uses the same
@@ -288,9 +292,11 @@ field are rejected. The complete result is parsed using the reader's
 limits before each operation is accepted.
 
 Operations run in request order. With `rebase_safe`, edits can follow body
-changes or unrelated property updates. A concurrent change to a targeted
-field, either end of a rename, or either spelling of a tag or alias field
-blocks that operation. With `best_effort`, check skipped operations in the
+changes or unrelated property updates. A set or removal already satisfied
+can return unchanged. Adding a list item, tag or alias can retain concurrent
+appends if the original array remains an exact prefix. Other concurrent
+changes to the target, either end of a rename or an alternate spelling
+block the operation. With `best_effort`, check skipped operations in the
 receipt. Any change after preview still requires fresh approval.
 
 ### Paragraphs and task lists

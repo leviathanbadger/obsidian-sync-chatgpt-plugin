@@ -634,7 +634,8 @@ References identify one occurrence in a vault, path and revision. A
 `content_hash` covers the entire block including descendants, excluding the
 file signature and trailing line breaks. Identical blocks can share a hash.
 See the [offline writer](docs/limited-writes.md#block-references-and-conflicts)
-for the separate discovery and review procedure.
+for the separate discovery and review procedure. The [recovery guide](docs/writer-recovery.md)
+covers diagnosing conflicts, regenerating previews and reversing a reviewed save.
 
 For `read_section`, supply `vault`, `path` and one selector.
 
