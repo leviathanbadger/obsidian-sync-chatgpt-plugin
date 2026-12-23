@@ -312,6 +312,60 @@ impl Operation {
         }
     }
 
+    /// Permissions for restoring the original content of a verified save.
+    /// An empty result means the inverse has no public semantic equivalent.
+    pub fn inverse_effects(&self, original: &obsidian_markdown::Structure) -> Vec<&'static str> {
+        use crate::{
+            blocks::Action as Block,
+            metadata::{Action as Field, Change},
+        };
+        vec![match self {
+            Self::Skipped { .. } | Self::EnsureSection { .. } => return vec![],
+            Self::CreateTask { .. } | Self::CopyTask { .. } => "remove_task",
+            Self::RemoveTask { .. } => "create_task",
+            Self::UpdateTask {
+                marker: Some(marker),
+                expected_marker: Some('x' | 'X'),
+                text,
+                position,
+                ..
+            } if !matches!(marker, 'x' | 'X') => {
+                if text.is_some() || position.is_some() {
+                    return vec!["complete_task", "update_task"];
+                }
+                "complete_task"
+            }
+            Self::UpdateTask { .. } => "update_task",
+            Self::MoveTask { .. }
+            | Self::UpdateSection { .. }
+            | Self::MoveSection { .. }
+            | Self::Patch { .. } => return self.effects(),
+            Self::Block { action, .. } => match action.as_ref() {
+                Block::Insert { .. } => "remove_block",
+                Block::Remove { .. } => "insert_block",
+                Block::Split { .. } => "merge_lists",
+                Block::Merge { .. } => "split_list",
+                Block::Update { .. } | Block::Move { .. } => return self.effects(),
+            },
+            Self::Metadata { action, .. } => match action {
+                Field::Set { key, .. } if !original.frontmatter.properties.contains_key(key) => {
+                    "remove_property"
+                }
+                Field::Set { .. } | Field::Remove { .. } => "set_property",
+                Field::Rename { .. } => "rename_property",
+                Field::List { add: true, .. } => "remove_property_value",
+                Field::List { add: false, .. } => "add_property_value",
+                Field::Names { tags, edit } => match (tags, edit) {
+                    (true, Change::Add(_)) => "remove_tag",
+                    (true, Change::Remove(_)) => "add_tag",
+                    (false, Change::Add(_)) => "remove_alias",
+                    (false, Change::Remove(_)) => "add_alias",
+                    (_, Change::Rename(..)) => return self.effects(),
+                },
+            },
+        }]
+    }
+
     /// Effective permissions after compilation, including implicit deletion.
     pub fn effects(&self) -> Vec<&'static str> {
         use crate::{

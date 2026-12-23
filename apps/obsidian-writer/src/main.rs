@@ -124,7 +124,7 @@ impl Config {
             .map_err(Conflict::error)
     }
     #[tool(
-        description = "Preview the exact inverse of a verified local save. Refuses a changed or replaced file. Does not save. Review the new diff and queue separately for fresh local approval.",
+        description = "Preview the exact inverse of a verified local save. Refuses a changed or replaced file. Does not save. Review the diff and approval_preview. Conditional rules check each inverse operation. Queue separately.",
         annotations(
             destructive_hint = false,
             idempotent_hint = true,

@@ -56,6 +56,9 @@ The writer checks the authorized file identity, backup hash, recorded byte
 range, reconstructed result and current contents. It reverses only that
 record's exact diff. Subsequent edits require manual review, even if they
 are unrelated. There is no API to provide replacement bytes for undo.
+[Conditional approval](headless-writer.md#conditional-approval) evaluates
+the inverse effects against current rules, including heading and property
+filters. Check `approval_preview` before submission.
 Both tools return a fresh preview. Inspect the result, queue it with
 `apply_edits` and approve through the local terminal in manual mode.
 In [automatic mode](headless-writer.md#approval-queue) submission authorizes publication. An unchanged result

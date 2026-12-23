@@ -46,120 +46,174 @@ impl Receipt {
 }
 
 impl Config {
+    fn conditional_approval(
+        &self,
+        record: &Record,
+        documents: Option<(&str, &str)>,
+        reasons: &mut BTreeSet<String>,
+    ) -> bool {
+        let policy = self
+            .approval
+            .conditional
+            .as_ref()
+            .expect("validated conditional mode");
+        // These predicates apply to the entire batch. Evaluate each glob
+        // once, even for a many-operation request.
+        let rules: Vec<_> = policy
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, rule)| {
+                rule.destinations
+                    .as_ref()
+                    .is_none_or(|d| matches_any(d, &record.batch.destination.path, false))
+            })
+            .collect();
+        // An undo receipt has no caller-provided operations. Use the
+        // verified save and reconstruct its original coordinate system.
+        let saved;
+        let (source, inverse, documents) =
+            if let Some(Origin::Undo { proposal_id }) = &record.receipt.origin {
+                let Ok(original) = self.lookup(proposal_id) else {
+                    reasons.insert("Original operation history unavailable".into());
+                    return false;
+                };
+                saved = original;
+                (
+                    &saved,
+                    true,
+                    documents.map(|(current, restored)| (restored, current)),
+                )
+            } else {
+                (record, false, documents)
+            };
+        if source.batch.operations.is_empty() {
+            reasons.insert("No semantic operations to reverse. Review manually".into());
+            return false;
+        }
+        let use_paths = rules.iter().any(|(_, rule)| rule.heading_path.is_some());
+        let before = documents
+            .filter(|_| use_paths || inverse)
+            .map(|(s, _)| Structure::parse(s));
+        let after = documents
+            .filter(|_| use_paths)
+            .map(|(_, s)| Structure::parse(s));
+        let mut auto = true;
+        let mut evaluate = |id: &str, effect: &str, key: Option<&str>, path: Option<&[&str]>| {
+            let mut matched = false;
+            let mut manual = false;
+            for &(index, rule) in &rules {
+                if rule
+                    .operations
+                    .as_ref()
+                    .is_some_and(|ops| !ops.contains(effect))
+                    || rule
+                        .properties
+                        .as_ref()
+                        .is_some_and(|keys| key.is_none_or(|k| !keys.contains(k)))
+                    || rule.heading_path.as_ref().is_some_and(|h| {
+                        path.is_none_or(|p| {
+                            p.get(..h.len()).is_none_or(|prefix| prefix != h.as_slice())
+                        })
+                    })
+                {
+                    continue;
+                }
+                matched = true;
+                manual |= rule.action == Action::Manual;
+                reasons.insert(format!(
+                    "Rule {} {} ({:?})",
+                    index + 1,
+                    rule.name.as_deref().unwrap_or(effect),
+                    rule.action
+                ));
+            }
+            if !matched && effect != "undo" {
+                manual = policy.default == Action::Manual;
+                reasons.insert(format!("{id} {effect} default {:?}", policy.default));
+            }
+            auto &= !manual;
+        };
+        // An explicit manual undo rule can tighten the result. No
+        // standalone undo grant can waive an inverse effect's decision.
+        if inverse {
+            evaluate("undo", "undo", None, None);
+        }
+        let mut invalid = false;
+        for op in &source.batch.operations {
+            let Some(result) = source
+                .receipt
+                .preview
+                .outcomes
+                .iter()
+                .find(|o| o.id == op.id())
+            else {
+                invalid = true;
+                continue;
+            };
+            if matches!(result.status.as_str(), "skipped" | "unchanged") {
+                continue;
+            }
+            if result.status != "planned" || matches!(op, Operation::Skipped { .. }) {
+                invalid = true;
+                continue;
+            }
+            let mut paths = Vec::new();
+            if let (Some(before), Some(after)) = (&before, &after) {
+                if let Some(line) = op.original_line()
+                    && !matches!(op, Operation::Patch { .. })
+                {
+                    paths.push(before.heading_path(line));
+                }
+                if let Some(line) = result.line {
+                    paths.push(after.heading_path(line));
+                }
+            }
+            let effects = if inverse {
+                before
+                    .as_ref()
+                    .map(|doc| op.inverse_effects(doc))
+                    .unwrap_or_default()
+            } else {
+                op.effects()
+            };
+            if effects.is_empty() {
+                invalid = true;
+            }
+            for effect in effects {
+                if let Operation::Metadata { action, .. } = op {
+                    for key in action.keys() {
+                        let key = match key {
+                            "alias" => "aliases",
+                            "tag" => "tags",
+                            "cssclass" => "cssclasses",
+                            k => k,
+                        };
+                        evaluate(op.id(), effect, Some(key), None);
+                    }
+                } else if paths.is_empty() {
+                    evaluate(op.id(), effect, None, None);
+                } else {
+                    for path in &paths {
+                        evaluate(op.id(), effect, None, Some(path));
+                    }
+                }
+            }
+        }
+        if invalid {
+            auto = false;
+            reasons
+                .insert("Unknown operation result or unsupported inverse. Review manually".into());
+        }
+        auto
+    }
+
     pub(super) fn assess(&self, record: &Record, documents: Option<(&str, &str)>) -> Assessment {
         let r = &record.receipt;
         let mut reasons = BTreeSet::new();
         let mut auto = self.approval.mode != ApprovalMode::Manual;
         if self.approval.mode == ApprovalMode::Conditional {
-            let policy = self
-                .approval
-                .conditional
-                .as_ref()
-                .expect("validated conditional mode");
-            // These predicates apply to the entire batch. Evaluate each glob
-            // once, even for a many-operation request.
-            let rules: Vec<_> = policy
-                .rules
-                .iter()
-                .enumerate()
-                .filter(|(_, rule)| {
-                    rule.destinations
-                        .as_ref()
-                        .is_none_or(|d| matches_any(d, &record.batch.destination.path, false))
-                })
-                .collect();
-            let headings = if rules.iter().any(|(_, rule)| rule.heading_path.is_some()) {
-                documents.map(|(before, after)| (Structure::parse(before), Structure::parse(after)))
-            } else {
-                None
-            };
-            let mut evaluate =
-                |id: &str, effect: &str, key: Option<&str>, path: Option<&[&str]>| {
-                    let mut matched = false;
-                    let mut manual = false;
-                    for &(index, rule) in &rules {
-                        if rule
-                            .operations
-                            .as_ref()
-                            .is_some_and(|ops| !ops.contains(effect))
-                            || rule
-                                .properties
-                                .as_ref()
-                                .is_some_and(|keys| key.is_none_or(|k| !keys.contains(k)))
-                            || rule.heading_path.as_ref().is_some_and(|h| {
-                                path.is_none_or(|p| {
-                                    p.get(..h.len()).is_none_or(|prefix| prefix != h.as_slice())
-                                })
-                            })
-                        {
-                            continue;
-                        }
-                        matched = true;
-                        manual |= rule.action == Action::Manual;
-                        reasons.insert(format!(
-                            "Rule {} {} ({:?})",
-                            index + 1,
-                            rule.name.as_deref().unwrap_or(effect),
-                            rule.action
-                        ));
-                    }
-                    if !matched {
-                        manual = policy.default == Action::Manual;
-                        reasons.insert(format!("{id} {effect} default {:?}", policy.default));
-                    }
-                    auto &= !manual;
-                };
-            if record.batch.operations.is_empty() {
-                evaluate("undo", "undo", None, None);
-            }
-            let mut invalid = false;
-            for op in &record.batch.operations {
-                let Some(result) = r.preview.outcomes.iter().find(|o| o.id == op.id()) else {
-                    invalid = true;
-                    continue;
-                };
-                if matches!(result.status.as_str(), "skipped" | "unchanged") {
-                    continue;
-                }
-                if result.status != "planned" || matches!(op, Operation::Skipped { .. }) {
-                    invalid = true;
-                    continue;
-                }
-                let mut paths = Vec::new();
-                if let Some((before, after)) = &headings {
-                    if let Some(line) = op.original_line()
-                        && !matches!(op, Operation::Patch { .. })
-                    {
-                        paths.push(before.heading_path(line));
-                    }
-                    if let Some(line) = result.line {
-                        paths.push(after.heading_path(line));
-                    }
-                }
-                for effect in op.effects() {
-                    if let Operation::Metadata { action, .. } = op {
-                        for key in action.keys() {
-                            let key = match key {
-                                "alias" => "aliases",
-                                "tag" => "tags",
-                                "cssclass" => "cssclasses",
-                                k => k,
-                            };
-                            evaluate(op.id(), effect, Some(key), None);
-                        }
-                    } else if paths.is_empty() {
-                        evaluate(op.id(), effect, None, None);
-                    } else {
-                        for path in &paths {
-                            evaluate(op.id(), effect, None, Some(path));
-                        }
-                    }
-                }
-            }
-            if invalid {
-                auto = false;
-                reasons.insert("Unknown or missing operation result".into());
-            }
+            auto = self.conditional_approval(record, documents, &mut reasons);
         } else {
             reasons.insert(format!("Vault mode {}", self.approval.mode.name()));
         }

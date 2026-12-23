@@ -183,11 +183,11 @@ review warning still requires human approval.
 
 Use `python tools/deploy.py --no-forward` from the tunnel service checkout.
 After a successful upgrade the script atomically records planner indexes,
-vault name hashes, modes and the writer image tag under the ignored
+vault name hashes, modes, patch capabilities and the writer image tag under the ignored
 `target/tunnel-probe/writer-routes.json`. Treat hashes as private.
 Direct Helm upgrades and `--secrets-only` do not update this file.
 On the first upgrade from a worker without writer support, run
-`python -I -B tools/tunnel_service.py restart`. Later route and writer image
+`python -I -B tools/tunnel_service.py restart`. Later route, patch permission and writer image
 changes trigger the normal worker reload. Check `python -I -B tools/tunnel_service.py status`
 and [refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With
 event diagnostics enabled, look for nine planner tools in the latest
@@ -376,8 +376,16 @@ same batch requires a person with the example fallback.
 - `properties` checks exact canonical top-level keys, including both sides
   of a rename. Use `tags`, `aliases` and `cssclasses`. Heading comparisons
   use the original and resulting locations where available, so moving
-  across categories must qualify at both ends. Use separate rules for raw
-  patches, metadata and undo, which have no semantic heading scope.
+  across categories must qualify at both ends. Raw patches and metadata
+  have no semantic heading scope.
+- Local `preview_undo` uses the saved operations in reverse under current
+  rules. For example, undoing a task copy requires `remove_task`, reopening a
+  completion requires `update_task`, and undoing a new property requires
+  `remove_property`. The default applies to unmatched inverse effects.
+  An explicit manual `undo` rule can add a review requirement. An automatic
+  `undo` rule cannot override the inverse decisions. In conditional mode,
+  removing a newly created section or reversing an undo requires a person
+  because there is no equivalent operation in the saved batch.
 - Screening is independent of approval rules. Remove obsolete per-rule
   `moderation` filters. Configure `writes.moderation` separately. Selected
   flags, unavailable checks and media warnings always require human review,

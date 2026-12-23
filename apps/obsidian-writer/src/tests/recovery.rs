@@ -346,3 +346,94 @@ fn interrupted_supersession_needs_an_idempotent_retry() {
     assert_eq!(cfg.rebase(&old, "new".into()).unwrap().proposal_id, next);
     assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
 }
+
+#[test]
+fn undo_uses_all_inverse_effects_and_saved_heading_locations() {
+    for (heading, manual_undo, expected) in [
+        ("Tasks", false, Status::Approved),
+        ("Elsewhere", false, Status::AwaitingApproval),
+        ("Tasks", true, Status::AwaitingApproval),
+    ] {
+        let (_base, mut cfg) = fixture();
+        let id = saved(&cfg); // A copied subtree and a completion.
+        cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+            "default":"manual","rules":[
+                {"action":"automatic","operations":["remove_task"],"headingPath":[heading]},
+                {"action":"automatic","operations":["update_task"],"headingPath":["Tasks"]},
+                {"action":if manual_undo {"manual"} else {"automatic"},"operations":["undo"]}
+            ]
+        }}))
+        .unwrap();
+        let undo = cfg.undo(&id, "undo".into()).unwrap();
+        let forecast = undo.approval_preview.unwrap();
+        assert_eq!(
+            forecast.would_auto_approve,
+            expected == Status::Approved,
+            "{forecast:?}"
+        );
+        let result = cfg.submit(&undo.proposal_id).unwrap();
+        assert_eq!(result.status, expected);
+        assert_eq!(result.last_assessment(), Some(&forecast));
+    }
+}
+
+#[test]
+fn undo_cannot_bypass_restricted_deletions_or_unclassified_section_removal() {
+    for (op, manual) in [
+        (
+            json!({"op":"insert_block","destination":{"kind":"root"},"block":{"kind":"paragraph","text":"Draft"}}),
+            true,
+        ),
+        (json!({"op":"add_tag","tag":"Sample"}), true),
+        (json!({"op":"set_property","key":"new","value":true}), true),
+        (
+            json!({"op":"set_property","key":"state","value":"changed"}),
+            false,
+        ),
+        (
+            json!({"op":"ensure_section","title":"New","destination":{"kind":"root"}}),
+            true,
+        ),
+    ] {
+        let (_base, mut cfg) = fixture();
+        cfg.allowed_properties.insert("new".into());
+        fs::write(
+            cfg.root.join("List.md"),
+            "---\nstate: initial\n---\n\n## Tasks\n- [ ] Temp\n",
+        )
+        .unwrap();
+        let mut operation = op;
+        operation["id"] = json!("edit");
+        let batch = serde_json::from_value(json!({
+            "vault":"sample","idempotency_key":"save",
+            "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+            "operations":[operation]
+        }))
+        .unwrap();
+        let id = cfg.preview(batch).unwrap().proposal_id;
+        cfg.submit(&id).unwrap();
+        assert_eq!(
+            cfg.review(&id, |_, _| true).unwrap().status,
+            Status::SavedLocally
+        );
+        cfg.approval = serde_json::from_value(json!({"mode":"conditional","conditional":{
+            "default":"automatic","rules":[
+                {"action":"automatic","operations":["undo"]},
+                {"action":"manual","operations":["remove_block"]},
+                {"action":"manual","operations":["remove_property","remove_tag"],"properties":["new","state","tags"]}
+            ]
+        }})).unwrap();
+        let undo = cfg.undo(&id, "undo".into()).unwrap();
+        let result = cfg.submit(&undo.proposal_id).unwrap();
+        assert_eq!(
+            result.status,
+            if manual {
+                Status::AwaitingApproval
+            } else {
+                Status::Approved
+            },
+            "{operation:?} {:?}",
+            result.last_assessment()
+        );
+    }
+}
