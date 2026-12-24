@@ -269,3 +269,15 @@ test("reject invalid destinations, redirects, and non-advancing pagination", asy
   assert.equal(calls.length, 1);
   await assert.rejects(reader.comments("Test.md", signal), /Invalid page/);
 });
+
+test("stop when advancing offsets omit comment or media entries", async (t) => {
+  const item = { id: "a", version: "1", path: "Test.md" };
+  const { reader, calls, signal } = await setup(t, (name) =>
+    name === "list_comments"
+      ? { comments: [item], next_offset: 2 }
+      : { comment: item, media: { analysis: [], next_analysis_offset: 1 } },
+  );
+  await assert.rejects(reader.comments(item.path, signal), /Invalid page/);
+  await assert.rejects(reader.commentMedia(item, signal), /Invalid page/);
+  assert.equal(calls.length, 2);
+});

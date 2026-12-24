@@ -16,9 +16,25 @@ export function errorText(error: unknown) {
     : "Unable to read the response.";
 }
 
-function nextOffset(offset: number, next?: number | null) {
+// Bound the whole traversal too. Increasing offsets alone do not guarantee
+// termination, and each page can hold several megabytes of media metadata.
+class Pages {
+  private remaining = 32 * 1024 * 1024;
+  private count = 0;
+  consume(bytes: number) {
+    this.remaining -= bytes;
+    if (++this.count > 512 || this.remaining < 0)
+      throw new Error("Reader pagination limit exceeded. Narrow the request.");
+  }
+}
+
+function nextOffset(offset: number, next?: number | null, length?: number) {
   if (next == null) return null;
-  if (!Number.isSafeInteger(next) || next <= offset)
+  if (
+    !Number.isSafeInteger(next) ||
+    next <= offset ||
+    (length !== undefined && (length === 0 || next !== offset + length))
+  )
     throw new Error("Invalid page from reader.");
   return next;
 }
@@ -43,6 +59,7 @@ export class Reader {
     name: K,
     args: Record<string, unknown>,
     signal?: AbortSignal,
+    pages?: Pages,
   ): Promise<ToolResults[K]> {
     const id = ++this.counter;
     const body = JSON.stringify({
@@ -104,6 +121,7 @@ export class Reader {
       );
       req.end(body);
     });
+    pages?.consume(Buffer.byteLength(data));
     let reply;
     try {
       reply = JSON.parse(data);
@@ -132,13 +150,20 @@ export class Reader {
   }
 
   async outline(path: string, signal: AbortSignal) {
-    const doc = await this.call("get_outline", { path, limit: 200 }, signal);
+    const pages = new Pages();
+    const doc = await this.call(
+      "get_outline",
+      { path, limit: 200 },
+      signal,
+      pages,
+    );
     let offset = nextOffset(0, doc.next_offset);
     while (offset !== null) {
       const page = await this.call(
         "get_outline",
         { path, revision: doc.revision, offset, limit: 200 },
         signal,
+        pages,
       );
       if (page.revision !== doc.revision)
         throw new Error("Note changed. Refresh to try again.");
@@ -178,24 +203,29 @@ export class Reader {
   async comments(path: string, signal: AbortSignal) {
     const items: Comment[] = [];
     let snapshot: string | undefined;
+    const pages = new Pages();
     let offset: number | null = 0;
     while (offset !== null) {
       const page = await this.call(
         "list_comments",
         { path, offset, limit: 16, snapshot },
         signal,
+        pages,
       );
       if (snapshot && page.snapshot !== snapshot)
         throw new Error("Comments changed. Refresh to try again.");
       snapshot = page.snapshot;
       this.supportsVersions = !!snapshot;
+      if (offset + page.comments.length > 64)
+        throw new Error("Invalid page from reader.");
       items.push(...page.comments.filter((c) => c.path === path));
-      offset = nextOffset(offset, page.next_offset);
+      offset = nextOffset(offset, page.next_offset, page.comments.length);
     }
     return items;
   }
   async commentMedia(item: Comment, signal: AbortSignal, matchOffset?: number) {
     const items: Analysis[] = [];
+    const pages = new Pages();
     let offset: number | null = matchOffset ?? 0;
     while (offset !== null) {
       const result = await this.call(
@@ -207,6 +237,7 @@ export class Reader {
           analysis_offset: offset,
         },
         signal,
+        pages,
       );
       if (
         result.comment.id !== item.id ||
@@ -216,7 +247,11 @@ export class Reader {
       if (matchOffset !== undefined)
         return result.media.analysis?.slice(0, 1) ?? [];
       items.push(...(result.media.analysis ?? []));
-      offset = nextOffset(offset, result.media.next_analysis_offset);
+      offset = nextOffset(
+        offset,
+        result.media.next_analysis_offset,
+        result.media.analysis?.length ?? 0,
+      );
     }
     return items;
   }

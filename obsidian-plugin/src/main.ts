@@ -104,7 +104,10 @@ export default class Companion extends Plugin {
     this.reader?.close();
     for (const pane of this.searches.values()) pane.destroy();
     this.searches.clear();
-    for (const action of this.actions.values()) action.button.remove();
+    for (const action of this.actions.values()) {
+      action.request?.abort();
+      action.button.remove();
+    }
     this.actions.clear();
   }
   connect() {
@@ -143,6 +146,7 @@ export default class Companion extends Plugin {
     void this.saveData(this.options);
   }
   private sync(refresh = false) {
+    if (!this.active) return;
     const w = this.app.workspace;
     const views = new Set(
       w
