@@ -177,7 +177,9 @@ own ID. Always check `get_edit_status` before acting on a notification.
 
 - Filter one proposal by `proposal_id`. Further narrow the destination by
   `path` (exact or glob) or recursive `folder` and optionally `days_ahead`. Filters
-  combine with AND. Source notes never match the destination filter.
+  combine with AND on the same destination. Source notes never match.
+  Multi-note proposals emit one event per transition. `paths` lists all
+  destinations and `path` identifies the first matching destination.
 - With no `statuses`, expect `awaiting_approval`, `conflicted`, `denied`,
   `cancelled`, `expired`, `superseded`, `unchanged`, `verified`, `reconciled`,
   `original_intact`, `saved_locally`, `uncertain` and `recovery_required`.

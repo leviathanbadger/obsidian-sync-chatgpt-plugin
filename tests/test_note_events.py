@@ -581,6 +581,19 @@ class Lifecycle(Fixture):
             self.assertEqual(self.send.call_args.args[1]["data"]["source_event"], EDIT)
             self.assertEqual(self.send.call_args.args[1]["data"]["reason"], "cursor_expired")
 
+    def test_multi_note_edits_match_any_destination_once(self):
+        paths = ["Other.md", "Plans/A.md", "Plans/B.md"]
+        row = dict(path=paths[0], paths=paths, proposal_id="f"*64 + ".12345678-1234-1234-1234-123456789abc",
+                   status="verified", previous_status="published", preview_version=2, rebased=True,
+                   operations={"add_tag": 3}, observed_at="2026-03-02T12:00:00Z")
+        with patch.object(notes, "edit_page", side_effect=[
+                dict(next_cursor="a"), dict(next_cursor="b", changes=[row], has_more=False)]):
+            self.rpc(name=EDIT, path="Plans/*.md")
+            self.tick()
+            self.send.assert_called_once()
+            data = self.send.call_args.args[1]["data"]
+            self.assertEqual((data["path"], data["paths"]), ("Plans/A.md", paths))
+
     def test_edit_transport_uses_only_the_read_only_route(self):
         with patch.object(notes.planner, "feed_token", return_value="fixture"), \
                 patch.object(notes.http.client, "HTTPConnection") as connection:

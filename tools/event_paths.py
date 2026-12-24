@@ -2,7 +2,7 @@
 from datetime import date, datetime, timedelta
 from fnmatch import fnmatchcase
 
-from event_contracts import InvalidFilter, LOOKAHEAD, PATH_FIELDS
+from event_contracts import EDIT, InvalidFilter, LOOKAHEAD, PATH_FIELDS
 import note_changes as notes
 
 
@@ -108,8 +108,8 @@ def filter_paths(name, args, rows):
     # changes apply to the next read and idle subscriptions do no daily I/O.
     windows = {}
     for row in rows:
-        for key in PATH_FIELDS[name]:
-            path = row.get(key)
+        paths = row.get("paths") if name == EDIT else None
+        for path in paths or (row.get(key) for key in PATH_FIELDS[name]):
             if not path or not matches_location(args, path):
                 continue
             if "days_ahead" in args:
@@ -120,5 +120,5 @@ def filter_paths(name, args, rows):
                 if match is None:
                     continue
                 row = dict(row, date=match[0], days_ahead=match[1])
-            yield row
+            yield dict(row, path=path) if paths else row
             break

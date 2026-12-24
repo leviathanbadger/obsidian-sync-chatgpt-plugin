@@ -136,6 +136,17 @@ def observations(name, args, changes):
         if not data.keys() >= set(schema["required"]):
             raise notes.ReaderUnavailable
         if name == EDIT:
+            if "paths" in data:
+                paths = data["paths"]
+                if (not isinstance(paths, list) or not 2 <= len(paths) <= 8
+                        or not all(isinstance(p, str) for p in paths) or paths[0] != data["path"]
+                        or len(set(paths)) != len(paths)):
+                    raise notes.ReaderUnavailable
+                try:
+                    for path in paths:
+                        notes.validate_path(path)
+                except ValueError as error:
+                    raise notes.ReaderUnavailable from error
             counts = data["operations"]
             if (not re.fullmatch(PROPOSAL_PATTERN, data["proposal_id"])
                     or "client_reference" in data and not re.fullmatch(REFERENCE_PATTERN, data["client_reference"])

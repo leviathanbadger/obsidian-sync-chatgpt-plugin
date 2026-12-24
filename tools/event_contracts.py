@@ -186,7 +186,9 @@ EVENTS = tuple(map(delivery_options, (
          "preview_version": {"type": "integer"}, "rebased": FLAG,
          "operations": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
                         "description": "Effective operation counts, not proof of a save."}},
-        {"client_reference": TEXT, "previous_status": choices(EDIT_STATUSES)},
+        {"client_reference": TEXT, "previous_status": choices(EDIT_STATUSES),
+         "paths": {"type": "array", "items": TEXT, "minItems": 2, "maxItems": 8,
+                   "description": "All destinations of one multi-note proposal. path is the first matching destination."}},
     ),
     contract(
         PROPERTY, "Track one case-sensitive top-level YAML property across indexed note revisions. "
