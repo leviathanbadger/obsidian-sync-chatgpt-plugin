@@ -11,6 +11,15 @@ pub struct Recovery {
 
 impl Config {
     pub(super) fn each_record(&self, mut visit: impl FnMut(Record) -> Result<()>) -> Result<()> {
+        let policy = self.policy();
+        let at = now()?;
+        self.each_stored(|mut record| {
+            record.expire(&policy, at);
+            visit(record)
+        })
+    }
+
+    fn each_stored(&self, mut visit: impl FnMut(Record) -> Result<()>) -> Result<()> {
         for entry in self
             .state
             .read_dir()
@@ -27,11 +36,7 @@ impl Config {
             if key.len() != 64 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
                 return Err("Invalid journal filename");
             }
-            let record = self.load_record(key)?;
-            if super::key(&record.receipt.proposal_id)? != key {
-                return Err("Journal identity mismatch");
-            }
-            visit(record)?;
+            visit(self.stored_record(key)?)?;
         }
         Ok(())
     }
@@ -90,8 +95,11 @@ impl Config {
 
     pub fn recover(&self) -> Result<Vec<Recovery>> {
         let _guard = self.lock()?;
+        let policy = self.policy();
+        let at = now()?;
         let mut reports = Vec::new();
-        self.each_record(|mut record| {
+        self.each_stored(|mut record| {
+            let revoked = record.expire(&policy, at);
             // A crash may also occur between persisting the backup and the
             // recovery marker. Such an approval must never be executed again.
             let status = record.receipt.status;
@@ -104,6 +112,11 @@ impl Config {
                         .try_exists()
                         .map_err(|_| "Cannot check backup")?)
             {
+                // Persist revocation so restoring a previous policy cannot
+                // resurrect an automatic approval. Leave finished records intact.
+                if revoked {
+                    self.save(&record)?;
+                }
                 return Ok(());
             }
             if status != Status::RecoveryRequired {

@@ -21,6 +21,110 @@ fn queued(cfg: &Config, name: &str) -> String {
 }
 
 #[test]
+fn changing_patch_policy_keeps_receipts_and_new_planning_available() {
+    let (_base, mut cfg) = fixture();
+    let original = request(&cfg);
+    let id = cfg.preview(original.clone()).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    cfg.review_inner(&id, |_, _| Ok(true), true, |_| Ok(()))
+        .unwrap();
+    let mut saved = cfg.lookup(&id).unwrap();
+    saved.receipt.transfer = Some(Transfer::Verified { at: 123 });
+    cfg.save(&saved).unwrap();
+    let file = cfg.record_path(key(&id).unwrap());
+    let bytes = fs::read(&file).unwrap();
+    let cancelled = property(&cfg, "other");
+    cfg.cancel(&cancelled).unwrap();
+
+    cfg.allow_patches = true;
+    assert!(cfg.recover().unwrap().is_empty());
+    assert!(cfg.queued().unwrap().is_empty());
+    assert_eq!(cfg.status(&cancelled).unwrap().status, Status::Cancelled);
+    assert_eq!(cfg.status(&id).unwrap().transfer, saved.receipt.transfer);
+    assert_eq!(cfg.preview(original.clone()).unwrap().proposal_id, id);
+    assert_eq!(cfg.submit(&id).unwrap().status, Status::SavedLocally);
+    assert!(cfg.undo(&id, "inverse".into()).is_err());
+    assert_eq!(fs::read(file).unwrap(), bytes);
+    let fresh = queued(&cfg, "important");
+    assert_eq!(cfg.queued().unwrap()[0].proposal_id, fresh);
+
+    // Removing access to either input must also suppress historical diffs
+    // through status and replay, without poisoning unrelated queue scans.
+    for source in [true, false] {
+        let mut restricted = cfg.clone();
+        restricted
+            .exclusions
+            .insert(if source { "Source.md" } else { "List.md" }.into());
+        assert!(restricted.status(&id).is_err());
+        assert!(restricted.preview(original.clone()).is_err());
+        assert!(restricted.queued().unwrap().is_empty());
+    }
+    cfg.vault = "other".into();
+    assert!(cfg.status(&id).is_err());
+    assert!(cfg.queued().is_err());
+}
+
+#[test]
+fn policy_change_revokes_previews_and_approvals_even_after_rollback() {
+    let (_base, mut cfg) = fixture();
+    cfg.allow_patches = true;
+    let manual = queued(&cfg, "manual");
+    let preview = property(&cfg, "draft");
+    cfg.approval.mode = ApprovalMode::Automatic;
+    let auto = queued(&cfg, "other");
+    assert_eq!(cfg.status(&auto).unwrap().status, Status::Approved);
+    cfg.allow_patches = false;
+    assert!(!cfg.pump(false, true, |_| panic!()).unwrap());
+    assert_eq!(cfg.submit(&preview).unwrap().status, Status::Expired);
+    assert_eq!(
+        cfg.review(&manual, |_, _| panic!()).unwrap().status,
+        Status::Expired
+    );
+    assert!(cfg.rebase(&manual, "rebase".into()).is_err());
+    assert!(cfg.recover().unwrap().is_empty());
+    cfg.allow_patches = true;
+    for id in [manual, preview, auto] {
+        let r = cfg.status(&id).unwrap();
+        assert_eq!(r.status, Status::Expired);
+        assert_eq!(r.conflicts[0].code, "policy_changed");
+        assert!(r.approval_since.is_none() && r.approval_preview.is_none());
+    }
+    assert!(cfg.queued().unwrap().is_empty());
+    assert_eq!(
+        fs::read_to_string(cfg.root.join("List.md")).unwrap(),
+        "## Tasks\n- [ ] Temp\n"
+    );
+}
+
+#[test]
+fn changed_policy_never_hides_an_unresolved_save() {
+    let (_base, mut cfg) = fixture();
+    let id = queued(&cfg, "first");
+    cfg.review_inner(&id, |_, _| Ok(true), true, |_| Ok(()))
+        .unwrap();
+    cfg.allow_patches = true;
+    assert_eq!(
+        cfg.check_pending(),
+        Err("Resolve pending Headless Sync first")
+    );
+    let mut record = cfg.lookup(&id).unwrap();
+    record.receipt.transfer = Some(Transfer::Uncertain { since: 1 });
+    cfg.save(&record).unwrap();
+    cfg.exclusions.insert("List.md".into());
+    assert!(cfg.status(&id).is_err());
+    assert_eq!(
+        cfg.check_pending(),
+        Err("Reconcile uncertain Headless Sync first")
+    );
+    record.receipt.status = Status::AwaitingApproval;
+    record.receipt.transfer = None;
+    cfg.save(&record).unwrap();
+    // The backup from an interrupted save takes priority over expiry.
+    assert_eq!(cfg.recover().unwrap()[0].status, Status::RecoveryRequired);
+    assert_eq!(cfg.check_pending(), Err("Reconcile interrupted save first"));
+}
+
+#[test]
 fn approve_c_then_rebase_a_even_while_the_original_prompt_is_open() {
     let (_base, cfg) = fixture();
     let a = cfg.preview(request(&cfg)).unwrap().proposal_id;

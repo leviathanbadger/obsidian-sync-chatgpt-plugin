@@ -5,6 +5,9 @@ use obsidian_edits::{Note, Outcome, Policy};
 
 impl Config {
     pub(super) fn inverse(&self, saved: &Record) -> Result<Plan> {
+        if saved.policy != self.policy() {
+            return Err(POLICY_CHANGED);
+        }
         if saved.receipt.status != Status::SavedLocally {
             return Err("Undo requires a verified local save");
         }

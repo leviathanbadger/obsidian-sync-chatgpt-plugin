@@ -93,9 +93,26 @@ raster images in the author replica. Include attachment folders in
 The reader validates this configuration but gains no write handlers.
 Editing a local Compose reader config alone cannot enable publication.
 Run `python tools/deploy.py --no-forward` for an upgrade. Keep one replica per Deployment.
-Changing policy while proposals are outstanding can invalidate journal
-access. Reconcile outstanding writes first. Preserve the old configuration
-and claim for recovery.
+
+### Changing writer policy
+
+Changing writer grants or capabilities (including `allowPatches`) keeps
+finished receipts and their idempotency keys until normal history expiry.
+Reading an older receipt requires current access to its destination and
+sources. A historical save remains historical. Replaying its key never
+performs another save.
+
+The author expires unsubmitted previews and queued proposals made under
+a different policy fingerprint, including automatic approvals. Look for
+`expired` with a `policy_changed` conflict. Refresh discovery and create a
+new preview with a fresh idempotency key. Prior approvals, local rebases
+and exact undo cannot cross this boundary. Approval queue tuning alone
+does not change the fingerprint.
+
+Reconcile outstanding writes before narrowing access. An interrupted save
+or unverified publication still blocks unsafe work even if the current
+policy hides its receipt. Preserve the old configuration and claim for
+recovery.
 
 ## Path policy
 

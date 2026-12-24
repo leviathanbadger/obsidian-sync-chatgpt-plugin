@@ -39,6 +39,8 @@ use tempfile::NamedTempFile;
 use uuid::Uuid;
 
 const MAX_PREVIEWS: usize = 256;
+const POLICY_CHANGED: &str =
+    "Writer policy changed. Rediscover and preview with a fresh idempotency key";
 fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -135,6 +137,29 @@ struct Record {
     receipt: Receipt,
 }
 
+impl Record {
+    // Policy changes revoke authorization, not history. Never hide an
+    // interrupted save or outstanding transfer from recovery and Sync gates.
+    fn expire(&mut self, policy: &str, at: u64) -> bool {
+        let r = &mut self.receipt;
+        if r.status != Status::Preview && !r.status.pending() {
+            return false;
+        }
+        if self.policy != policy {
+            r.status = Status::Expired;
+            r.expires_at_unix = Some(r.expires_at_unix.unwrap_or(at).min(at));
+            r.approval_since = None;
+            r.approval_preview = None;
+            r.conflicts = vec![Conflict::new(None, POLICY_CHANGED)];
+            return true;
+        }
+        if r.expired(at) {
+            r.status = Status::Expired;
+        }
+        false
+    }
+}
+
 fn key(id: &str) -> Result<&str> {
     let (key, token) = id.split_once('.').ok_or("Invalid proposal ID")?;
     if key.len() != 64
@@ -197,19 +222,33 @@ impl Config {
         Ok(())
     }
 
-    fn load_record(&self, key: &str) -> Result<Record> {
-        let path = self.record_path(key);
-        let mut record: Record =
+    fn stored_record(&self, token: &str) -> Result<Record> {
+        let path = self.record_path(token);
+        let record: Record =
             serde_json::from_reader(File::open(path).map_err(|_| "Proposal unavailable")?)
                 .map_err(|_| "Invalid journal")?;
-        if self.policy() != record.policy {
-            return Err("Policy changed. Review the original journal");
+        if key(&record.receipt.proposal_id)? != token || record.batch.vault != self.vault {
+            return Err("Journal identity mismatch");
         }
-        let receipt = &mut record.receipt;
-        if (receipt.status == Status::Preview || receipt.status.pending())
-            && receipt.expired(now()?)
-        {
-            receipt.status = Status::Expired;
+        Ok(record)
+    }
+
+    // Direct lookups and idempotency replays can return a diff. Journal-wide
+    // scans must still see blockers when a grant has been withdrawn.
+    fn load_record(&self, token: &str) -> Result<Record> {
+        let mut record = self.stored_record(token)?;
+        let policy = self.policy();
+        record.expire(&policy, now()?);
+        if record.policy != policy {
+            self.check_workspace()?;
+            if !self.access(&record.batch.destination.path)?.destination {
+                return Err("Historical proposal outside current writer grants");
+            }
+            for source in record.batch.sources.values() {
+                if !self.access(&source.path)?.source {
+                    return Err("Historical proposal outside current writer grants");
+                }
+            }
         }
         Ok(record)
     }
@@ -237,6 +276,9 @@ impl Config {
     pub fn rebase(&self, id: &str, new_key: String) -> Result<Receipt> {
         let _guard = self.lock()?;
         let mut original = self.lookup(id)?;
+        if original.policy != self.policy() {
+            return Err(POLICY_CHANGED);
+        }
         let mut request = original
             .request
             .clone()
@@ -674,6 +716,9 @@ impl Config {
     }
 
     fn preflight(&self, record: &Record) -> Result<crate::workspace::Plan> {
+        if record.policy != self.policy() {
+            return Err(POLICY_CHANGED);
+        }
         let plan = match &record.receipt.origin {
             Some(Origin::Undo { proposal_id }) => self.inverse(&self.lookup(proposal_id)?)?,
             _ => self.plan(&record.batch)?,

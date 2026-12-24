@@ -72,6 +72,10 @@ impl Conflict {
 
     pub fn new(operation_id: Option<String>, reason: &str) -> Self {
         let (code, next) = match reason {
+            POLICY_CHANGED => (
+                "policy_changed",
+                "Check get_edit_policy, refresh the affected notes and create a new preview with a fresh key",
+            ),
             PROPERTY_DENIED => (
                 "property_denied",
                 "Remove this operation or use an allowed property. Check both keys for a rename",
