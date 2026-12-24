@@ -241,3 +241,24 @@ test("Linux export pins directories across yields and skips special names",
     await assert.rejects(exportNotes(source, target + "-old"));
     await assert.rejects(exportNotes(source + "-old", target));
   });
+
+test("reclaim interrupted writes only in the worker-owned export", async t => {
+  const root = mkdtempSync(join(tmpdir(), "headless-staging-"));
+  t.after(() => rmSync(root, { recursive: true }));
+  const source = join(root, "replica");
+  const target = join(root, "export");
+  const settings = join(target, ".obsidian");
+  const name = ".writing-00000000-1234-4abc-8567-0123456789ab";
+  for (const dir of [source, target, settings]) {
+    mkdirSync(dir);
+    writeFileSync(join(dir, name), "unfinished");
+    writeFileSync(join(dir, ".writing-other"), "keep");
+  }
+  await exportDailySettings(source, target);
+  await exportNotes(source, target);
+  assert.ok(existsSync(join(source, name)));
+  for (const dir of [target, settings]) {
+    assert.ok(!existsSync(join(dir, name)));
+    assert.equal(readFileSync(join(dir, ".writing-other"), "utf8"), "keep");
+  }
+});

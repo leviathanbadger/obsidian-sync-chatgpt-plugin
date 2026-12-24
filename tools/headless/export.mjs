@@ -131,12 +131,23 @@ async function readLayout(replica, fallback) {
   });
 }
 
+// A killed worker can leave an entire image behind in the pod's export.
+// Run only in single-writer export directories, never the private replica
+// or shared status directory. Do not follow links or remove other dotfiles.
+function discardStaging(root, name) {
+  if (/^\.writing-[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(name)) {
+    const path = join(root, name);
+    if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) unlinkSync(path);
+  }
+}
+
 export async function exportDailySettings(source, target, fallback = {}, beforeChange = () => {}) {
   const layout = await withDirectory(source, root => readLayout(root, fallback));
   const data = Buffer.from(JSON.stringify(layout));
   const settings = join(target, ".obsidian");
   ensureDirectory(settings);
   await withDirectory(settings, root => {
+    for (const name of readdirSync(root)) discardStaging(root, name);
     const path = join(root, "daily-notes.json");
     const old = lstatSync(path, { throwIfNoEntry: false });
     if (old?.isFile() && readRegular(path, data.length)?.data.equals(data)) return;
@@ -153,6 +164,12 @@ function reconcile(source, target, ...args) {
 async function reconcileDirectory(source, target, prefix, checkpoint, beforeChange, entries) {
   const keep = new Set();
   let processed = 0;
+  const previous = readdirSync(target);
+  for (const name of previous) {
+    if (++processed % 64 === 0) await checkpoint();
+    if (name.startsWith(".writing-")) discardStaging(target, name);
+  }
+  processed = 0;
   for (const entry of readdirSync(source, { withFileTypes: true, encoding: "buffer" })) {
     // Let Node dispatch termination between atomic writes, even on large exports.
     if (processed++ % 64 === 0) await checkpoint();
@@ -203,7 +220,7 @@ async function reconcileDirectory(source, target, prefix, checkpoint, beforeChan
     }
     keep.add(name);
   }
-  for (const name of readdirSync(target)) {
+  for (const name of previous) {
     if (processed++ % 64 === 0) await checkpoint();
     if (!name.startsWith(".") && !keep.has(name)) {
       beforeChange();
