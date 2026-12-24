@@ -1,0 +1,172 @@
+"""Disposable stdio MCP receiver. No vault, storage, provider key or file parser."""
+import hashlib
+import http.client
+import ipaddress
+import json
+import os
+import secrets
+import signal
+import socket
+import ssl
+import sys
+import time
+from urllib.parse import urlsplit
+
+
+LIMIT = 8 * 1024 * 1024
+HOST = "files.oaiusercontent.com"
+TOOL = {
+    "name": "probe_file_transfer",
+    "description": (
+        "Temporary transfer test. Only on explicit request, pass one synthetic file "
+        "generated in this chat (up to 8 MiB) using ChatGPT's native file input. "
+        "Never invent a URL or file ID. Returns the received byte count and SHA-256 "
+        "and discards the bytes. No vault access or file creation."
+    ),
+    "inputSchema": {
+        "type": "object", "additionalProperties": False, "required": ["file"],
+        "properties": {"file": {
+            "type": "object", "additionalProperties": False,
+            "properties": {k: {"type": "string"} for k in
+                           ("download_url", "file_id", "mime_type", "file_name")},
+            "required": ["download_url", "file_id"],
+        }},
+    },
+    "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
+    "_meta": {"openai/fileParams": ["file"]},
+}
+
+
+class Refused(Exception):
+    """Only constant diagnostic codes are safe to return."""
+
+
+def target(file):
+    fields = TOOL["inputSchema"]["properties"]["file"]["properties"]
+    if (not isinstance(file, dict) or file.keys() - fields.keys()
+            or not all(isinstance(v, str) for v in file.values())
+            or not file.get("file_id", "").strip() or not file.get("download_url")):
+        raise Refused("invalid_file_argument")
+    url = file["download_url"]
+    if (len(url) > 16384 or not url.isascii() or not url.isprintable()
+            or any(c in url for c in (" ", "#", "\\"))):
+        raise Refused("invalid_url")
+    parsed = urlsplit(url)
+    if parsed.scheme != "https" or parsed.netloc != HOST:
+        raise Refused("unsupported_download_host")
+    if not parsed.path.startswith("/") or parsed.path.startswith("//") or not parsed.query:
+        raise Refused("expected_signed_url")
+    return parsed.path + "?" + parsed.query
+
+
+def receive(response):
+    if response.status != 200:
+        raise Refused("redirect_refused" if 300 <= response.status < 400 else "download_rejected")
+    if response.getheader("Content-Encoding", "identity").lower() != "identity":
+        raise Refused("unexpected_encoding")
+    length = response.getheader("Content-Length")
+    if length is not None:
+        if not length.isdigit() or response.getheader("Transfer-Encoding") is not None:
+            raise Refused("invalid_length")
+        length = int(length)
+        if length > LIMIT:
+            raise Refused("too_large")
+    digest = hashlib.sha256()
+    size = 0
+    while chunk := response.read(min(65536, LIMIT + 1 - size)):
+        size += len(chunk)
+        if size > LIMIT:
+            raise Refused("too_large")
+        digest.update(chunk)
+    if length is not None and size != length:
+        raise Refused("incomplete_download")
+    if not size:
+        raise Refused("empty_file")
+    return {"bytes": size, "sha256": digest.hexdigest()}
+
+
+def download(path):
+    # Pin a public IPv4 address and authenticate the original TLS hostname.
+    # Never follow a redirect or pass a proxy, Referer, cookies or auth.
+    addresses = socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM)
+    ip = ipaddress.ip_address(addresses[0][4][0])
+    if not ip.is_global or ip.is_multicast:
+        raise Refused("unsafe_address")
+    context = ssl.create_default_context()
+    with socket.create_connection((str(ip), 443), timeout=8) as raw:
+        with context.wrap_socket(raw, server_hostname=HOST) as tls:
+            conn = http.client.HTTPSConnection(HOST, timeout=8, context=context)
+            conn.sock = tls
+            try:
+                conn.request("GET", path, headers={"Connection": "close"})
+                with conn.getresponse() as response:
+                    return receive(response)
+            finally:
+                conn.close()
+
+
+def call(params):
+    result = {"receipt": secrets.token_hex(12)}
+    try:
+        if time.time() >= int(os.environ.get("PROBE_EXPIRES_AT", "0")):
+            raise Refused("probe_expired")
+        args = params.get("arguments")
+        if not isinstance(args, dict) or set(args) != {"file"}:
+            raise Refused("expected_one_file")
+        path = target(args["file"])
+        result.update(download(path))
+    except Refused as error:
+        result["error"] = str(error)
+    except Exception:
+        # Exceptions may contain the signed URL. Never log or forward them.
+        result["error"] = "download_failed"
+    return {"content": [{"type": "text", "text": json.dumps(result)}],
+            "structuredContent": result, "isError": "error" in result}
+
+
+def timeout(*_):
+    raise TimeoutError()
+
+
+def dispatch(message):
+    method = message.get("method")
+    params = message.get("params", {})
+    if method == "initialize":
+        return {"protocolVersion": params.get("protocolVersion", "2025-11-25"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "file-transfer-probe", "version": "0.1.0"}}
+    if method == "tools/list":
+        return {"tools": [TOOL]}
+    if method == "ping":
+        return {}
+    if method == "tools/call" and params.get("name") == TOOL["name"]:
+        signal.alarm(20)
+        try:
+            return call(params)
+        finally:
+            signal.alarm(0)
+    return None
+
+
+def main():
+    signal.signal(signal.SIGALRM, timeout)
+    while line := sys.stdin.buffer.readline(32769):
+        if len(line) > 32768:
+            return
+        try:
+            request = json.loads(line)
+            if not isinstance(request, dict) or "id" not in request:
+                continue
+            result = dispatch(request)
+            reply = {"jsonrpc": "2.0", "id": request["id"]}
+            if result is None:
+                reply["error"] = {"code": -32601, "message": "Unknown method or tool"}
+            else:
+                reply["result"] = result
+            print(json.dumps(reply))
+        except Exception:
+            return
+
+
+if __name__ == "__main__":
+    main()

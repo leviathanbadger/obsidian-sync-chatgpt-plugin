@@ -64,6 +64,9 @@ class ToolkitTest(unittest.TestCase):
         ]
         sys.path.insert(0, str(ROOT / "tools"))
         import planner
+        import toolkit_gateway
+        if toolkit_gateway.FILE_PROBE.is_file():
+            expected.append("probe_file_transfer")
         if planner.version():
             expected.extend(planner.NAMES)
         nonce = secrets.token_hex(8)
@@ -151,6 +154,8 @@ raise SystemExit(toolkit_gateway.main())
                 elif request_id == 2:
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}
+                    if "probe_file_transfer" in gateway:
+                        self.assertEqual(gateway["probe_file_transfer"]["_meta"]["openai/fileParams"], ["file"])
                     if planner.version():
                         for name in ("preview_edits", "check_edit_conflicts"):
                             tool = gateway[name]

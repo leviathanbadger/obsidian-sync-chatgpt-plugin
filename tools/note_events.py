@@ -50,6 +50,7 @@ def attached():
             data["attached"] = iso(time.time())
             data["discovered"] = False
             data.pop("tools_list", None)
+            data.pop("file_probe", None)
 
 
 def catalog():

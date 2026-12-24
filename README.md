@@ -1890,6 +1890,13 @@ child. This leaves the local reader alone. The profile, health URL
 and receipt log are in the ignored `target` directory and removed by
 `cargo clean`.
 
+## Temporary ChatGPT file transfer test
+
+The [isolated Docker probe](tools/file_probe/README.md) exercises ChatGPT's
+native file input through the same tunnel and Docker Gateway. It hashes one
+synthetic file in memory. It has no vault access or storage and expires
+independently of the Obsidian release.
+
 ## Note change events for Dots
 
 Watch saved search membership with `search.results_changed`, provider limits

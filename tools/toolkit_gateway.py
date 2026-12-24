@@ -16,6 +16,8 @@ TOOLS = {
     ),
 }
 
+FILE_PROBE = Path(__file__).resolve().parents[1] / "target/tunnel-probe/file-probe.enabled"
+
 
 def main():
     # Keep the control-plane key and unrelated shell credentials out of Docker.
@@ -38,6 +40,8 @@ def main():
     tools = dict(TOOLS)
     if planner.version():
         tools["obsidian-writer-mcp"] = sorted(planner.NAMES)
+    if FILE_PROBE.is_file():
+        tools["file-transfer-probe"] = ("probe_file_transfer",)
     allowed = ",".join(f"{server}:{name}" for server, names in tools.items() for name in names)
     with tempfile.TemporaryDirectory(prefix="chatgpt-docker-") as folder:
         # Docker adds management tools independently of --tools. Disable them

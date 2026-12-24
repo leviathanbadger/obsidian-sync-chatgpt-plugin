@@ -1,0 +1,5 @@
+name: file-transfer-probe
+title: Temporary file transfer probe
+description: Digest one synthetic ChatGPT file in memory and discard it.
+type: server
+image: file-transfer-probe:local

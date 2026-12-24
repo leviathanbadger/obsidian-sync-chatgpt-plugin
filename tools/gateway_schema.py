@@ -8,6 +8,9 @@ from event_store import iso
 import note_events
 import planner
 
+FILE_TOOL = "probe_file_transfer"
+TEST_FILE = b"file-transfer-probe-v1\n"
+
 
 def normalize(value):
     # Docker serializes numeric bounds such as 1.0 as 1. Both describe the
@@ -42,11 +45,33 @@ def record(result, continuation=False):
         receipt = {"at": iso(time.time()), "count": len(result["tools"])}
         if not continuation and not result.get("nextCursor"):
             receipt["schemas"] = fingerprints(result["tools"])
+            for tool in result["tools"]:
+                if tool["name"] == FILE_TOOL:
+                    receipt["file_params"] = tool.get("_meta", {}).get("openai/fileParams") == ["file"]
         with note_events.store() as data:
             if data:
                 data["tools_list"] = receipt
     except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
         # A diagnostic must never prevent the next MCP request.
+        return
+
+
+def record_transfer(result):
+    """Store only a timestamp and a comparison against the public test vector."""
+    try:
+        if not note_events.DATABASE.is_file():
+            return
+        output = result.get("structuredContent") or {}
+        status = "failed"
+        if not result.get("isError") and output.get("sha256"):
+            status = "other bytes"
+            if (output["sha256"] == hashlib.sha256(TEST_FILE).hexdigest()
+                    and output.get("bytes") == len(TEST_FILE)):
+                status = "matched synthetic file"
+        with note_events.store() as data:
+            if data:
+                data["file_probe"] = {"at": iso(time.time()), "status": status}
+    except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
         return
 
 
@@ -64,6 +89,8 @@ def describe(receipt, reader):
     changed = sorted(k for k in expected.keys() & sent.keys() if expected[k] != sent[k])
     matches = len(expected) - len(missing) - len(changed)
     lines = [f"{prefix} | matching reader schemas {matches}/{len(expected)}"]
+    if "file_params" in receipt:
+        lines.append(f"Transfer probe advertised with native file input: {receipt['file_params']}")
     writers = sent.keys() & planner.NAMES
     if writers:
         lines.append(f"Tunnel planner tools advertised: {len(writers)}/{len(planner.NAMES)}")
@@ -82,6 +109,9 @@ def report(reader_tools):
             if not data:
                 return
             receipt = data.get("tools_list")
+            transfer = data.get("file_probe")
         print(describe(receipt, reader_tools() if receipt else None))
+        if transfer:
+            print(f"Last transfer probe {transfer['at']} | {transfer['status']}")
     except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
         print("Cannot read schema diagnostics. Check the relay account.")

@@ -1,0 +1,84 @@
+"""Synthetic-only tests. No network or vault access."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import sys
+import unittest
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+from file_probe import probe
+import gateway_schema
+
+
+class Response(io.BytesIO):
+    def __init__(self, data, status=200, **headers):
+        super().__init__(data)
+        self.status = status
+        self.getheader = headers.get
+
+
+FILE = {"file_id": "file_example", "download_url": "https://files.oaiusercontent.com/a?sig=private"}
+
+
+@patch.dict(os.environ, PROBE_EXPIRES_AT="4102444800")
+class Transfer(unittest.TestCase):
+    def test_native_schema(self):
+        self.assertEqual(probe.TOOL["name"], gateway_schema.FILE_TOOL)
+        self.assertEqual(probe.TOOL["_meta"]["openai/fileParams"], ["file"])
+        prop = probe.TOOL["inputSchema"]["properties"]["file"]
+        self.assertEqual(set(prop["properties"]), set(FILE) | {"mime_type", "file_name"})
+        self.assertEqual(set(prop["required"]), set(FILE))
+
+    def test_receives_only_bytes(self):
+        data = gateway_schema.TEST_FILE
+        with patch.object(probe, "download", side_effect=lambda path: probe.receive(Response(data))) as get:
+            reply = probe.call({"arguments": {"file": dict(FILE, file_name="../private", mime_type="ignored")}})
+            get.assert_called_once_with("/a?sig=private")
+        self.assertNotIn("private", json.dumps(reply))
+        self.assertNotIn("file_example", json.dumps(reply))
+        self.assertFalse(reply["isError"])
+        self.assertEqual(reply["structuredContent"]["bytes"], len(data))
+        self.assertEqual(reply["structuredContent"]["sha256"], hashlib.sha256(data).hexdigest())
+
+    def test_download_limit_and_integrity(self):
+        data = bytes(range(256)) * 32768
+        self.assertEqual(probe.receive(Response(data))["sha256"], hashlib.sha256(data).hexdigest())
+        for response in (Response(data+b"x"), Response(b""), Response(b"x", 302), Response(b"x", 206),
+                         Response(b"x", **{"Content-Length": "2"}),
+                         Response(b"x", **{"Content-Length": "8388609"}),
+                         Response(b"x", **{"Content-Encoding": "gzip"})):
+            with self.assertRaises(probe.Refused):
+                probe.receive(response)
+
+    def test_no_arbitrary_urls(self):
+        for url in ["file:///etc/passwd", "https://127.0.0.1/a?b", "https://evil.example/a?b",
+                    "https://files.oaiusercontent.com.evil.example/a?b", "https://files.oaiusercontent.com@evil.example/a?b",
+                    "http://files.oaiusercontent.com/a?b", "https://files.oaiusercontent.com:444/a?b",
+                    "https://files.oaiusercontent.com/a", FILE["download_url"]+"\n", FILE["download_url"]+"#x"]:
+            with self.assertRaises(probe.Refused):
+                probe.target(dict(FILE, download_url=url))
+        with patch("socket.getaddrinfo", return_value=[(0,0,0,0,("169.254.169.254",443))]), \
+                patch("socket.create_connection") as connect, self.assertRaises(probe.Refused):
+            probe.download("/a?b")
+        connect.assert_not_called()
+
+    def test_expiry_and_invalid_inputs_never_fetch(self):
+        with patch.object(probe, "download") as get:
+            for args in [{}, {"file": "not a reference"}, {"file": dict(FILE, file_id="")}, {"file": FILE, "path":"x"}]:
+                self.assertTrue(probe.call({"arguments": args})["isError"])
+            with patch.dict(os.environ, PROBE_EXPIRES_AT="0"):
+                self.assertEqual(probe.call({"arguments":{"file":FILE}})["structuredContent"]["error"], "probe_expired")
+            get.assert_not_called()
+
+    def test_exception_does_not_echo_secret(self):
+        with patch.object(probe, "download", side_effect=OSError("private")):
+            reply = probe.call({"arguments":{"file":FILE}})
+        self.assertTrue(reply["isError"])
+        self.assertNotIn("private", json.dumps(reply))
+
+
+if __name__ == "__main__":
+    unittest.main()

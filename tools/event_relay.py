@@ -106,6 +106,10 @@ def relay(command, env):
                     params = message.get("params")
                     continued = isinstance(params, dict) and bool(params.get("cursor"))
                     pending[message["id"]] = (message["method"], continued)
+                elif (message.get("method") == "tools/call" and "id" in message
+                      and isinstance(message.get("params"), dict)
+                      and message["params"].get("name") == gateway_schema.FILE_TOOL):
+                    pending[message["id"]] = (gateway_schema.FILE_TOOL, False)
                 if trace and message.get("method") == "tools/call":
                     trace.request(message)
                 process.stdin.write(raw)
@@ -121,6 +125,7 @@ def relay(command, env):
         Thread(target=input_loop, daemon=True).start()
         for raw in process.stdout:
             discovery = None
+            transfer = None
             if pending:
                 response = json.loads(raw)
                 if "method" not in response and "id" in response:
@@ -130,11 +135,15 @@ def relay(command, env):
                         augment(method, response)
                         if method == "tools/list":
                             discovery = response.get("result")
+                        elif method == gateway_schema.FILE_TOOL:
+                            transfer = response.get("result", {})
                         raw = encode(response)
             send(raw)
             if trace and trace.pending:
                 trace.response(raw)
             if discovery is not None:
                 gateway_schema.record(discovery, continued)
+            if transfer is not None:
+                gateway_schema.record_transfer(transfer)
         stop.set()
         return process.wait()
