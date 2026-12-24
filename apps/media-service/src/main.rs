@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 struct App {
+    workers: Vec<tokio::task::AbortHandle>,
     queue: Arc<queue::Queue>,
     profiles: Value,
     meters: BTreeMap<String, Meter>,
@@ -82,7 +83,20 @@ async fn submit(app: Arc<App>, op: Operation, headers: HeaderMap, body: Bytes) -
         _ => StatusCode::SERVICE_UNAVAILABLE.into_response(),
     }
 }
+// Both lanes are long-lived. A stopped worker can otherwise leave the
+// queue accepting jobs forever while Redis continues to answer probes.
+fn liveness(workers: &[tokio::task::AbortHandle]) -> StatusCode {
+    if workers.iter().all(|worker| !worker.is_finished()) {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    }
+}
+
 async fn health(State(app): State<Arc<App>>) -> StatusCode {
+    if !liveness(&app.workers).is_success() {
+        return StatusCode::SERVICE_UNAVAILABLE;
+    }
     if tokio::task::spawn_blocking(move || app.cache.healthy())
         .await
         .unwrap_or(false)
@@ -198,7 +212,10 @@ fn routes(app: Arc<App>) -> Router {
                 )
             }),
         )
-        .route("/livez", get(|| async { StatusCode::OK }))
+        .route(
+            "/livez",
+            get(|State(app): State<Arc<App>>| async move { liveness(&app.workers) }),
+        )
         .route("/readyz", get(health))
         .with_state(app)
 }
@@ -224,22 +241,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     let general = engine::build(&config, &cache)?;
     let priority = engine::build(&config, &cache)?;
-    let app = Arc::new(App {
-        profiles: Value::Object(
-            general
-                .iter()
-                .map(|(n, e)| (n.clone(), e.capabilities()))
-                .collect(),
-        ),
-        meters: general
-            .iter()
-            .map(|(n, e)| (n.clone(), e.meter.clone()))
-            .collect(),
-        cache,
-        queue: queue.clone(),
-        slots: Arc::new(tokio::sync::Semaphore::new(12)),
-    });
     let listener = tokio::net::TcpListener::bind("0.0.0.0:8080").await?;
+    let profiles = Value::Object(
+        general
+            .iter()
+            .map(|(n, e)| (n.clone(), e.capabilities()))
+            .collect(),
+    );
+    let meters = general
+        .iter()
+        .map(|(n, e)| (n.clone(), e.meter.clone()))
+        .collect();
     let mut workers = vec![];
     for (engines, reserved) in [(general, false), (priority, true)] {
         let q = queue.clone();
@@ -247,6 +259,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             q.worker(engines, reserved)
         }));
     }
+    let app = Arc::new(App {
+        workers: workers.iter().map(|w| w.abort_handle()).collect(),
+        profiles,
+        meters,
+        cache,
+        queue: queue.clone(),
+        slots: Arc::new(tokio::sync::Semaphore::new(12)),
+    });
     let stop = queue.clone();
     let result = axum::serve(listener, routes(app))
         .with_graceful_shutdown(async move {
@@ -259,6 +279,17 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         w.await?;
     }
     Ok(result?)
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn a_stopped_worker_fails_the_probe_even_if_the_other_lane_is_alive() {
+    let running = tokio::spawn(std::future::pending::<()>());
+    let finished = tokio::spawn(async {});
+    let workers = [running.abort_handle(), finished.abort_handle()];
+    assert_eq!(liveness(&workers), StatusCode::OK);
+    finished.await.unwrap();
+    assert_eq!(liveness(&workers), StatusCode::SERVICE_UNAVAILABLE);
+    running.abort();
 }
 
 #[test]
