@@ -33,12 +33,31 @@ server returned a non-success response. `probe_expired` requires a new build.
 
 ## Test generated images
 
-In the initial Windows test, a Python-generated PNG arrived byte-for-byte
-intact. Direct handoff of a native ChatGPT image failed twice during client
-upload, before the probe ran. The original was also unavailable to the
-chat's Python environment. A successful Python test alone therefore does
-not establish support for native image generation. Retest both paths when
-the client changes.
+Both a Python-generated PNG and a native ChatGPT image passed the Windows
+test with matching SHA-256 digests. The native test required the generating
+agent to retain the image bytes and create a local file for upload. It
+worked without a saved path from the generator or access from Python.
+
+### Native image handoff
+
+1. Generate a small synthetic image in the original conversation. In the same
+   JavaScript call, retain the generation result with `store()` or an equivalent
+   in-memory mechanism. Display the image normally. Never print the raw result.
+2. If `output_hint` identifies an accessible original file, use that file.
+   In the successful test there was no hint. The agent instead extracted the
+   Base64 payload from the `image_url` data URL and decoded it directly into
+   the original bytes. Do not render, resize or re-encode the image.
+3. Write those bytes to a fresh temporary file in the uploading client's
+   workspace. Use a short filename with the correct extension. When the Node
+   REPL failed to start, the agent ran a local Node.js process and streamed
+   the payload over standard input with echo disabled. Keep the payload out
+   of command-line arguments, logs and chat text.
+4. Pass the file's **absolute local path** to `probe_file_transfer` through
+   the client's native file input. Compare the byte count and SHA-256 of
+   the original bytes with the response. Remove only the temporary copy
+   created for the test once the call finishes.
+
+### Verify and troubleshoot
 
 Test a Python-created PNG and a native image-generation artifact separately.
 For each, compare the original byte count and SHA-256 with the tool response.
