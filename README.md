@@ -41,7 +41,8 @@ HTTP URL private.
 For an end-to-end ChatGPT connection test, use the separate
 [echo-only tunnel probe](#secure-mcp-tunnel-probe) below.
 The independent [monitoring chart](charts/monitoring/README.md) runs
-Prometheus for reader, Redis, MCP usage and shared media metrics.
+Prometheus and the [Pulse dashboard](charts/monitoring/README.md#open-the-dashboard)
+for reader, Redis, MCP usage and shared media metrics.
 Existing installations can [reuse the previous data claim](charts/monitoring/README.md#migrate-the-old-manifest).
 
 Run the Bash examples from the repository root in **Git Bash** on Windows.
@@ -1549,7 +1550,7 @@ release on subsequent deployments and leaves its running resources alone.
 | --- | --- | --- |
 | `media-service` | `media.values.local.yaml` | Global limits, cache storage and additional profiles. Vault profiles and Secret names are derived from the Obsidian values first. |
 | `obsidian-mcp` | `values.local.yaml` | Reader, Redis, pull replicas, planner and authors. Required for the default command. |
-| `monitoring` | `monitoring.values.local.yaml` | Prometheus storage, retention and scrape jobs. |
+| `monitoring` | `monitoring.values.local.yaml` | Prometheus storage, retention, scrape jobs and the Pulse dashboard. |
 
 Use `{}` in an optional file to accept chart defaults. For an existing installation
 first follow the [media cache migration](docs/media-service.md#upgrade-an-existing-obsidian-installation)

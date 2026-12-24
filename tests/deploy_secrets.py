@@ -286,10 +286,31 @@ class DeployTest(unittest.TestCase):
             with patch.object(deploy, "kubectl", return_value=owner), self.assertRaisesRegex(SystemExit, "mounted"):
                 deploy.check_storage([media])
 
+    def test_only_build_the_default_monitoring_dashboard(self):
+        for image in (None, "monitoring-dashboard:local", "example/dashboard:v1"):
+            containers = [{"name": "prometheus"}]
+            if image:
+                containers.append({"name": "dashboard", "image": image})
+            pod = {"volumes": [], "containers": containers}
+            release = deploy.Release(deploy.MONITORING, Path(), [], None, b"",
+                                     {"monitoring-prometheus": pod})
+            with (patch.object(deploy, "prepare", return_value=release),
+                  patch.object(deploy, "check_storage"),
+                  patch.object(deploy, "build", return_value="dashboard:abc") as build,
+                  patch.object(release, "upgrade") as upgrade):
+                deploy.deploy_releases([deploy.MONITORING])
+                if image == "monitoring-dashboard:local":
+                    build.assert_called_once_with("monitoring-dashboard", deploy.ROOT / "apps/dashboard")
+                    upgrade.assert_called_once_with(["--set-string", "dashboard.image=dashboard:abc"])
+                else:
+                    build.assert_not_called()
+                    upgrade.assert_called_once_with([])
+
     def test_release_order_and_forwarding(self):
         actions = []
         def plan(name, **kwargs):
-            return deploy.Release(name, Path(), [], None, b"", {name: {"volumes": []}})
+            pod = "monitoring-prometheus" if name == deploy.MONITORING else name
+            return deploy.Release(name, Path(), [], None, b"", {pod: {"volumes": [], "containers": []}})
         with (patch.object(deploy, "prepare", side_effect=plan),
               patch.object(deploy, "kubectl", return_value=b""),
               patch.object(deploy, "build", return_value="image"),

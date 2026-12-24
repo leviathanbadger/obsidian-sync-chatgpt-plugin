@@ -15,6 +15,7 @@ spec:
   template:
     metadata:
       annotations:
+        kubectl.kubernetes.io/default-container: prometheus
         checksum/config: {{ include (print $.Template.BasePath "/prometheus-config.yaml") . | sha256sum }}
       labels:
         {{- include "monitoring.prometheus.labels" . | nindent 8 }}
@@ -61,6 +62,25 @@ spec:
               readOnly: true
             - name: data
               mountPath: /prometheus
+        {{- if .Values.dashboard.enabled }}
+        - name: dashboard
+          image: {{ .Values.dashboard.image | quote }}
+          imagePullPolicy: IfNotPresent
+          env:
+            - name: SCRAPE_SECONDS
+              value: {{ .Values.prometheus.scrapeIntervalSeconds | quote }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          readinessProbe: &dashboardHealth
+            exec:
+              command: ["node", "-e", "fetch('http://127.0.0.1:8080/healthz').then(r=>process.exit(r.ok?0:1))"]
+            periodSeconds: 15
+            timeoutSeconds: 5
+          livenessProbe: *dashboardHealth
+        {{- end }}
       volumes:
         - name: config
           configMap:

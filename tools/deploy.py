@@ -441,8 +441,14 @@ def deploy_releases(names, *, no_forward=False, standalone=False, check=False, e
             deploy_obsidian(release)
             if not no_forward:
                 subprocess.run([sys.executable, ROOT / "tools/forward.py", "start"], check=True)
-        else:
-            release.upgrade()
+        elif release.name == MONITORING:
+            pod = release.pods["monitoring-prometheus"]
+            dashboard = next((c for c in pod["containers"] if c["name"] == "dashboard"), None)
+            options = []
+            if dashboard and dashboard["image"] == "monitoring-dashboard:local":
+                image = build("monitoring-dashboard", ROOT / "apps/dashboard")
+                options = ["--set-string", f"dashboard.image={image}"]
+            release.upgrade(options)
 
 
 def main():

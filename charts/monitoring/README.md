@@ -1,8 +1,8 @@
 # Monitoring
 
 The `monitoring` Helm release collects metrics from independent applications.
-It currently runs one Prometheus server. Its query API and UI listen only on
-pod loopback. No Ingress, Kubernetes API access, service account token,
+It runs Prometheus and the optional Pulse dashboard in the same pod.
+Both listen only on pod loopback. No Ingress, Kubernetes API access, service account token,
 application credentials, vault or Redis mounts are required.
 
 ## Install or upgrade
@@ -12,6 +12,9 @@ This reads `monitoring.values.local.yaml` when present. With that file present,
 the regular `python tools/deploy.py` command also includes monitoring after
 the application releases. Use `--check` on either command to validate first.
 For a previous manifest deployment, migrate the history before enabling the chart.
+The deployer builds the dashboard with Docker and supplies an image-specific
+tag to Helm. Set `dashboard.enabled: false` for Prometheus alone or override
+`dashboard.image` to use your own prebuilt image. Both options skip that build.
 
 Alternatively, run from the repository root in WSL with Helm and the Docker Desktop context.
 The defaults in [values.yaml](values.yaml) scrape the Obsidian reader and
@@ -22,6 +25,7 @@ without one of these endpoints can disable its job below.
 using the [migration steps](#migrate-the-old-manifest) below.
 
 ```bash
+docker build -t monitoring-dashboard:local apps/dashboard
 helm upgrade --install monitoring charts/monitoring \
   --kube-context docker-desktop --namespace mcp --create-namespace --wait
 ```
@@ -31,6 +35,39 @@ or 1 GB, whichever is reached first. Allow space for the write-ahead log.
 Set `prometheus.storage` when provisioning. To attach an external, dedicated
 claim in the same namespace, set `prometheus.existingClaim`. Use a single
 writer for each data directory. The chart uses the Recreate strategy.
+
+## Open the dashboard
+
+```bash
+kubectl --context docker-desktop -n mcp port-forward --address=127.0.0.1 deployment/monitoring-prometheus 8080:8080
+```
+
+Open [Pulse](http://127.0.0.1:8080/) and leave the forward running while
+you use it. Choose an hour, six hours, a day or a week. Click a legend to
+hide a series. Auto refresh runs every 30 seconds while the tab is visible.
+Pausing refresh leaves the current snapshot on screen.
+
+- **Overview** shows reader traffic, latency, indexed pages, Redis memory
+  and scrape health. The colored bars show the worst scrape result in each
+  interval. The status alongside them uses the current sample.
+- **MCP tools** filters calls, errors and latency by reader tool. Call counts
+  use Prometheus counter increases, which can be fractional. Rate windows
+  span at least four scrape intervals. Missing samples leave gaps.
+- **Vaults** shows index freshness, Sync and analysis states. Vault numbers
+  follow the reader's sorted vault list.
+- **Media service** shows jobs, queues, video tokens, cache reuse and reader
+  analysis attempts. Finished jobs include failures.
+- **Redis** shows memory, keys, persistence, evictions and command rates.
+- **Writer** and provider costs are placeholders pending additional metrics.
+
+The dashboard serves bundled assets and a fixed set of queries. It has no
+credentials, storage mounts or arbitrary PromQL endpoint. Keep the port
+forward on loopback. Users with access can see job and instance labels.
+Changing the dashboard image also restarts Prometheus because they share
+a pod. The existing history stays on the Prometheus PVC.
+
+For [local development and tests](../../apps/dashboard/README.md), run the
+dashboard separately against a loopback forward to Prometheus.
 
 ## Configure scrape jobs
 
