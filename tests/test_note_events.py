@@ -1236,6 +1236,41 @@ class Lifecycle(Fixture):
         self.assertEqual(b.args[0]["previous_secret"], SECRET)
         self.assertEqual(self.subscriptions(), [])
 
+    def test_inflight_unauthorized_response_cannot_revoke_rotated_secret(self):
+        self.rpc()
+        self.changes.append(change())
+        def rotate(*_):
+            params = request()
+            params["delivery"]["secret"] = "whsec_" + base64.b64encode(b"r" * 32).decode()
+            events.subscribe(params)
+            raise CallbackError("http_401")
+        self.send.side_effect = rotate
+        self.tick()
+        self.assertEqual(len(self.subscriptions()), 1)
+        self.send.side_effect = None
+        self.tick()
+        a, b = self.send.call_args_list
+        self.assertEqual(a.args[1], b.args[1])
+        self.assertNotEqual(a.args[0]["secret"], b.args[0]["secret"])
+        self.assertEqual(self.subscriptions()[0]["delivered"], 1)
+
+    def test_renewal_cannot_resurrect_unsubscribed_callback(self):
+        self.rpc()
+        self.tick(301)
+        self.verify.side_effect = lambda *_: self.rpc("unsubscribe")
+        self.assertIn("error", events.rpc("events/subscribe", request()))
+        self.assertFalse(self.subscriptions())
+
+    def test_pending_delivery_survives_its_journal_being_unavailable(self):
+        self.rpc()
+        self.changes.append(change())
+        self.send.side_effect = [CallbackError("http_503"), None]
+        self.tick()
+        with patch.object(worker, "collect", side_effect=notes.ReaderUnavailable):
+            self.tick()
+        self.assertEqual(self.subscriptions()[0]["delivered"], 1)
+        self.assertEqual(self.send.call_args_list[0].args[1], self.send.call_args_list[1].args[1])
+
     def test_incomplete_scan_and_history_eviction(self):
         self.rpc()
         self.reader.side_effect = notes.ReaderUnavailable

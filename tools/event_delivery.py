@@ -71,19 +71,28 @@ def process(sid, vaults):
         if current["args"]["vault"] not in vaults:
             revoke(data, sid)
             return
+        instance = current.get("instance")
         original_queue = current["queue"]
         sub = deepcopy(current)
         cursor = sub["cursor"]
     loss = None
+    polling_error = None
     if sub.get("poll_after", 0) <= time.time():
-        loss = collect(sub)
+        try:
+            loss = collect(sub)
+        except notes.ReaderUnavailable:
+            # A single journal may be down even though access to this vault
+            # was just confirmed. Deliver already committed work on time.
+            sub = deepcopy(current)
+            polling_error = "waiting for reader"
         if loss:
             sub["gaps"] += 1
             sub["gap"] = True
         sub["poll_after"] = time.time() + (1 if sub["more"] else POLL_SECONDS)
     with store() as data:
         current = data.get("subscriptions", {}).get(sid)
-        if not current or current["cursor"] != cursor or current["queue"] != original_queue:
+        if (not current or current.get("instance") != instance
+                or current["cursor"] != cursor or current["queue"] != original_queue):
             return
         for key in ("cursor", "queue", "gaps", "more", "poll_after"):
             current[key] = sub[key]
@@ -94,7 +103,7 @@ def process(sid, vaults):
         if loss:
             history_gap(data, current, loss)
         if not current["queue"] or current["queue"][0]["due"] > time.time():
-            return
+            return polling_error
         # Commit a short lease and the immutable event ID before the POST.
         # A crash leaves the same delivery available for another attempt.
         item = current["queue"][0]
@@ -111,14 +120,18 @@ def process(sid, vaults):
         reason = str(error)
     with store() as data:
         sub = data.get("subscriptions", {}).get(sid)
-        if not sub or not sub["queue"] or sub["queue"][0] != item:
+        if not sub or sub.get("instance") != instance or not sub["queue"] or sub["queue"][0] != item:
             return
+        if reason and sub["secret"] != current["secret"]:
+            # Authorization failures for the old secret cannot revoke a
+            # freshly verified callback. Keep the same event and retry cap.
+            reason = "connection_failed"
         if reason in ("http_401", "http_403", "http_404", "http_410"):
             history_gap(data, sub, "callback_revoked")
             revoke(data, sid)
         else:
             finish(data, sub, reason)
-    return reason
+    return reason or polling_error
 
 
 def tick():

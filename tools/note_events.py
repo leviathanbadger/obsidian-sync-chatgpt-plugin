@@ -86,29 +86,43 @@ def subscribe(params, remove=False):
         previous = subs.get(sid)
         if not previous and len(subs) >= LIMIT:
             raise ValueError
-        secret = delivery.get("secret")
-        signing_key(secret)
-        ttl = params.get("ttlMs")
-        if ttl is not None and (type(ttl) is not int or ttl < 1000):
+        owner = data["owner"]
+        expected = None if previous is None else (previous.get("instance"), previous.get("renewal", 0))
+    secret = delivery.get("secret")
+    signing_key(secret)
+    ttl = params.get("ttlMs")
+    if ttl is not None and (type(ttl) is not int or ttl < 1000):
+        raise ValueError
+    # Validate access and baseline on the source. Never trust a caller-provided
+    # source cursor. A refresh must not skip edits or discard pending sends.
+    lifetime = min(ttl // 1000, LIFETIME) if ttl else LIFETIME
+    checkpoint = baseline(name, args, lifetime=lifetime)
+    old = previous.get("secret") if previous else None
+    verified = previous.get("verified", 0) if previous else 0
+    if old != secret or verified + 300 <= time.time():
+        post(dict(id=sid, url=url, secret=secret),
+             {"type": "verification", "challenge": secrets.token_urlsafe(32)})
+        verified = time.time()
+    # Never hold the encrypted store's write lock during reader or webhook
+    # I/O. Reload the queue so concurrent deliveries survive a renewal.
+    with store() as data:
+        if data.get("owner") != owner:
             raise ValueError
-        # Validate access and baseline on the source. Never trust a caller-provided
-        # source cursor. A refresh must not skip edits or discard pending sends.
-        lifetime = min(ttl // 1000, LIFETIME) if ttl else LIFETIME
-        checkpoint = baseline(name, args, lifetime=lifetime)
-        sub = previous or dict(id=sid, name=name, url=url, args=args, cursor=checkpoint,
-                               queue=[], gaps=0, delivered=0, failed=0, more=False)
-        old = sub.get("secret")
-        if old != secret or sub.get("verified", 0) + 300 <= time.time():
-            post(dict(id=sid, url=url, secret=secret),
-                 {"type": "verification", "challenge": secrets.token_urlsafe(32)})
-            sub["verified"] = time.time()
-        now = int(time.time())
+        subs = data["subscriptions"]
+        sub = subs.get(sid)
+        actual = None if sub is None else (sub.get("instance"), sub.get("renewal", 0))
+        if actual != expected or (not sub and len(subs) >= LIMIT):
+            raise InvalidFilter("Subscription changed during verification. Check subscriptions before retrying.")
+        if sub is None:
+            sub = dict(id=sid, instance=secrets.token_hex(16), name=name, url=url, args=args,
+                       cursor=checkpoint, queue=[], gaps=0, delivered=0, failed=0, more=False)
+        now = time.time()
         expires = now + lifetime
         if old and old != secret:
             sub.update(previous_secret=old, rotation_until=now + 300)
-        sub.update(secret=secret, expires=expires)
+        sub.update(secret=secret, expires=expires, verified=verified, renewal=sub.get("renewal", 0) + 1)
         subs[sid] = sub
-        return {"id": sid, "refreshBefore": iso(expires), "cursor": None, "truncated": False}
+    return {"id": sid, "refreshBefore": iso(expires), "cursor": None, "truncated": False}
 
 
 def rpc(method, params):
