@@ -126,13 +126,15 @@ function reviewReason(latest: Assessment) {
   // The writer sorts reasons alphabetically, including rules that allowed
   // the operation. Only the latest assessment explains this review.
   return (
-    latest.reasons.find((r) => /^Rule \d+ .* \(Manual\)$/.test(r)) ??
+    latest.reasons.find((r) =>
+      /^(?:File \d+ - )?Rule \d+ .* \(Manual\)$/.test(r),
+    ) ??
     latest.reasons.find((r) => r.endsWith(" default Manual")) ??
     latest.reasons.find(
       (r) =>
         !r.endsWith(" (Automatic)") &&
         !r.endsWith(" default Automatic") &&
-        r !== "Vault mode automatic",
+        !/^(?:File \d+ - )?Vault mode automatic$/.test(r),
     ) ??
     "Human review required"
   );

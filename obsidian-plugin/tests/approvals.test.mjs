@@ -489,8 +489,13 @@ test("Policy summaries distinguish manual defaults, screening and simulation", a
     ["copy copy_task default Manual", false, "copy copy_task default Manual"],
     ["Moderation flagged content", false, "Moderation flagged content"],
     ["Rule 4 edit (Automatic)", true, "Simulation requires review"],
+    ["File 2 - Rule 3 patch (Manual)", false, "File 2 - Rule 3 patch (Manual)"],
   ]) {
-    latest.reasons = ["Rule 1 general (Automatic)", reason];
+    latest.reasons = [
+      "Rule 1 general (Automatic)",
+      "File 2 - Vault mode automatic",
+      reason,
+    ];
     latest.would_auto_approve = auto;
     if (!owner.dialog) owner.open();
     else {
