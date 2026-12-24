@@ -253,6 +253,37 @@ lists which selectors can use an earlier result in a batch.
    retries are safe. Replan with a new key. Approved work cannot be
    cancelled. `approved` still needs the author worker and publication still needs [verification](#verify-and-recover).
 
+### Concurrent planning and retries
+
+`check_edit_conflicts` builds a temporary plan in memory. Multiple checks
+can run together, including while another caller creates a preview or the
+author waits for reader verification. Checks never reserve a proposal ID,
+cache a new baseline or evict discovery snapshots. Discover inputs first
+if later edits may need to relocate a target. A successful check describes
+one point in time. The author still validates the approved edit before saving.
+
+Each vault has one author replica. Pulls, local saves and bidirectional
+uploads exclude checks because Sync can change other files too. Preview
+creation and queue updates serialize changes to the journal. Once an
+upload is `published`, proposals that don't use the unverified note as
+a source or destination can enter the queue. Publication waits for
+verification even for independent notes.
+
+Inspect the MCP error's `data.code` and `data.retryable`. A busy check
+returns a tool error, so no operation conflicts were diagnosed.
+
+| Code | JSON-RPC | Next step |
+| --- | --- | --- |
+| `writer_busy` | `-32041` | Wait at least 2 seconds before retrying the same request. |
+| `sync_pending` | `-32042` | Wait at least 5 seconds and check the blocking proposal's transfer. |
+| `recovery_required` | `-32043` | Stop submissions and ask the operator to reconcile the vault. |
+
+Use `retry_after_seconds` when retryable. `blocking_proposal_id` identifies
+the earlier proposal when known. Never submit that ID to unblock the queue.
+After a failed or timed-out `apply_edits`, check `get_edit_status` for
+your own proposal. Retry only if it is still a `preview` and the blocker has
+cleared. Keep the same proposal ID. Never retry an uncertain publication.
+
 ### Copy a task between existing notes
 
 For a ChatGPT test session, name two disposable notes and their expected

@@ -150,13 +150,13 @@ impl Config {
         Ok(())
     }
 
-    fn pair(&self, note: &Note, policy: ConflictPolicy) -> Result<InputPair> {
+    fn pair(&self, note: &Note, policy: ConflictPolicy, persist: bool) -> Result<InputPair> {
         let (text, id) = self.snapshot(&note.path)?;
         let current = Snapshot::capture(&self.vault, &note.path, &text, &Structure::parse(&text))?;
         let original = if current.revision == note.revision {
             // Even revision-only previews need a baseline for a later rebase.
             let path = self.snapshot_path(&note.path, &current.revision, &id);
-            if !path.try_exists().map_err(|_| "Cannot check snapshot")? {
+            if persist && !path.try_exists().map_err(|_| "Cannot check snapshot")? {
                 self.store_snapshot(&current, path)?;
             }
             None
@@ -164,14 +164,35 @@ impl Config {
             return Err("Strict revision mismatch");
         } else {
             let path = self.snapshot_path(&note.path, &note.revision, &id);
-            let file = File::open(path)
+            let file = File::open(&path)
                 .map_err(|_| "Original snapshot unavailable. Refresh writer list_blocks")?;
+            // A dry run never prunes or extends the lifetime of a baseline.
+            // Eviction can race opening it, but the open file is immutable.
+            if !persist
+                && file
+                    .metadata()
+                    .and_then(|m| m.modified())
+                    .and_then(|t| t.elapsed().map_err(std::io::Error::other))
+                    .map_err(|_| "Invalid snapshot clock")?
+                    >= LIFETIME
+                && !self.pinned_snapshots()?.contains(&path)
+            {
+                return Err("Original snapshot unavailable. Refresh writer list_blocks");
+            }
             Some(serde_json::from_reader(file).map_err(|_| "Invalid original snapshot")?)
         };
         Ok(InputPair { original, current })
     }
 
     pub fn compile(&self, request: Request) -> Result<(Batch, Resolution)> {
+        self.compile_inputs(request, true)
+    }
+
+    pub(crate) fn compile_inputs(
+        &self,
+        request: Request,
+        persist: bool,
+    ) -> Result<(Batch, Resolution)> {
         self.check_workspace()?;
         if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
             return Err("Destination outside operator policy");
@@ -205,11 +226,16 @@ impl Config {
         {
             return Err("Patches disabled by writer policy (allow_patches)");
         }
-        self.prune()?;
-        let dest = self.pair(&request.destination, request.conflict_policy)?;
+        if persist {
+            self.prune()?;
+        }
+        let dest = self.pair(&request.destination, request.conflict_policy, persist)?;
         let mut sources = BTreeMap::new();
         for (alias, note) in &request.sources {
-            sources.insert(alias.clone(), self.pair(note, request.conflict_policy)?);
+            sources.insert(
+                alias.clone(),
+                self.pair(note, request.conflict_policy, persist)?,
+            );
         }
         request.compile(&dest, &sources)
     }

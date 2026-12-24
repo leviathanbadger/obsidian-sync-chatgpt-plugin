@@ -51,7 +51,7 @@ fn updates_of_new_paragraphs_and_tasks_explain_the_original_target_requirement()
                 "op":update,"id":"b","target":{"operation_ref":"a"},"text":"Revised example"
             }]),
         );
-        let conflicts = cfg.conflicts(request.clone());
+        let conflicts = cfg.conflicts(request.clone()).unwrap();
         assert_eq!(conflicts.len(), 1);
         let conflict = &conflicts[0];
         assert_eq!(conflict.operation_id.as_deref(), Some("b"));

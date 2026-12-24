@@ -10,6 +10,50 @@ pub struct Conflict {
     pub next_step: String,
 }
 
+#[derive(Debug)]
+pub struct SubmissionError {
+    pub reason: &'static str,
+    pub(super) blocker: Option<String>,
+}
+
+impl From<&'static str> for SubmissionError {
+    fn from(reason: &'static str) -> Self {
+        Self {
+            reason,
+            blocker: None,
+        }
+    }
+}
+
+impl SubmissionError {
+    pub fn into_rpc(self) -> rmcp::ErrorData {
+        use rmcp::model::ErrorCode;
+        let issue = Conflict::new(None, self.reason);
+        let (code, delay) = match issue.code.as_str() {
+            "writer_busy" => (ErrorCode(-32041), Some(2)),
+            "sync_pending" => (ErrorCode(-32042), Some(5)),
+            "recovery_required" => (ErrorCode(-32043), None),
+            _ => {
+                return rmcp::ErrorData::invalid_params(
+                    self.reason,
+                    Some(serde_json::json!(issue)),
+                );
+            }
+        };
+        let mut data = serde_json::json!(issue);
+        data["retryable"] = delay.is_some().into();
+        let mut message = format!("{}: {}. {}", issue.code, self.reason, issue.next_step);
+        if let Some(seconds) = delay {
+            data["retry_after_seconds"] = seconds.into();
+            message.push_str(&format!(". Retry after {seconds}s"));
+        }
+        if let Some(id) = self.blocker {
+            data["blocking_proposal_id"] = id.into();
+        }
+        rmcp::ErrorData::new(code, message, Some(data))
+    }
+}
+
 impl Conflict {
     pub(super) fn skipped(preview: &Preview) -> Vec<Self> {
         preview
@@ -46,9 +90,17 @@ impl Conflict {
                 "key_reused",
                 "Check the original receipt before choosing a new key",
             ),
+            "Writer busy" => (
+                "writer_busy",
+                "Wait and retry the same request. For apply_edits check get_edit_status first and retry only a preview",
+            ),
+            "Resolve pending Headless Sync first" => (
+                "sync_pending",
+                "Wait for verification of the blocking proposal. Check get_edit_status and retry only the original preview",
+            ),
             "Reconcile interrupted save first"
             | "Reconcile Sync divergence first"
-            | "Resolve pending Headless Sync first" => (
+            | "Reconcile uncertain Headless Sync first" => (
                 "recovery_required",
                 "Stop submitting edits and request local reconciliation",
             ),
@@ -88,21 +140,22 @@ impl Conflict {
     }
 
     pub fn error(reason: &'static str) -> rmcp::ErrorData {
-        rmcp::ErrorData::invalid_params(reason, Some(serde_json::json!(Self::new(None, reason))))
+        SubmissionError::from(reason).into_rpc()
     }
 }
 
 impl Config {
     /// Dry-run the same compiler with best-effort isolation, without issuing
     /// a proposal or changing the requested transaction's failure policy.
-    pub fn conflicts(&self, mut request: Request) -> Vec<Conflict> {
+    pub fn conflicts(&self, mut request: Request) -> Result<Vec<Conflict>> {
+        // Contention is a tool failure. No operations were checked.
+        let _guard = self.read_replica()?;
         let check = || -> Result<Vec<Conflict>> {
-            let _guard = self.lock()?;
             request.validate()?;
             request.failure_policy = Policy::BestEffort;
-            let (batch, _) = self.compile(request)?;
+            let (batch, _) = self.compile_inputs(request, false)?;
             Ok(Conflict::skipped(&self.plan(&batch)?.preview))
         };
-        check().unwrap_or_else(|reason| vec![Conflict::new(None, reason)])
+        Ok(check().unwrap_or_else(|reason| vec![Conflict::new(None, reason)]))
     }
 }

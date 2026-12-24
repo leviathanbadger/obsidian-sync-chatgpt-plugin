@@ -56,7 +56,7 @@ fn diagnose_reports_both_sides_and_does_not_issue_a_receipt() {
         *id = "duplicate".into()
     }
     r.operations.push(op);
-    let errors = cfg.conflicts(r);
+    let errors = cfg.conflicts(r).unwrap();
     assert_eq!(errors.len(), 2);
     assert!(
         errors

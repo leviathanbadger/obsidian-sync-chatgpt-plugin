@@ -117,7 +117,7 @@ impl Config {
             return Err("Wrong vault");
         }
         self.check_workspace()?;
-        let _lock = self.lock()?;
+        let _lock = self.read_replica()?;
         let templates = self.templates()?;
         Ok(PolicyReport {
             vault: query.vault,

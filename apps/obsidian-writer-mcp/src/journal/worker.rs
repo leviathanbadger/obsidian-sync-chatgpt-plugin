@@ -25,6 +25,7 @@ impl Config {
         {
             return Ok(false);
         }
+        let _replica = self.change_replica()?;
         if sync {
             execute(Phase::Pull)?;
         }

@@ -50,6 +50,9 @@ fn stdio_client_can_queue_but_cannot_approve() {
             notices.push(message["params"]["uri"].clone());
         };
         assert_eq!(response["id"], id);
+        if id == 3030 || id == 3031 {
+            return response["error"].clone();
+        }
         assert!(
             response["error"].is_null() && response["result"]["isError"] != true,
             "{response}"
@@ -145,6 +148,26 @@ fn stdio_client_can_queue_but_cannot_approve() {
     args["destination"]["revision"] = dest["revision"].clone();
     args["operations"][0]["target"]["block_ref"] = first_ref(&src, "task");
     args["operations"][0]["destination"]["block_ref"] = first_ref(&dest, "list");
+    // Hold the author locks from another process. An unavailable dry run
+    // must not masquerade as an operation conflict or bad input.
+    for (id, lock, name) in [
+        (3030, "replica.lock", "check_edit_conflicts"),
+        (3031, "writer.lock", "preview_edits"),
+    ] {
+        let guard = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(state.join(lock))
+            .unwrap();
+        guard.try_lock().unwrap();
+        let error = call(id, "tools/call", json!({"name":name,"arguments":args}));
+        assert_eq!(error["code"], -32041, "{error}");
+        assert_eq!(error["data"]["code"], "writer_busy");
+        assert_eq!(error["data"]["retry_after_seconds"], 2);
+        assert_eq!(error["data"]["retryable"], true);
+    }
     let checked = call(
         303,
         "tools/call",

@@ -1,5 +1,5 @@
 //! Only the operator container can run the Headless client. All CLI
-//! commands and journal transitions are serialized with the same lock.
+//! Pulls and uploads may change any note. Verification only observes.
 use super::*;
 use std::process::{Command, Stdio};
 
@@ -123,6 +123,7 @@ impl Config {
         }
         let _guard = self.lock()?;
         self.check_pending()?;
+        let _replica = self.change_replica()?;
         run(Phase::Pull, self.exclude_templates)?;
         self.reassess_pending()
     }
@@ -133,8 +134,26 @@ impl Config {
         if !self.headless {
             return Err("Headless writes disabled");
         }
-        let _guard = self.lock()?;
-        let mut record = self.lookup(id)?;
+        self.verify_with(id, accept, |since, path, revision| {
+            execute(
+                Phase::Verify(since),
+                self.exclude_templates,
+                Some((path, revision)),
+            )
+        })
+    }
+
+    fn verify_with(
+        &self,
+        id: &str,
+        accept: Option<&str>,
+        verify: impl FnOnce(u64, &str, &str) -> Result<()>,
+    ) -> Result<Receipt> {
+        // Only verification can clear an outstanding transfer. Serialize
+        // observers separately so the network round trip never stalls planning.
+        let _observer = self.lock_file("verification.lock")?;
+        let guard = self.lock()?;
+        let record = self.lookup(id)?;
         if record.receipt.status != Status::SavedLocally {
             return Err("Resolve local recovery first");
         }
@@ -153,18 +172,26 @@ impl Config {
                 "Author and independently pulled revisions do not agree with the selected revision",
             );
         }
-        execute(
-            Phase::Verify(since),
-            self.exclude_templates,
-            Some((&record.batch.destination.path, expected)),
-        )?;
-        record.receipt.transfer = Some(if accept.is_some() {
+        drop(guard);
+        verify(since, &record.batch.destination.path, expected)?;
+        let _guard = self.lock()?;
+        let mut current = self.lookup(id)?;
+        if current.receipt.status != Status::SavedLocally
+            || current.receipt.transfer != Some(transfer)
+            || current.batch.destination.path != record.batch.destination.path
+            || current.receipt.preview.after_revision != record.receipt.preview.after_revision
+            || content_revision(&self.checked_destination(&current)?.0) != expected
+        {
+            return Err("Author changed during verification. Check get_edit_status");
+        }
+        self.versions(&current)?;
+        current.receipt.transfer = Some(if accept.is_some() {
             Transfer::Reconciled { at: now()? }
         } else {
             Transfer::Verified { at: now()? }
         });
-        self.save(&record)?;
-        Ok(record.receipt)
+        self.save(&current)?;
+        Ok(current.receipt)
     }
 }
 
@@ -172,6 +199,148 @@ impl Config {
 mod tests {
     use super::*;
     use crate::tests::{fixture, request};
+
+    fn proposal(cfg: &Config, path: &str, key: &str) -> Request {
+        serde_json::from_value(serde_json::json!({
+            "vault":"sample","idempotency_key":key,
+            "destination":{"path":path, "revision":cfg.revision(path).unwrap()},
+            "operations":[{"op":"add_tag","id":"tag","tag":key}]
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn independent_submission_during_verification_cannot_publish_early() {
+        let (_base, mut cfg) = fixture();
+        cfg.destinations.insert("Source.md".into());
+        let id = cfg
+            .preview(proposal(&cfg, "Source.md", "original"))
+            .unwrap()
+            .proposal_id;
+        cfg.submit(&id).unwrap();
+        let other = proposal(&cfg, "List.md", "other");
+        cfg.review_inner(
+            &id,
+            |_, _| Ok(true),
+            true,
+            |_| {
+                // Both the pull and the bidirectional publish can change any file.
+                assert!(matches!(cfg.conflicts(other.clone()), Err("Writer busy")));
+                Ok(())
+            },
+        )
+        .unwrap();
+
+        let mut blocked = Vec::new();
+        let receipt = cfg
+            .verify_with(&id, None, |_, _, _| {
+                assert!(cfg.conflicts(other.clone())?.is_empty());
+                let independent = cfg.preview(other)?.proposal_id;
+                assert_eq!(
+                    cfg.submit(&independent).unwrap().status,
+                    Status::AwaitingApproval
+                );
+                assert!(
+                    cfg.review_inner(&independent, |_, _| Ok(true), true, |_| panic!())
+                        .is_err()
+                );
+                assert!(matches!(
+                    cfg.verify_with(&id, None, |_, _, _| panic!()),
+                    Err("Writer busy")
+                ));
+                for batch in [proposal(&cfg, "Source.md", "same"), request(&cfg)] {
+                    let next = cfg.preview(batch)?.proposal_id;
+                    let error = cfg.submit(&next).err().unwrap().into_rpc();
+                    assert_eq!(error.code.0, -32042);
+                    let data = error.data.unwrap();
+                    assert_eq!(data["code"], "sync_pending");
+                    assert_eq!(data["blocking_proposal_id"], id);
+                    assert_eq!(data["retryable"], true);
+                    assert_eq!(data["retry_after_seconds"], 5);
+                    assert_eq!(cfg.status(&next)?.status, Status::Preview);
+                    blocked.push(next);
+                }
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(receipt.transfer, Some(Transfer::Verified { .. })));
+        for next in blocked {
+            assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
+        }
+    }
+
+    #[test]
+    fn changed_local_file_invalidates_verification_in_flight() {
+        let (_base, cfg) = fixture();
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        cfg.submit(&id).unwrap();
+        cfg.review_inner(&id, |_, _| Ok(true), true, |_| Ok(()))
+            .unwrap();
+        assert!(
+            cfg.verify_with(&id, None, |_, path, _| {
+                std::fs::write(cfg.root.join(path), "Different").unwrap();
+                Ok(())
+            })
+            .is_err()
+        );
+        assert!(matches!(
+            cfg.status(&id).unwrap().transfer,
+            Some(Transfer::Published { .. })
+        ));
+        assert!(cfg.check_pending().is_err());
+    }
+
+    #[test]
+    fn uncertain_upload_blocks_even_unrelated_submissions_without_a_retry_hint() {
+        let (_base, mut cfg) = fixture();
+        cfg.destinations.insert("Source.md".into());
+        let id = cfg
+            .preview(proposal(&cfg, "Source.md", "original"))
+            .unwrap()
+            .proposal_id;
+        cfg.submit(&id).unwrap();
+        cfg.review_inner(
+            &id,
+            |_, _| Ok(true),
+            true,
+            |phase| match phase {
+                Phase::Publish => Err("simulated failure"),
+                _ => Ok(()),
+            },
+        )
+        .unwrap();
+        let next = cfg
+            .preview(proposal(&cfg, "List.md", "other"))
+            .unwrap()
+            .proposal_id;
+        let error = cfg.submit(&next).err().unwrap().into_rpc();
+        assert_eq!(error.code.0, -32043);
+        let data = error.data.unwrap();
+        assert_eq!(data["blocking_proposal_id"], id);
+        assert_eq!(data["code"], "recovery_required");
+        assert_eq!(data["retryable"], false);
+        assert!(data.get("retry_after_seconds").is_none());
+    }
+
+    #[test]
+    fn dry_runs_share_replica_without_writing_snapshots_or_locking_the_journal() {
+        let (_base, cfg) = fixture();
+        let batch = proposal(&cfg, "List.md", "check");
+        let _journal = cfg.lock().unwrap();
+        let _reader = cfg.read_replica().unwrap();
+        assert!(matches!(cfg.change_replica(), Err("Writer busy")));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(|| assert!(cfg.conflicts(batch.clone()).unwrap().is_empty()));
+            }
+        });
+        assert!(!cfg.state.read_dir().unwrap().any(|e| {
+            e.unwrap()
+                .path()
+                .extension()
+                .is_some_and(|ext| ext == "json")
+        }));
+    }
 
     #[test]
     fn only_reviewed_batches_attempt_one_preflight_and_one_publication() {

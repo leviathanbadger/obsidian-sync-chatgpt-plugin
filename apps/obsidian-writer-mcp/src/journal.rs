@@ -18,7 +18,8 @@ mod recovery;
 mod sync;
 mod undo;
 use crate::workspace::{Config, Identity, read};
-pub use conflict::Conflict;
+pub use conflict::{Conflict, SubmissionError};
+type Submission<T> = std::result::Result<T, SubmissionError>;
 use obsidian_edits::{
     Batch, Preview, Result,
     request::{ConflictPolicy, Request, Resolution},
@@ -147,6 +148,20 @@ impl Config {
     }
 
     fn lock_file(&self, name: &str) -> Result<File> {
+        self.acquire(name, false)
+    }
+
+    // Dry runs neither mutate the replica nor need the journal writer lock.
+    // The author always takes the journal lock before exclusive replica access.
+    pub(crate) fn read_replica(&self) -> Result<File> {
+        self.acquire("replica.lock", true)
+    }
+
+    fn change_replica(&self) -> Result<File> {
+        self.lock_file("replica.lock")
+    }
+
+    fn acquire(&self, name: &str, shared: bool) -> Result<File> {
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -154,7 +169,15 @@ impl Config {
             .write(true)
             .open(self.state.join(name))
             .map_err(|_| "Cannot open private journal")?;
-        file.try_lock().map_err(|_| "Writer busy")?;
+        let lock = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        lock.map_err(|e| match e {
+            std::fs::TryLockError::WouldBlock => "Writer busy",
+            std::fs::TryLockError::Error(_) => "Cannot lock private journal",
+        })?;
         Ok(file)
     }
 
@@ -399,35 +422,37 @@ impl Config {
         Ok(record.receipt)
     }
 
-    pub fn submit(&self, id: &str) -> Result<Receipt> {
+    pub fn submit(&self, id: &str) -> Submission<Receipt> {
         self.submit_with(id, |job| media::send(self, job))
     }
 
-    fn check_submission(&self, record: &Record) -> Result<Vec<queue::Summary>> {
+    fn check_submission(&self, record: &Record) -> Submission<Vec<queue::Summary>> {
         let id = &record.receipt.proposal_id;
         if self.tunnel_session && record.receipt.origin.is_some() {
-            return Err("Only a local planner may submit a recovery proposal");
+            return Err("Only a local planner may submit a recovery proposal".into());
         }
         if record.receipt.resolution.rebased
             && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
         {
-            return Err("Rebased preview only. Refresh list_blocks and submit a new preview");
+            return Err(
+                "Rebased preview only. Refresh list_blocks and submit a new preview".into(),
+            );
         }
         if !(self.allow_offline_writes || self.headless) {
-            return Err("Preview-only policy");
+            return Err("Preview-only policy".into());
         }
         // The new preview and the supersession are separate durable
         // records. A crash between them must leave the child unqueueable.
         if let Some(Origin::Rebase { proposal_id }) = &record.receipt.origin {
             let parent = self.lookup(proposal_id)?.receipt;
             if parent.status != Status::Superseded || parent.superseded_by.as_deref() != Some(id) {
-                return Err("Incomplete rebase. Retry rebase_edits with the original key");
+                return Err("Incomplete rebase. Retry rebase_edits with the original key".into());
             }
         }
-        self.check_pending()?;
+        self.check_blocker(Some(record))?;
         let pending = self.queued()?;
         if pending.len() >= self.approval.max_pending {
-            return Err("Approval queue full. Review or deny pending edits");
+            return Err("Approval queue full. Review or deny pending edits".into());
         }
         Ok(pending)
     }
@@ -436,7 +461,7 @@ impl Config {
         &self,
         id: &str,
         mut send: impl FnMut(obsidian_review::Request) -> std::io::Result<Vec<obsidian_review::Outcome>>,
-    ) -> Result<Receipt> {
+    ) -> Submission<Receipt> {
         let mut guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if record.receipt.status != Status::Preview {
@@ -479,7 +504,7 @@ impl Config {
             }
         }
         if !media::complete(&record.receipt.media_review) {
-            return Err("Incomplete media review");
+            return Err("Incomplete media review".into());
         }
         let at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -508,14 +533,40 @@ impl Config {
     }
 
     fn check_pending(&self) -> Result<()> {
-        self.each_record(|record| match record.receipt.status {
-            _ if record.receipt.transfer.is_some_and(Transfer::outstanding) => {
-                Err("Resolve pending Headless Sync first")
-            }
-            _ if record.receipt.diverged() => Err("Reconcile Sync divergence first"),
-            Status::RecoveryRequired => Err("Reconcile interrupted save first"),
-            _ => Ok(()),
+        self.check_blocker(None).map_err(|e| e.reason)
+    }
+
+    // Publication and refresh always wait for the entire vault. Queueing
+    // may proceed during verification only for independent inputs. Check
+    // identities too, so aliases of the same file cannot bypass the gate.
+    fn check_blocker(&self, candidate: Option<&Record>) -> Submission<()> {
+        let mut blocker = None;
+        self.each_record(|record| {
+            let receipt = record.receipt;
+            let path = &record.batch.destination.path;
+            let reason = match receipt.transfer {
+                _ if receipt.status == Status::RecoveryRequired => {
+                    "Reconcile interrupted save first"
+                }
+                _ if receipt.diverged() => "Reconcile Sync divergence first",
+                Some(Transfer::Uncertain { .. }) => "Reconcile uncertain Headless Sync first",
+                Some(Transfer::Published { .. }) => {
+                    if candidate.is_some_and(|next| {
+                        !next.identities.contains_key(path)
+                            && record.identities.get(path).is_some_and(|identity| {
+                                !next.identities.values().any(|id| id == identity)
+                            })
+                    }) {
+                        return Ok(());
+                    }
+                    "Resolve pending Headless Sync first"
+                }
+                _ => return Ok(()),
+            };
+            blocker = Some(receipt.proposal_id);
+            Err(reason)
         })
+        .map_err(|reason| SubmissionError { reason, blocker })
     }
 
     pub fn review(
@@ -577,6 +628,7 @@ impl Config {
             return Err("Proposal changed or conflicted. Inspect the current preview");
         }
         self.check_pending()?;
+        let _replica = self.change_replica()?;
         if sync {
             execute(Phase::Pull)?;
         }
