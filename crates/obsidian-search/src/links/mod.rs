@@ -2,7 +2,9 @@
 //! the publication lock, then publish alongside the corresponding text.
 mod resolve;
 mod view;
-pub use view::{LinkItem, LinkPage, Neighbor, Neighborhood, Resolution, View};
+pub use view::{
+    Attachment, AttachmentReference, LinkItem, LinkPage, Neighbor, Neighborhood, Resolution, View,
+};
 
 use crate::FileId;
 use obsidian_markdown::Structure;
@@ -71,7 +73,9 @@ fn external_label(structure: &Structure, index: usize) -> Option<usize> {
 
 #[derive(Default)]
 pub(crate) struct Graph {
-    pub(crate) attachments: BTreeSet<String>,
+    pub(crate) attachments: BTreeMap<String, obsidian_vaults::FileStamp>,
+    ambiguous: BTreeSet<Path>,
+    crowded: BTreeSet<String>,
     names: Names,
     notes: BTreeMap<Path, Note>,
     incoming: BTreeMap<Path, Vec<(Path, usize)>>,
@@ -80,7 +84,7 @@ pub(crate) struct Graph {
 impl Graph {
     pub fn build(
         notes: impl Iterator<Item = (Arc<FileId>, Arc<Structure>)>,
-        attachments: BTreeSet<String>,
+        attachments: BTreeMap<String, obsidian_vaults::FileStamp>,
     ) -> Self {
         let mut graph = Self {
             attachments,
@@ -101,7 +105,7 @@ impl Graph {
         for (path, note) in &graph.notes {
             graph.names.add(path, Some(&note.structure));
         }
-        for path in &graph.attachments {
+        for path in graph.attachments.keys() {
             graph.names.add(&Path::from(path.as_str()), None);
         }
         // Stable order for backlinks, including repeated mentions.
@@ -144,6 +148,18 @@ impl Graph {
                 } else if matches!(destination.choice, Choice::Inline) || raw.target.contains('?') {
                     edits.push(ExcerptEdit::hide(raw.source.clone()));
                 }
+                if let Choice::Many(paths) = &destination.choice {
+                    graph.ambiguous.extend(paths.iter().cloned());
+                    // Resolution intentionally caps candidate lists. Do not label
+                    // the remaining same-name attachments as unused.
+                    if paths.len() > resolve::MAX_CHOICES {
+                        let name = resolve::fold(paths[0].rsplit('/').next().unwrap());
+                        graph
+                            .crowded
+                            .insert(name.trim_end_matches(".md").to_owned());
+                        graph.crowded.insert(name);
+                    }
+                }
                 if let Choice::One(to) = &destination.choice {
                     graph
                         .incoming
@@ -171,7 +187,7 @@ fn references_share_resolution_but_keep_distinct_backlinks() {
     let note = Arc::new(Structure::parse(
         "[one][ref] and [two][ref]\n\n[ref]: A.md#Title",
     ));
-    let graph = Graph::build(std::iter::once((id, note)), BTreeSet::new());
+    let graph = Graph::build(std::iter::once((id, note)), BTreeMap::new());
     let edges = &graph.notes["A.md"].edges;
     assert!(Arc::ptr_eq(&edges[0].destination, &edges[1].destination));
     assert_ne!(edges[0].link, edges[1].link);

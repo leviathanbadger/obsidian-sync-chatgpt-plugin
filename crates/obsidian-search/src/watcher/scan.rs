@@ -56,19 +56,18 @@ impl Watcher {
             .count();
         // An unchanged file count with no additions or edits also rules
         // out deletions. Avoid another pass over all paths on idle polls.
-        let (cached_revision, attachments_changed) = {
+        let (cached_revision, attachments_changed, paths_changed) = {
             let state = self.state.read().unwrap();
             let cached = state
                 .status
                 .get(name)
                 .filter(|last| changes.is_empty() && last.eligible_files == eligible)
                 .map(|last| last.revision.clone());
-            let attachments_changed = state
-                .index
-                .graphs
-                .get(name)
-                .is_none_or(|g| g.attachments != snapshot.attachments);
-            (cached, attachments_changed)
+            let graph = state.index.graphs.get(name);
+            let attachments_changed = graph.is_none_or(|g| g.attachments != snapshot.attachments);
+            let paths_changed = attachments_changed
+                && graph.is_none_or(|g| !g.attachments.keys().eq(snapshot.attachments.keys()));
+            (cached, attachments_changed, paths_changed)
         };
         let mut removed = Vec::new();
         let revision = cached_revision.unwrap_or_else(|| {
@@ -90,7 +89,8 @@ impl Watcher {
             || attachments_changed;
         // Only the watcher changes the document set. Concurrent caption
         // updates cannot affect link resolution.
-        let graph = if notes_changed || attachments_changed {
+        let mut attachments = snapshot.attachments;
+        let graph = if notes_changed || paths_changed {
             let mut notes: HashMap<_, _> = self
                 .state
                 .read()
@@ -110,7 +110,7 @@ impl Watcher {
             }
             Some(crate::links::Graph::build(
                 notes.into_iter(),
-                snapshot.attachments,
+                std::mem::take(&mut attachments),
             ))
         } else {
             None
@@ -136,6 +136,13 @@ impl Watcher {
                     journal.stage(index, id);
                 }
             }
+        }
+        if attachments_changed && graph.is_none() {
+            // A binary replacement changes inventory cursors but not link resolution.
+            std::mem::swap(
+                &mut state.index.graphs.get_mut(name).unwrap().attachments,
+                &mut attachments,
+            );
         }
         let retired = graph.and_then(|g| state.index.graphs.insert(name.to_owned(), g));
         for (id, modified) in touched {

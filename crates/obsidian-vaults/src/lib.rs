@@ -13,5 +13,8 @@ pub use error::VaultError;
 pub use note::{FileId, NoteInfo, content_revision};
 pub use obsidian_fs::visible_path;
 pub use path::LinkPath;
-pub use vault::{Entry, FileStamp, MAX_IMAGE_BYTES, Snapshot, Vault, image_type, is_markdown};
+pub use vault::{
+    AttachmentDigest, Entry, FileStamp, MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, Snapshot, Vault,
+    image_type, is_markdown,
+};
 pub use vaults::{MountedVaults, Vaults};

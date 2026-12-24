@@ -163,6 +163,64 @@ fn failure_reason(code: &str) -> &'static str {
     }
 }
 
+impl WatchedIndex {
+    /// Look only at current note embeds. Never reuse captions from a
+    /// different vault, comment, remote URL or different image bytes.
+    pub fn attachment_analysis(
+        &self,
+        vault: &str,
+        path: &str,
+        sha256: &str,
+    ) -> Result<crate::ImageReport<String>, &'static str> {
+        let state = self.state.read().map_err(|_| "Search index unavailable")?;
+        let status = state.status.get(vault).ok_or("Unknown vault")?;
+        let mut result = crate::ImageReport {
+            metadata: None,
+            description: None,
+            status: if status.image_analysis {
+                DescriptionStatus::NotIndexed
+            } else {
+                DescriptionStatus::Disabled
+            },
+            reason: None,
+            retryable: false,
+        };
+        for ((file, i), job) in &state.images.jobs {
+            if file.vault != vault || !matches!(&job.source,Source::Local(p,_) if p==path) {
+                continue;
+            }
+            let Some(doc) = state.index.docs.get(file) else {
+                continue;
+            };
+            if doc
+                .metadata
+                .structure
+                .as_ref()
+                .is_none_or(|s| *i >= s.images.len())
+            {
+                continue;
+            }
+            let report = state.image_description(file, &doc.metadata.revision, *i)?;
+            if report.metadata.as_ref().is_some_and(|m| m.sha256 != sha256)
+                || (report.description.is_some() && report.metadata.is_none())
+            {
+                continue;
+            }
+            result = crate::ImageReport {
+                metadata: report.metadata,
+                status: report.status,
+                reason: report.reason,
+                retryable: report.retryable,
+                description: report.description.map(str::to_owned),
+            };
+            if result.description.is_some() {
+                break;
+            }
+        }
+        Ok(result)
+    }
+}
+
 impl State {
     pub(super) fn image_description(
         &self,
@@ -833,6 +891,21 @@ mod tests {
             640
         );
         assert_eq!(lookup(text, 1), (DescriptionStatus::Failed, None));
+        let search = WatchedIndex {
+            state: state.clone(),
+            _lifetime: Arc::new(Worker(mpsc::sync_channel(1).0)),
+        };
+        let attachment = |sha: &str| {
+            search
+                .attachment_analysis("One", "art.png", sha)
+                .unwrap()
+                .description
+        };
+        assert_eq!(
+            attachment(&"a".repeat(64)).as_deref(),
+            Some("Blue sailboat in a harbor")
+        );
+        assert!(attachment(&"b".repeat(64)).is_none());
         // Editing prose must not clear captions or bypass a failed image's
         // retry delay. The same embeds now appear one line later.
         let edited = format!("Preface\n{text}");

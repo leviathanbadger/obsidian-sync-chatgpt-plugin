@@ -45,13 +45,44 @@ pub struct FileStamp {
     identity: (u64, u64),
 }
 
+impl FileStamp {
+    fn new(meta: &cap_std::fs::Metadata, modified: SystemTime) -> Self {
+        Self {
+            modified,
+            size: meta.len(),
+            #[cfg(unix)]
+            identity: {
+                use cap_std::fs::MetadataExt;
+                (meta.dev(), meta.ino())
+            },
+        }
+    }
+    pub fn size_bytes(self) -> u64 {
+        self.size
+    }
+    fn matches(&self, meta: &cap_std::fs::Metadata) -> bool {
+        regular_file(meta)
+            && meta
+                .modified()
+                .is_ok_and(|t| *self == Self::new(meta, t.into_std()))
+    }
+}
+
+/// Bound per-file I/O even for sparse files on desktop mounts.
+pub const MAX_ATTACHMENT_BYTES: u64 = 64 * 1024 * 1024;
+pub struct AttachmentDigest {
+    pub sha256: String,
+    /// Requested only for raster metadata. Never serialized to MCP.
+    pub image: Option<Vec<u8>>,
+}
+
 /// Visible, size-eligible candidates plus any incomplete directory walks or stats.
 #[derive(Default)]
 pub struct Snapshot {
     pub files: Vec<(String, FileStamp)>,
     pub images: std::collections::BTreeMap<String, FileStamp>,
-    /// Names only. Link resolution never opens attachment contents.
-    pub attachments: std::collections::BTreeSet<String>,
+    /// Metadata only. Link resolution never opens attachment contents.
+    pub attachments: std::collections::BTreeMap<String, FileStamp>,
     pub failures: usize,
 }
 
@@ -185,25 +216,17 @@ impl Vault {
                 if !regular_file(&meta) {
                     return;
                 }
-                if !is_markdown(&entry.path) {
-                    snapshot.attachments.insert(entry.path.clone());
-                }
-                if meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
-                    return;
-                }
                 let Ok(modified) = meta.modified() else {
                     snapshot.failures += 1;
                     return;
                 };
-                let stamp = FileStamp {
-                    modified: modified.into_std(),
-                    size: meta.len(),
-                    #[cfg(unix)]
-                    identity: {
-                        use cap_std::fs::MetadataExt;
-                        (meta.dev(), meta.ino())
-                    },
-                };
+                let stamp = FileStamp::new(&meta, modified.into_std());
+                if !is_markdown(&entry.path) {
+                    snapshot.attachments.insert(entry.path.clone(), stamp);
+                }
+                if meta.len() > if image { MAX_IMAGE_BYTES } else { MAX_BYTES } {
+                    return;
+                }
                 if image {
                     snapshot.images.insert(entry.path, stamp);
                 } else {
@@ -215,6 +238,48 @@ impl Vault {
             }
         }
         snapshot
+    }
+
+    /// Only hash the exact visible non-note observed by the index. Open each
+    /// component without following links, then check the handle again after I/O.
+    pub fn attachment_digest(
+        &self,
+        path: &str,
+        stamp: FileStamp,
+        inspect_image: bool,
+    ) -> Result<AttachmentDigest, VaultError> {
+        use sha2::{Digest, Sha256};
+        if !visible_path(path) || is_markdown(path) || stamp.size > MAX_ATTACHMENT_BYTES {
+            return Err(VaultError::InvalidPath);
+        }
+        let (parent, name) = path.rsplit_once('/').unwrap_or(("", path));
+        let dir = self.directory(parent)?;
+        let (mut file, meta) = obsidian_fs::open_file(&dir, name)?;
+        if !stamp.matches(&meta) {
+            return Err(VaultError::Inaccessible);
+        }
+        let mut hash = Sha256::new();
+        let mut image =
+            (inspect_image && stamp.size <= MAX_IMAGE_BYTES && image_type(path).is_some())
+                .then(|| Vec::with_capacity(stamp.size as usize));
+        let mut remaining = stamp.size;
+        let mut buffer = vec![0; 64 * 1024];
+        while remaining > 0 {
+            let len = remaining.min(buffer.len() as u64) as usize;
+            file.read_exact(&mut buffer[..len])?;
+            hash.update(&buffer[..len]);
+            if let Some(bytes) = &mut image {
+                bytes.extend_from_slice(&buffer[..len]);
+            }
+            remaining -= len as u64;
+        }
+        if !stamp.matches(&file.metadata()?) || !stamp.matches(&dir.symlink_metadata(name)?) {
+            return Err(VaultError::Inaccessible);
+        }
+        Ok(AttachmentDigest {
+            sha256: hash.finalize().iter().map(|b| format!("{b:02x}")).collect(),
+            image,
+        })
     }
 
     pub fn read_image_bytes(&self, path: &str) -> Result<Vec<u8>, VaultError> {

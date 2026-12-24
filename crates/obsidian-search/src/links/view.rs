@@ -94,6 +94,25 @@ pub struct Neighborhood {
     pub more_neighbors: bool,
 }
 
+pub struct Attachment<'a> {
+    pub path: &'a str,
+    pub stamp: obsidian_vaults::FileStamp,
+    pub reference_count: usize,
+    pub ambiguous: bool,
+    pub first_source: Option<&'a str>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AttachmentReference {
+    #[serde(flatten)]
+    pub link: LinkItem,
+    /// Zero-based UTF-8 byte offsets in the pinned source, end exclusive.
+    pub start_byte: usize,
+    pub end_byte: usize,
+    /// Most specific containing structural selector for list_blocks/read_section.
+    pub block_ref: Option<String>,
+}
+
 pub struct View<'a> {
     index: &'a Index,
     graph: &'a Graph,
@@ -225,6 +244,98 @@ impl<'a> View<'a> {
         }
     }
 
+    pub fn attachments(&self) -> impl Iterator<Item = Attachment<'a>> + '_ {
+        self.graph
+            .attachments
+            .iter()
+            .map(|(path, stamp)| self.attachment_entry(path, *stamp))
+    }
+
+    pub fn attachment(&self, path: &str) -> Result<Attachment<'a>, &'static str> {
+        let (path, stamp) = self
+            .graph
+            .attachments
+            .get_key_value(path)
+            .ok_or("Expected an exact visible non-Markdown attachment path")?;
+        Ok(self.attachment_entry(path, *stamp))
+    }
+
+    fn attachment_entry(&self, path: &'a str, stamp: obsidian_vaults::FileStamp) -> Attachment<'a> {
+        let incoming = self.graph.incoming.get(path);
+        let ambiguous = self.graph.ambiguous.contains(path)
+            || (!self.graph.crowded.is_empty()
+                && self
+                    .graph
+                    .crowded
+                    .contains(&super::resolve::fold(path.rsplit('/').next().unwrap())));
+        Attachment {
+            path,
+            stamp,
+            reference_count: incoming.map_or(0, Vec::len),
+            ambiguous,
+            first_source: incoming
+                .and_then(|v| v.first())
+                .map(|(path, _)| path.as_ref()),
+        }
+    }
+
+    pub fn attachment_references(
+        &self,
+        path: &str,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<AttachmentReference>, &'static str> {
+        self.attachment(path)?;
+        if !(1..=50).contains(&limit) {
+            return Err("Use a limit between 1 and 50");
+        }
+        let incoming = self.graph.incoming.get(path).map_or(&[][..], Vec::as_slice);
+        let mut result = Vec::new();
+        let mut bytes = 0;
+        let mut catalog = None;
+        let mut last = None;
+        for (from, i) in incoming.iter().skip(offset).take(limit) {
+            let note = &self.graph.notes[from];
+            let edge = &note.edges[*i];
+            let raw = &note.structure.links[edge.link];
+            if last != Some(from) {
+                let doc = self.document(note);
+                catalog = Some(note.structure.catalog(
+                    &doc.text,
+                    &note.id.vault,
+                    from,
+                    &doc.metadata.revision,
+                ));
+                last = Some(from);
+            }
+            let catalog = catalog.as_ref().unwrap();
+            let block_ref = catalog
+                .entries
+                .iter()
+                .filter(|b| b.lines.start <= raw.lines.start && b.lines.end >= raw.lines.end)
+                .min_by_key(|b| (b.lines.end - b.lines.start, std::cmp::Reverse(b.kind)))
+                .map(|b| catalog.reference(b.kind, b.lines.start));
+            let row = AttachmentReference {
+                link: self.item(note, edge),
+                start_byte: raw.source.start,
+                end_byte: raw.source.end,
+                block_ref,
+            };
+            bytes += serde_json::to_vec(&row)
+                .map_err(|_| "Cannot encode reference")?
+                .len()
+                + 1;
+            if bytes > PAGE_BYTES {
+                break;
+            }
+            result.push(row);
+        }
+        if offset < incoming.len() && result.is_empty() {
+            return Err("Reference exceeds page size limit");
+        }
+        Ok(result)
+    }
+
     pub fn links(
         &self,
         path: &str,
@@ -236,7 +347,7 @@ impl<'a> View<'a> {
         if !(1..=50).contains(&limit) {
             return Err("Use a link limit between 1 and 50");
         }
-        let note = if incoming && self.graph.attachments.contains(path) {
+        let note = if incoming && self.graph.attachments.contains_key(path) {
             if revision.is_some() {
                 return Err("Attachments have no note revision");
             }

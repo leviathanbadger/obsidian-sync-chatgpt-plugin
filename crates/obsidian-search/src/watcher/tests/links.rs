@@ -452,3 +452,70 @@ fn context_skips_dataview_before_budgeting_and_preserves_source_lines() {
         })
         .unwrap();
 }
+
+#[test]
+fn attachment_stamps_refresh_even_without_a_markdown_change() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    let path = root.join("diagram.png");
+    fs::write(&path, b"one").unwrap();
+    fs::write(root.join("Index.md"), "![[diagram.png]]").unwrap();
+    watcher.refresh(&vaults);
+    let before = search.generation("A").unwrap();
+    watcher.refresh(&vaults);
+    assert_eq!(search.generation("A").unwrap(), before);
+    fs::write(&path, b"two!").unwrap();
+    watcher.refresh(&vaults);
+    assert!(search.generation("A").unwrap() > before);
+    search
+        .with_links("A", |v| {
+            let row = v.attachment("diagram.png")?;
+            assert_eq!(row.stamp.size_bytes(), 4);
+            assert_eq!(row.reference_count, 1);
+            Ok(())
+        })
+        .unwrap();
+    assert!(
+        search
+            .with_links("B", |v| v.attachment("diagram.png").map(|_| ()))
+            .is_err()
+    );
+    fs::remove_file(path).unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |v| {
+            assert_eq!(v.attachments().count(), 0);
+            assert_eq!(
+                v.links("Index.md", None, false, 0, 1)?.links[0]
+                    .resolution
+                    .status,
+                "unresolved"
+            );
+            Ok(())
+        })
+        .unwrap();
+}
+
+#[test]
+fn ambiguous_attachment_candidates_survive_the_link_display_limit() {
+    let (tmp, vaults, mut watcher, search) = fixture();
+    let root = tmp.path().join("A");
+    for n in 0..21 {
+        let dir = root.join(n.to_string());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("Map.png"), b"test").unwrap();
+    }
+    fs::write(root.join("Index.md"), "![[Map.png]]").unwrap();
+    watcher.refresh(&vaults);
+    search
+        .with_links("A", |v| {
+            assert_eq!(
+                v.attachments()
+                    .filter(|a| a.ambiguous && a.reference_count == 0)
+                    .count(),
+                21
+            );
+            Ok(())
+        })
+        .unwrap();
+}
