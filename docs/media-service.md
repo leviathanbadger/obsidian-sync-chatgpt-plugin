@@ -139,11 +139,15 @@ curl -fsS -H 'Content-Type: application/json' "$api/v1/videos/metadata" \
 - HTTP 200 can represent a failed job. Check `status` and `result.reason`.
   For a 202, poll the same job. An HTTP 429 indicates backpressure.
   After a lost response, the provider may have charged for the attempt.
+  The reader and planner retry interrupted lookups using the same job ID.
+  A lost submission response without an ID returns `submission_uncertain`.
   No exactly-once billing guarantee is possible.
 - Identical active inputs for a profile share one job. Raising priority
   promotes pending work. One worker accepts all priorities and a second
   handles only interactive requests. Eight of 64 active slots are reserved
-  for interactive submissions. A cancellation affects every waiter on the
+  for interactive submissions. If either worker exits, both `/livez` and
+  `/readyz` fail. Readiness also requires a responding cache.
+  A cancellation affects every waiter on the
   same queued job. A running job cannot be interrupted through the API.
 - The service persists pending inputs, including bytes or text, on the PVC.
   Protect the claim and backups. Completed jobs drop the input and retain
@@ -153,7 +157,8 @@ curl -fsS -H 'Content-Type: application/json' "$api/v1/videos/metadata" \
   return `interrupted`. Running work can finish during graceful shutdown.
   Use one writer of the job directory. Do not scale this Deployment horizontally.
 - For image descriptions, Redis remembers provider input rejections (HTTP
-  400, 413, 415 and 422) for 24 hours. The cache stores only a status code
+  400, 413, 415 and 422), refusals and incomplete captions for 24 hours.
+  The cache stores only a reason code
   under a key derived from the profile, effective request settings and
   image bytes or URL. A hit avoids another paid attempt and returns the
   failure to the caller. Credentials, rate limits, network failures and
