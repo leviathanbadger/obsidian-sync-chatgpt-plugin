@@ -6,10 +6,9 @@ use crate::tasks::{Status, status};
 pub(super) use diff::{Edits, Stamp, capture, compare};
 use schemars::JsonSchema;
 use serde::Serialize;
-use std::hash::BuildHasher;
 
 pub(super) const CAPACITY: usize = 16384;
-const EXPIRED: &str = "Invalid or expired task cursor (restart, history limit, wrong vault or headings). Reconcile with list_tasks and establish a new baseline.";
+const EXPIRED: &str = "Invalid or expired task cursor (missing checkpoint, history limit, wrong vault or headings). Reconcile with list_tasks and establish a new baseline.";
 
 pub(super) fn stamps(snapshot: &Option<Snapshot>) -> Option<&[Stamp]> {
     snapshot.as_ref().map_or(Some(&[]), |s| s.tasks.as_deref())
@@ -122,7 +121,7 @@ impl diff::Delta {
     }
 }
 
-#[derive(Default, Hash)]
+#[derive(Default, Serialize)]
 pub(super) struct Selection {
     path: Vec<u64>,
     descendants: bool,
@@ -174,7 +173,7 @@ impl Journal {
         selection: &Selection,
     ) -> Result<TaskChanges, &'static str> {
         let token = |base: u64, pos: u64, offset: usize| {
-            let tag = self.keys.hash_one(("tasks", base, pos, offset, selection));
+            let tag = super::fingerprint((&self.epoch.0, "tasks", base, pos, offset, selection));
             format!("{base}.{pos}.{offset}.{tag:016x}")
         };
         let (base, mut pos, mut offset) = match cursor {
@@ -255,6 +254,8 @@ impl WatchedIndex {
         if state.status.get(vault).ok_or("Unknown vault")?.stale() {
             return Err("Task history unavailable during an incomplete scan");
         }
-        state.journals[vault].task_page(vault, cursor, limit, &selection)
+        state
+            .published(vault)?
+            .task_page(vault, cursor, limit, &selection)
     }
 }

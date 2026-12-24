@@ -15,7 +15,6 @@ def docker(*args):
 
 def main():
     # Use a temporary loopback port so native Windows cargo tests can run.
-    # The Helm deployment uses a Unix socket and disables TCP altogether.
     values = (deploy.CHART / "values.yaml").read_text(encoding="utf-8")
     image = next(line.split()[1] for line in values.splitlines() if line.startswith("  image: redis:"))
     container = docker("run", "--rm", "-d", "--read-only", "--tmpfs", "/data:uid=999",
@@ -40,6 +39,7 @@ def main():
                            env={**os.environ, "TEST_REDIS_PORT": port}, cwd=deploy.ROOT, check=True)
 
         run_test("redis_reservations_and_results")
+        run_test("redis_journal", "obsidian-search")
         run_test("redis_remembers_image_rejections", "obsidian-images")
         keys = docker("exec", container, "redis-cli", "--scan", "--pattern", "obsidian:result:v1:*")
         rejection, = [key for key in keys.splitlines()

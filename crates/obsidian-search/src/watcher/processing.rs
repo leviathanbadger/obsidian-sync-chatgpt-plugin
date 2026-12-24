@@ -16,21 +16,21 @@ pub(super) struct Outcome {
     pub reason: Option<&'static str>,
 }
 
-#[derive(Clone, Serialize, JsonSchema)]
+#[derive(Clone, serde::Deserialize, Serialize, JsonSchema)]
 #[schemars(inline)]
 pub struct MediaChange {
     pub path: String,
     pub revision: String,
-    pub media_kind: &'static str,
+    pub media_kind: String,
     /// Zero-based within this media kind and owner.
     pub media_index: usize,
     /// A comment-owned result can be read via get_comment with its version and analysis_offset.
     pub comment_id: Option<String>,
     pub comment_version: Option<String>,
     pub analysis_offset: Option<usize>,
-    pub stage: &'static str,
+    pub stage: String,
     pub(crate) status: MediaStatus,
-    pub reason: Option<&'static str>,
+    pub reason: Option<String>,
     pub observed_at: String,
 }
 
@@ -43,13 +43,30 @@ pub struct MediaChanges {
     pub has_more: bool,
 }
 
-struct History {
+#[derive(Clone, Serialize, serde::Deserialize)]
+pub(super) struct History {
     predecessor: String,
     items: VecDeque<(String, MediaChange)>,
 }
 
+// Suppress the first identical outcome when rehydrating cached media.
+#[derive(Hash, PartialEq, Eq)]
+struct Slot(String, Option<String>, String, usize, String);
+impl MediaChange {
+    fn slot(&self) -> Slot {
+        Slot(
+            self.path.clone(),
+            self.comment_id.clone(),
+            self.media_kind.clone(),
+            self.media_index,
+            self.stage.clone(),
+        )
+    }
+}
+
 pub(super) struct Journal {
     instance: Uuid,
+    restored: HashMap<String, HashMap<Slot, MediaChange>>,
     history: HashMap<String, History>,
 }
 
@@ -57,12 +74,35 @@ impl Default for Journal {
     fn default() -> Self {
         Self {
             instance: Uuid::new_v4(),
+            restored: HashMap::new(),
             history: HashMap::new(),
         }
     }
 }
 
 impl Journal {
+    pub(super) fn initialize(&mut self, vault: &str, saved: Option<History>) {
+        let history = saved.unwrap_or_else(|| History {
+            predecessor: self.initial(vault),
+            items: VecDeque::new(),
+        });
+        if !history.items.is_empty() {
+            self.restored.insert(
+                vault.into(),
+                history
+                    .items
+                    .iter()
+                    .map(|(_, c)| (c.slot(), c.clone()))
+                    .collect(),
+            );
+        }
+        self.history.insert(vault.into(), history);
+    }
+
+    pub(super) fn history(&self, vault: &str) -> &History {
+        &self.history[vault]
+    }
+
     fn initial(&self, vault: &str) -> String {
         obsidian_vaults::content_revision(&format!("{}:{vault}", self.instance))
     }
@@ -81,7 +121,7 @@ impl Journal {
         let change = MediaChange {
             path: file.path.clone(),
             revision: doc.metadata.revision.clone(),
-            media_kind,
+            media_kind: media_kind.into(),
             media_index,
             comment_id: owner.map(|(c, _)| c.id.clone()),
             comment_version: owner.map(|(c, _)| c.version.clone()),
@@ -93,19 +133,22 @@ impl Journal {
                         0
                     }
             }),
-            stage: outcome.stage,
+            stage: outcome.stage.into(),
             status: outcome.status,
-            reason: outcome.reason,
+            reason: outcome.reason.map(str::to_owned),
             observed_at: jiff::Timestamp::now().to_string(),
         };
         if !self.history.contains_key(&file.vault) {
-            self.history.insert(
-                file.vault.clone(),
-                History {
-                    predecessor: self.initial(&file.vault),
-                    items: VecDeque::new(),
-                },
-            );
+            self.initialize(&file.vault, None);
+        }
+        if let Some(restored) = self.restored.get_mut(&file.vault)
+            && let Some(last) = restored.remove(&change.slot())
+            && last.revision == change.revision
+            && last.comment_version == change.comment_version
+            && last.status == change.status
+            && last.reason == change.reason
+        {
+            return;
         }
         let history = self.history.get_mut(&file.vault).unwrap();
         if history.items.len() == CAPACITY {
@@ -116,8 +159,19 @@ impl Journal {
             .push_back((Uuid::new_v4().to_string(), change));
     }
 
+    #[cfg(test)]
     pub(super) fn page(
         &self,
+        vault: &str,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<MediaChanges, &'static str> {
+        self.page_with(None, vault, cursor, limit)
+    }
+
+    fn page_with(
+        &self,
+        saved: Option<&History>,
         vault: &str,
         cursor: Option<&str>,
         limit: usize,
@@ -125,23 +179,38 @@ impl Journal {
         if !(1..=50).contains(&limit) {
             return Err("Use a limit between 1 and 50");
         }
-        let mut page = MediaChanges {
+        let page = MediaChanges {
             vault: vault.into(),
             baseline: cursor.is_none(),
             changes: vec![],
             next_cursor: self.initial(vault),
             has_more: false,
         };
-        let Some(history) = self.history.get(vault) else {
+        let Some(history) = saved.or_else(|| self.history.get(vault)) else {
             if cursor.is_some_and(|c| c != page.next_cursor) {
                 return Err(EXPIRED);
             }
             return Ok(page);
         };
-        let items = &history.items;
+        history.page(page, cursor, limit)
+    }
+}
+
+impl History {
+    pub(super) fn tail(&self) -> &str {
+        self.items.back().map_or(&self.predecessor, |(id, _)| id)
+    }
+
+    fn page(
+        &self,
+        mut page: MediaChanges,
+        cursor: Option<&str>,
+        limit: usize,
+    ) -> Result<MediaChanges, &'static str> {
+        let items = &self.items;
         let start = match cursor {
             None => items.len(),
-            Some(c) if c == history.predecessor => 0,
+            Some(c) if c == self.predecessor => 0,
             Some(c) => items.iter().rposition(|(id, _)| id == c).ok_or(EXPIRED)? + 1,
         };
         let end = (start + limit).min(items.len());
@@ -149,7 +218,11 @@ impl Journal {
             .range(start..end)
             .map(|(_, item)| item.clone())
             .collect();
-        page.next_cursor = items[end - 1].0.clone();
+        page.next_cursor = if end == 0 {
+            self.predecessor.clone()
+        } else {
+            items[end - 1].0.clone()
+        };
         page.has_more = end < items.len();
         Ok(page)
     }
@@ -183,7 +256,8 @@ impl WatchedIndex {
         if state.status.get(vault).ok_or("Unknown vault")?.stale() {
             return Err("Media history unavailable during an incomplete scan");
         }
-        state.processing.page(vault, cursor, limit)
+        let saved = state.saved.get(vault).map(|s| s.media()).transpose()?;
+        state.processing.page_with(saved, vault, cursor, limit)
     }
 }
 

@@ -12,6 +12,7 @@ struct Observed {
 pub(super) struct Watcher {
     pub(super) state: Arc<RwLock<State>>,
     previous: HashMap<String, HashMap<String, Observed>>,
+    pub(super) checkpoints: HashMap<String, checkpoints::Checkpoint>,
     pub(super) last_audit: Instant,
 }
 
@@ -20,6 +21,7 @@ impl Watcher {
         Self {
             state,
             previous: HashMap::new(),
+            checkpoints: HashMap::new(),
             last_audit: Instant::now(),
         }
     }
@@ -165,6 +167,9 @@ impl Watcher {
                 journals, index, ..
             } = &mut *state;
             let journal = journals.entry(name.to_owned()).or_default();
+            if let Some(checkpoint) = self.checkpoints.get_mut(name) {
+                checkpoint.stage(name, index, journal);
+            }
             let overflow = journal.overflowing();
             let cursor = journal.published();
             journal.confirm(index, status.last_scan_at, Instant::now());
@@ -203,6 +208,9 @@ impl Watcher {
         drop(retired);
         if failures == 0 {
             self.flush_comments(name);
+            if let Some(checkpoint) = self.checkpoints.get_mut(name) {
+                checkpoint.flush(name, &self.state);
+            }
         }
     }
 }

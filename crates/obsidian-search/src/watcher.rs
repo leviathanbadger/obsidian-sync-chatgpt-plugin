@@ -7,6 +7,7 @@ use std::{
 };
 
 mod changes;
+mod checkpoints;
 mod comments;
 pub use changes::{Change, ChangePage, NoteDelta, PropertyChange, TaskChanges};
 mod images;
@@ -35,6 +36,7 @@ struct State {
     search_epoch: std::sync::OnceLock<uuid::Uuid>,
     updates: updates::Publisher,
     processing: processing::Journal,
+    saved: HashMap<String, checkpoints::Published>,
     comments: comments::Library,
     journals: HashMap<String, changes::Journal>,
     images: images::Queue,
@@ -132,13 +134,14 @@ impl WatchedIndex {
             comments: comments::Library::new(options),
             ..Default::default()
         }));
+        let mut watcher = Watcher::new(Arc::clone(&state));
+        watcher.restore(&vaults)?;
         if let Some(analyzer) = analyzer {
             images::start(&state, vaults.clone(), analyzer)?;
         }
         if let Some(fetcher) = videos {
             videos::start(&state, fetcher)?;
         }
-        let mut watcher = Watcher::new(Arc::clone(&state));
         // Make the first query complete, even when the client connects immediately.
         watcher.refresh(&vaults);
         let (sender, receiver) = mpsc::sync_channel(8);
@@ -158,6 +161,7 @@ impl WatchedIndex {
                             let _ = reply.send(watcher.edit_comment(&vault, *edit));
                         }
                         Ok(Command::Stop(finished)) => {
+                            watcher.flush_journals();
                             drop(vaults);
                             drop(watcher);
                             let _ = finished.send(());

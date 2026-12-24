@@ -1,31 +1,27 @@
 //! Compare typed values at observation time without retaining historical YAML.
 use super::Change;
+use super::fingerprint as digest;
 use obsidian_markdown::Frontmatter;
 use serde_json::Value;
-use std::{
-    hash::{BuildHasher, RandomState},
-    sync::{Arc, LazyLock},
-};
+use std::sync::Arc;
 
-// Process-local fingerprints never leave the reader or survive a restart.
-static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-
-#[derive(Clone, Copy, Eq, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Eq, PartialEq)]
 pub(in crate::watcher) struct Field {
     hash: u64,
-    kind: &'static str,
+    #[serde(deserialize_with = "super::label")]
+    kind: super::Label,
 }
 
 impl Field {
     fn of(value: &Value) -> Self {
         Self {
-            hash: KEYS.hash_one(value),
+            hash: digest(value),
             kind: crate::inventory::kind(value),
         }
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Default)]
 pub(in crate::watcher) enum Properties {
     #[default]
     Empty,
@@ -44,7 +40,7 @@ impl Properties {
         let mut values: Vec<_> = fields
             .properties
             .iter()
-            .map(|(name, value)| (KEYS.hash_one(name), Field::of(value)))
+            .map(|(name, value)| (digest(name), Field::of(value)))
             .collect();
         values.sort_unstable_by_key(|(key, _)| *key);
         Self::Known(values.into())
@@ -83,7 +79,7 @@ impl Change {
         from: Option<&Value>,
         to: Option<&Value>,
     ) -> Option<PropertyChange> {
-        let key = KEYS.hash_one(property);
+        let key = digest(property);
         let old = self.before.lookup(key).ok()?;
         let new = self.after.lookup(key).ok()?;
         if old == new

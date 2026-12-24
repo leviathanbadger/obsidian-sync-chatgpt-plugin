@@ -105,9 +105,13 @@ impl State {
             return false;
         }
         let previous = stored.book.records.clone();
-        stored
-            .book
-            .reconcile(name, &self.index, &events, first || overflow);
+        stored.book.reconcile(
+            name,
+            &self.index,
+            &events,
+            first || overflow,
+            self.journals.get(name),
+        );
         stored.dirty |= previous != stored.book.records;
         self.attach(name)
     }
@@ -121,7 +125,14 @@ fn file(name: &str, path: &str) -> FileId {
 }
 
 impl Book {
-    fn reconcile(&mut self, name: &str, index: &Index, events: &[Change], first: bool) {
+    fn reconcile(
+        &mut self,
+        name: &str,
+        index: &Index,
+        events: &[Change],
+        first: bool,
+        journal: Option<&changes::Journal>,
+    ) {
         let mut counts = HashMap::<String, usize>::new();
         for record in &self.records {
             if let Some(path) = &record.comment.path {
@@ -145,20 +156,22 @@ impl Book {
                 record.revision = doc.metadata.revision.clone();
                 continue;
             }
+            let mut renamed = false;
             let mut removed = false;
             let mut reason = "no_confirmed_rename";
             for change in events {
                 if change.kind == "renamed" && change.previous_path.as_ref() == Some(&path) {
                     path = change.path.clone();
+                    renamed = true;
                     c.pending_rename = false;
                 } else if change.kind == "removed" && change.path == path {
                     removed = true;
                     break;
                 }
             }
-            // On restart the in-memory journal is gone. Only recover a unique
-            // exact match for a missing path. Never revive confirmed orphans.
-            if first {
+            // Give a restored rename window time to close. Fall back to exact
+            // recovery only when the journal has no evidence for this path.
+            if first && !renamed && !journal.is_some_and(|j| j.pending_removal(&path)) {
                 let mut candidates = index.docs.iter().filter(|(id, d)| {
                     id.vault == name
                         && d.metadata.structure.is_some()
@@ -623,15 +636,15 @@ mod tests {
         let mut index = Index::default();
         index.insert(file("A", "Moved.md"), "note".into());
         index.insert(file("B", "Different.md"), "note".into());
-        book.reconcile("A", &index, &[], true);
+        book.reconcile("A", &index, &[], true, None);
         assert_eq!(book.records[0].comment.path.as_deref(), Some("Moved.md"));
         index.remove(&file("A", "Moved.md"));
         for name in ["Copy.md", "Other.md"] {
             index.insert(file("A", name), "note".into());
         }
-        book.reconcile("A", &index, &[], true);
+        book.reconcile("A", &index, &[], true, None);
         index.remove(&file("A", "Other.md"));
-        book.reconcile("A", &index, &[], true);
+        book.reconcile("A", &index, &[], true, None);
         let Record { comment, .. } = &book.records[0];
         assert!(comment.path.is_none() && !comment.pending_rename);
         assert_eq!(comment.previous_path.as_deref(), Some("Moved.md"));
@@ -660,7 +673,7 @@ mod tests {
         let mut book = Book::default();
         let old = book.edit(create("original")).unwrap();
         let mut index = Index::default();
-        book.reconcile("A", &index, &[], false);
+        book.reconcile("A", &index, &[], false, None);
         assert!(book.records[0].comment.pending_rename);
         assert!(
             book.edit(Edit::Reattach {
@@ -686,7 +699,7 @@ mod tests {
             similarity: None,
             observed_at: std::time::SystemTime::now(),
         };
-        book.reconcile("A", &index, &[event], false);
+        book.reconcile("A", &index, &[event], false, None);
         assert!(book.records[0].comment.path.is_none() && !book.records[0].comment.pending_rename);
         assert_eq!(book.records[1].comment, new);
     }

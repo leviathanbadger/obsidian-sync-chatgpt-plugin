@@ -3,7 +3,6 @@ use super::{FileId, Index, WatchedIndex};
 use crate::index::Fingerprint;
 use std::{
     collections::{BTreeMap, VecDeque},
-    hash::{BuildHasher, RandomState},
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -17,10 +16,10 @@ pub use tasks::TaskChanges;
 
 const CAPACITY: usize = 2048;
 const WINDOW: Duration = Duration::from_secs(4);
-const EXPIRED: &str = "Invalid or expired change cursor (restart, wrong vault or history expired). Reconcile current notes and start a new baseline without a cursor.";
+const EXPIRED: &str = "Invalid or expired change cursor (wrong vault, missing checkpoint or history expired). Reconcile current notes and start a new baseline without a cursor.";
 
 /// Net change in indexed Markdown structure, without content or field values.
-#[derive(Clone, Copy, Default, serde::Serialize, schemars::JsonSchema)]
+#[derive(Clone, Copy, Default, serde::Deserialize, serde::Serialize, schemars::JsonSchema)]
 #[schemars(inline)]
 pub struct NoteDelta {
     pub bytes: i64,
@@ -49,22 +48,25 @@ impl std::ops::Sub for NoteDelta {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Change {
     pub(super) before: Properties,
     pub(super) after: Properties,
     pub delta: Option<NoteDelta>,
     pub path: String,
     pub previous_path: Option<String>,
+    #[serde(skip)]
     pub rename_basis: Option<&'static str>,
     pub similarity: Option<f64>,
-    pub kind: &'static str,
+    #[serde(deserialize_with = "label")]
+    pub kind: Label,
     pub observed_at: SystemTime,
     pub previous_revision: Option<String>,
     pub revision: Option<String>,
 }
 
-struct Snapshot {
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub(super) struct Snapshot {
     tasks: Option<Vec<tasks::Stamp>>,
     properties: Properties,
     counts: Option<NoteDelta>,
@@ -73,7 +75,7 @@ struct Snapshot {
     nonempty: bool,
 }
 
-fn snapshot(index: &Index, id: &FileId, budget: usize) -> Option<Snapshot> {
+pub(super) fn snapshot(index: &Index, id: &FileId, budget: usize) -> Option<Snapshot> {
     index.docs.get(id).map(|doc| Snapshot {
         tasks: doc.metadata.structure.as_ref().map_or_else(
             || Some(Vec::new()),
@@ -102,7 +104,9 @@ fn snapshot(index: &Index, id: &FileId, budget: usize) -> Option<Snapshot> {
     })
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Waiting {
+    #[serde(skip, default = "Instant::now")]
     at: Instant,
     candidate: bool,
     fingerprint: Option<Arc<Fingerprint>>,
@@ -111,6 +115,7 @@ struct Waiting {
 
 // A pair occupies the later position. Keep the raw second event for clients
 // whose baseline fell between the two observations.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Event {
     tasks: tasks::Edits,
     position: u64,
@@ -118,6 +123,7 @@ struct Event {
     partner: Option<Partner>,
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 struct Partner {
     tasks: tasks::Edits,
     properties: Properties,
@@ -160,22 +166,126 @@ pub struct ChangePage {
     pub last_scan_at: SystemTime,
 }
 
-#[derive(Default)]
+// Hashes must match between processes for the same checkpoint format.
+fn fingerprint(value: impl serde::Serialize) -> u64 {
+    use sha2::{Digest, Sha256};
+    let bytes = serde_json::to_vec(&value).expect("journal fingerprints use JSON values");
+    let hash = Sha256::digest(bytes);
+    u64::from_be_bytes(hash[..8].try_into().unwrap())
+}
+
+type Label = &'static str;
+
+fn label<'de, D: serde::Deserializer<'de>>(d: D) -> Result<&'static str, D::Error> {
+    let raw = <String as serde::Deserialize>::deserialize(d)?;
+    [
+        "created",
+        "modified",
+        "removed",
+        "added",
+        "completed",
+        "reopened",
+        "updated",
+        "moved",
+        "null",
+        "boolean",
+        "number",
+        "string",
+        "array",
+        "object",
+    ]
+    .into_iter()
+    .find(|s| *s == raw)
+    .ok_or_else(|| serde::de::Error::custom("Unknown journal label"))
+}
+
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+struct Epoch(String);
+
+impl Default for Epoch {
+    fn default() -> Self {
+        Self(uuid::Uuid::new_v4().to_string())
+    }
+}
+
+#[derive(Clone, Default, serde::Serialize, serde::Deserialize)]
 pub(super) struct Journal {
     // Keep the last confirmed revision for paths affected by a failed walk.
     // Subsequent partial scans must not overwrite those original values.
+    #[serde(skip)]
     pending: BTreeMap<FileId, Option<Snapshot>>,
+    #[serde(skip)]
     pending_tasks: usize,
     retained_tasks: usize,
+    #[serde(skip)]
     overflow: bool,
     waiting: VecDeque<Waiting>,
     history: VecDeque<Event>,
     evicted_through: u64,
     sequence: u64,
-    keys: RandomState,
+    epoch: Epoch,
 }
 
 impl Journal {
+    pub(super) fn version(&self) -> (&str, u64, u64, usize) {
+        (
+            &self.epoch.0,
+            self.sequence,
+            self.published(),
+            self.waiting.len(),
+        )
+    }
+
+    pub(super) fn pending_removal(&self, path: &str) -> bool {
+        self.waiting.iter().any(|w| {
+            let event = &w.event;
+            (event.change.kind == "removed" && event.change.path == path)
+                || (event.change.kind == "created"
+                    && event.partner.as_ref().is_some_and(|p| p.path == path))
+        })
+    }
+
+    pub(super) fn resume(
+        &mut self,
+        vault: &str,
+        index: &Index,
+        mut files: BTreeMap<String, Snapshot>,
+    ) {
+        let now = Instant::now();
+        for item in &mut self.waiting {
+            let age = item.event.change.observed_at.elapsed().unwrap_or_default();
+            item.at = now
+                .checked_sub(age.min(WINDOW + Duration::from_secs(1)))
+                .unwrap_or(now);
+        }
+        for (id, doc) in &index.docs {
+            if id.vault != vault || !obsidian_vaults::is_markdown(&id.path) {
+                continue;
+            }
+            let previous = files.remove(&id.path);
+            if previous
+                .as_ref()
+                .is_none_or(|s| s.revision != doc.metadata.revision)
+            {
+                self.pending.insert(id.as_ref().clone(), previous);
+            }
+        }
+        for (path, old) in files {
+            self.pending.insert(
+                FileId {
+                    vault: vault.into(),
+                    path,
+                },
+                Some(old),
+            );
+        }
+        self.overflow = self.pending.len() > CAPACITY;
+    }
+
+    pub(super) fn pending_paths(&self) -> impl Iterator<Item = &String> {
+        self.pending.keys().map(|id| &id.path)
+    }
+
     pub(super) fn overflowing(&self) -> bool {
         self.overflow
     }
@@ -319,7 +429,7 @@ impl Journal {
     fn cursor(&self, baseline: u64, position: u64) -> String {
         format!(
             "{baseline}.{position}.{:016x}",
-            self.keys.hash_one((baseline, position))
+            fingerprint((&self.epoch.0, baseline, position))
         )
     }
 
@@ -377,7 +487,9 @@ impl WatchedIndex {
         if status.stale() {
             return Err("Change history unavailable during an incomplete scan");
         }
-        state.journals[vault].page(cursor, limit, status.last_scan_at)
+        state
+            .published(vault)?
+            .page(cursor, limit, status.last_scan_at)
     }
 }
 

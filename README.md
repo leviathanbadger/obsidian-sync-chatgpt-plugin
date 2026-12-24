@@ -533,9 +533,10 @@ change invalidates a task page cursor.
    event includes `path`, `kind`, UTC `observed_at` and the available previous
    and current revisions. The default limit is 20, maximum 50.
 3. While `has_more` is true, continue with `next_cursor`. Save the last token
-   for the next review. This cursor survives edits. It expires after reader
-   restart, after falling behind the 2,048-event history, or when a single
-   batch exceeds capacity. On expiry, establish a new baseline and reconcile
+   for the next review. With Redis enabled, this cursor survives reader and
+   Redis restarts. It expires if the checkpoint is lost, you fall behind the
+   2,048-event history, or a single batch exceeds capacity. Without Redis,
+   restarting the reader also expires cursors. On expiry, establish a new baseline and reconcile
    current notes. Historical removals cannot be reconstructed from timestamps.
 
 Changes describe the visible Markdown index. `created` means newly indexed,

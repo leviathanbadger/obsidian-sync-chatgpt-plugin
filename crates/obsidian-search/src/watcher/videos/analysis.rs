@@ -481,7 +481,7 @@ mod tests {
             );
         }
         let page = search.media_changes("A", Some(&baseline), 50).unwrap();
-        let stages: Vec<_> = page.changes.iter().map(|e| e.stage).collect();
+        let stages: Vec<_> = page.changes.iter().map(|e| e.stage.as_str()).collect();
         assert_eq!(stages, ["metadata", "metadata", "metadata", "analysis"]);
         assert_eq!(
             page.changes.last().unwrap().status,

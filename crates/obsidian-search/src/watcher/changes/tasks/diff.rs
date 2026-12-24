@@ -1,19 +1,17 @@
 //! Compare checkbox lines, without retaining task text or heading titles.
+use super::super::fingerprint as digest;
 use crate::tasks::{Status, status};
 use obsidian_markdown::Structure;
 use std::{
     collections::{HashMap, VecDeque},
-    hash::{BuildHasher, RandomState},
-    sync::{Arc, LazyLock},
+    sync::Arc,
 };
 
-static KEYS: LazyLock<RandomState> = LazyLock::new(RandomState::new);
-
 pub(super) fn fingerprint(title: &str) -> u64 {
-    KEYS.hash_one(title)
+    digest(title)
 }
 
-#[derive(Clone)]
+#[derive(serde::Serialize, serde::Deserialize, Clone)]
 pub struct Stamp {
     pub line: usize,
     pub end_line: usize,
@@ -49,7 +47,7 @@ pub fn capture(note: &Structure, text: &str, budget: usize) -> Option<Vec<Stamp>
         });
         let body = fingerprint(text[task.body.clone()].trim());
         let ancestry = task.parent_line.map(|line| parents[&line]);
-        parents.insert(task.line, KEYS.hash_one((ancestry, body)));
+        parents.insert(task.line, digest((ancestry, body)));
         stamps.push(Stamp {
             line: task.line,
             end_line: task.end_line,
@@ -65,10 +63,12 @@ pub fn capture(note: &Structure, text: &str, budget: usize) -> Option<Vec<Stamp>
     Some(stamps)
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Delta {
     pub before: Option<Stamp>,
     pub after: Option<Stamp>,
-    pub kind: &'static str,
+    #[serde(deserialize_with = "super::super::label")]
+    pub kind: super::super::Label,
 }
 
 // None is a gap, distinct from a note with no checkbox changes.
@@ -89,7 +89,7 @@ pub fn compare(before: Option<&[Stamp]>, after: Option<&[Stamp]>) -> Edits {
             (
                 t.body,
                 t.ancestry,
-                KEYS.hash_one(&t.headings),
+                digest(&t.headings),
                 exact.then_some(t.marker),
             )
         };

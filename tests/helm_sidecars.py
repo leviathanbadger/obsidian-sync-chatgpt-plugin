@@ -517,6 +517,8 @@ def main():
         assert not saved["capabilities"]["image_analysis"] and not saved["capabilities"]["video_analysis"]
         comment_id = saved["comment"]["id"]
         assert call("get_comment", vault="Second", comment_id=comment_id)["isError"]
+        cursors = {tool: call(tool, vault="First")["structuredContent"]["next_cursor"]
+                   for tool in ("list_changes", "list_task_changes", "list_media_changes", "list_comment_changes")}
         stored = redis_cli(target, "SET", "fixture", "synthetic-description")
         assert stored == "OK"
         test.doCleanups()
@@ -537,9 +539,11 @@ def main():
                 restored = again("get_comment", vault="First", comment_id=comment_id)["structuredContent"]
                 assert restored == saved
                 assert again("delete_comment", vault="First", comment_id=comment_id)["structuredContent"]["deleted"]
-                expired = again("list_changes", vault="First", cursor=baseline["next_cursor"])
-                assert expired["isError"] and "expired" in str(expired["content"])
-                print("The replacement reader explicitly rejected the previous change cursor.")
+                for tool, cursor in cursors.items():
+                    replay = again(tool, vault="First", cursor=cursor)["structuredContent"]
+                    assert replay["next_cursor"] == cursor or replay["changes"], tool
+                assert not again("list_changes", vault="First", cursor=baseline["next_cursor"]).get("isError")
+                print("All four change feeds resumed after reader and Redis replacement.")
             finally:
                 reader.doCleanups()
                 restarted.terminate()

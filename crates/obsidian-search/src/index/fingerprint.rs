@@ -5,6 +5,7 @@ const SAMPLE: usize = 128;
 const MIN_DISTINCT: usize = 16;
 
 /// Bottom-k sample of distinct, normalized three-word sequences in the note body.
+#[derive(serde::Serialize, serde::Deserialize)]
 pub(crate) struct Fingerprint {
     hashes: Box<[u64]>,
     words: usize,

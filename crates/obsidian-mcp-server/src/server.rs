@@ -280,7 +280,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Track image analysis, video metadata and video analysis results for notes and comments. Omit cursor for a baseline, then pass next_cursor. Bounded history expires on reader restart. Use get_image_description, get_video_metadata or get_comment for content.",
+        description = "Track image analysis, video metadata and video analysis results for notes and comments. Omit cursor for a baseline, then pass next_cursor. Bounded history survives restarts with Redis. Use get_image_description, get_video_metadata or get_comment for content.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_media_changes(
@@ -326,7 +326,7 @@ impl Server {
     #[tool(
         description = "Track Markdown changes only. Use list_comment_changes for comments and list_media_changes for processing. Omit cursor to start now. \
                        Pass next_cursor until has_more is false, then save it for the next review. \
-                       Cursors expire on restart or history eviction. For older edits use \
+                       Redis retains cursors across restarts until history expires. For older edits use \
                        list_recent_notes. Creates and removals may take about four seconds to \
                        reconcile. Inferred renames include previous_path and similarity. \
                        Ambiguous moves remain separate events. Optional property_filter selects typed \

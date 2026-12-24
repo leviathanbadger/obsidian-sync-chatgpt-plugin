@@ -57,6 +57,23 @@ impl Fixture {
 }
 
 #[test]
+fn resume_a_pending_rename_and_replay_both_sides_of_the_baseline() {
+    let mut f = Fixture::default();
+    f.scan(0, &[("Old.md", Some("Same body"))]);
+    let before = f.baseline();
+    f.scan(1, &[("Old.md", None)]);
+    let middle = f.baseline();
+    let bytes = serde_json::to_vec(&f.journal).unwrap();
+    f.journal = serde_json::from_slice(&bytes).unwrap();
+    f.start = Some(Instant::now());
+    f.scan(1, &[("New.md", Some("Same body"))]);
+    f.scan(6, &[]);
+    f.journal = serde_json::from_slice(&serde_json::to_vec(&f.journal).unwrap()).unwrap();
+    assert_eq!(f.page(&before, 10).changes[0].kind, "renamed");
+    assert_eq!(f.page(&middle, 10).changes[0].kind, "created");
+}
+
+#[test]
 fn tasks_track_marker_edits_and_moves_without_text_or_line_shift_noise() {
     let mut f = Fixture::default();
     let all = tasks::Selection::default();

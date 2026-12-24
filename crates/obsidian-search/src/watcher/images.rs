@@ -848,7 +848,10 @@ mod tests {
             events.changes[0].status,
             crate::comments::MediaStatus::Ready
         );
-        assert_eq!(events.changes[1].reason, Some("provider_rate_limited"));
+        assert_eq!(
+            events.changes[1].reason.as_deref(),
+            Some("provider_rate_limited")
+        );
         assert!(!serde_json::to_string(&events).unwrap().contains("sailboat"));
     }
 }

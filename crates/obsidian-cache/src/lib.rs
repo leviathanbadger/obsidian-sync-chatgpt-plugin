@@ -1,6 +1,8 @@
 //! Persistent memoization of bounded results for local indexing workers.
 pub mod budget;
 mod comments;
+mod journal;
+pub use journal::JournalStore;
 mod key;
 mod stats;
 #[cfg(test)]

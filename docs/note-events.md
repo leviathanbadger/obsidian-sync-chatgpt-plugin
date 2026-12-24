@@ -563,13 +563,31 @@ encrypted report stays in ignored local storage until you run
   backoff, up to six attempts using the same event ID. A lost acknowledgment
   can result in duplicate delivery. Unauthorized, missing or gone callbacks
   and removal of vault access retire the subscription.
-- Reader restarts invalidate note, property and media cursors. Eviction can expire
+- With Redis enabled, note, task, property, comment and media cursors survive
+  reader replacement. History eviction or loss of a checkpoint can expire
   any journal cursor. The relay
   counts the gap, establishes a fresh baseline and marks the next matching
   event with `history_gap: true`. Dropped deliveries also flag the next event.
   Reconcile current state if a gap is reported. There is no protocol replay
   after expiration or unsubscribe, and lost removals cannot be reconstructed.
   Temporary scan failures leave the checkpoint intact.
+
+## Journal recovery
+
+The first complete scan compares each vault with its saved baseline and
+emits net changes, including offline removals. Intermediate edits between
+scans cannot be recovered. The normal four-second rename window applies
+to offline changes too. Pending rename candidates resume with their
+remaining time. Identical cached media outcomes in retained history do
+not generate a second notification on startup.
+
+Redis stores one checkpoint per vault name. Keep that name stable and
+avoid reusing it for unrelated vaults. The watcher publishes new cursors
+only after Redis confirms the save. Media changes can lag until the next
+complete scan. During a storage failure, keep the cursor and retry. The
+reader retries unsaved changes on complete scans. Startup requires access
+to the configured Redis and a decodable checkpoint. If Redis is disabled,
+history is local to the reader process and comments are unavailable.
 
 ## Verification
 
