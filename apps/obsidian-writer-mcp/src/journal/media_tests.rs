@@ -502,3 +502,56 @@ fn automatic_rules_never_override_moderation_warnings() {
         assert_eq!(r.status, expected);
     }
 }
+
+#[test]
+fn one_media_allowance_and_one_video_lookup_across_all_files() {
+    let (_base, mut cfg) = fixture();
+    cfg.destinations.insert("Source.md".into());
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.media_review.images = true;
+    cfg.media_review.videos = true;
+    cfg.review_image_limit = Some(1);
+    let red = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC";
+    let request = |first: &str, second: &str| {
+        let operations =
+            [("a", "List.md", first), ("b", "Source.md", second)].map(|(id, path, text)| {
+                json!({
+                    "op":"insert_block","id":id,"path":path,"revision":cfg.revision(path).unwrap(),
+                    "destination":{"kind":"root"},"block":{"kind":"paragraph","text":text}
+                })
+            });
+        crate::proposal::ProposalInput(
+            json!({"vault":"sample","idempotency_key":"group","operations":operations}),
+        )
+        .split()
+        .unwrap()
+    };
+    let videos = (0..8)
+        .map(|n| format!("https://youtu.be/xyz_123-45{n}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(cfg.preview_files(request(&videos, VIDEO)).is_err());
+    let files = request(
+        &format!("{VIDEO} ![](data:image/png;base64,{PNG})"),
+        &format!("{VIDEO} ![](data:image/png;base64,{red})"),
+    );
+    let id = cfg.preview_files(files).unwrap().proposal_id;
+    let mut calls = 0;
+    let r = cfg
+        .submit_with(&id, |job| {
+            calls += 1;
+            if let Job::Youtube { ids } = job {
+                assert_eq!(ids, ["abc_123-456"]);
+            }
+            Ok(vec![ready("Reviewed")])
+        })
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(r.status, Status::AwaitingApproval);
+    assert!(
+        r.media_review
+            .iter()
+            .chain(&r.additional_files[0].media_review)
+            .any(|m| m.analysis == Outcome::warning("image_review_limit"))
+    );
+}

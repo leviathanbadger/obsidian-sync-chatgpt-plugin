@@ -338,6 +338,37 @@ fn stdio_client_can_queue_but_cannot_approve() {
         sections["structuredContent"]["preview"]["inserted"],
         "## New\n### Open tasks\n"
     );
+    let pair = json!({
+        "vault":"fixture","idempotency_key":"multi",
+        "operations":[
+            {"id":"list","op":"add_tag","tag":"test","path":"List.md","revision":content_revision(text)},
+            {"id":"today","op":"add_tag","tag":"review","path":"Today.md","revision":content_revision(today)}
+        ]
+    });
+    let combined = call(
+        210,
+        "tools/call",
+        json!({"name":"preview_edits","arguments":pair}),
+    );
+    let combined = &combined["structuredContent"];
+    assert_eq!(combined["path"], "List.md");
+    assert_eq!(combined["additional_files"][0]["path"], "Today.md");
+    assert_eq!(
+        combined["additional_files"][0]["preview"]["outcomes"][0]["id"],
+        "today"
+    );
+    let mut invalid = pair;
+    for op in invalid["operations"].as_array_mut().unwrap() {
+        op["tag"] = json!("invalid//tag");
+    }
+    let issues = call(
+        211,
+        "tools/call",
+        json!({"name":"check_edit_conflicts","arguments":invalid}),
+    );
+    let issues = &issues["structuredContent"]["conflicts"];
+    assert_eq!(issues[0]["path"], "List.md");
+    assert_eq!(issues[1]["path"], "Today.md");
     let diagnostics = call(
         50,
         "tools/call",

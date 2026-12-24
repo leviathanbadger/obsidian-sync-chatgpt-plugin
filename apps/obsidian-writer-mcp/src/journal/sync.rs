@@ -60,7 +60,8 @@ impl Config {
         let _guard = self.lock()?;
         self.check_workspace()?;
         let mut record = self.lookup(id)?;
-        if record.receipt.status != Status::SavedLocally
+        if !record.additional.is_empty()
+            || record.receipt.status != Status::SavedLocally
             || record.batch.vault != observation.vault
             || record.batch.destination.path != observation.path
         {

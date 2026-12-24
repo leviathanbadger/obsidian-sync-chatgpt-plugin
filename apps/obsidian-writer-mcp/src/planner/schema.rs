@@ -16,7 +16,7 @@ fn signature(variant: &Value) -> String {
     let mut fields = Vec::new();
     let mut optional = Vec::new();
     for name in variant["properties"].as_object().unwrap().keys() {
-        if matches!(name.as_str(), "op" | "id") {
+        if matches!(name.as_str(), "op" | "id" | "path" | "revision") {
             continue;
         }
         if required.iter().any(|v| v == name) {
@@ -31,9 +31,9 @@ fn signature(variant: &Value) -> String {
 
 pub(super) fn guide(schema: &JsonObject) -> Vec<String> {
     let mut lines = vec![
-        "Each operation is a flat object with op, unique id and the fields below. ? marks optional fields. Omit unrelated fields.".into(),
+        "Each operation has op, globally unique id, optional path and revision, and the fields below. ? marks optional fields. Omit path to use destination. Otherwise specify path on every operation and pin each file with revision once.".into(),
         "Select original blocks by block_ref, block_id or unique content_hash. Add content_hash to pin a subtree. copy_task.target selects an original task in its named source.".into(),
-        "Use operation_ref as the only selector for a successful earlier result in this batch. Only update_section and move_section accept target.operation_ref. All other targets, split_list.before and merge_lists.second and separator require original blocks.".into(),
+        "Use operation_ref as the only selector for a successful earlier result in this file. Only update_section and move_section accept target.operation_ref. All other targets, split_list.before and merge_lists.second and separator require original blocks.".into(),
         "ensure_section, update_section and move_section return a section. Removals return no target. create_task, copy_task, move_task and update_task return a task. insert_block, update_block and move_block return a paragraph or list. split_list returns the second list and merge_lists the combined list.".into(),
         "Use section results as section destinations or heading siblings. Use task results as parent tasks or task siblings. Use paragraph/list results as block siblings and list results as list destinations. Root, first and last take no selector.".into(),
         r#"For destination use {"kind":"root"} or kind section, list or task with selector fields alongside kind. Use root or section for headings and blocks. copy_task.source is a sources alias."#.into(),
@@ -180,6 +180,13 @@ mod tests {
                 let strict = &route.input_schema;
                 let mut gateway = (**strict).clone();
                 for_gateway(&mut gateway);
+                assert!(
+                    !gateway["required"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|key| key == "destination")
+                );
                 let serialized = serde_json::to_string(&gateway).unwrap();
                 for unsupported in ["$ref", "$defs", "oneOf", "anyOf", "allOf"] {
                     assert!(!serialized.contains(unsupported), "{unsupported}");
@@ -212,6 +219,8 @@ mod tests {
                         assert!(fields.get(key).is_some(), "{key}");
                     }
                 }
+                assert_eq!(fields["path"]["type"], "string");
+                assert_eq!(fields["revision"]["type"], "string");
                 assert_eq!(
                     fields["target"]["properties"]["block_ref"]["type"],
                     "string"

@@ -308,10 +308,14 @@ impl Config {
     pub(super) fn evaluate(
         &self,
         record: &mut Record,
-        plan: Option<&crate::workspace::Plan>,
+        plans: &[crate::workspace::Plan],
         rebased: bool,
     ) -> bool {
-        let mut next = self.assess(record, plan.map(|p| (p.before.as_str(), p.after.as_str())));
+        let docs = plans
+            .iter()
+            .map(|p| (p.before.as_str(), p.after.as_str()))
+            .collect::<Vec<_>>();
+        let mut next = self.assess_files(record, &docs);
         record.receipt.approval_preview = None;
         if rebased && self.approval.reapprove_after_rebase {
             next.would_auto_approve = false;

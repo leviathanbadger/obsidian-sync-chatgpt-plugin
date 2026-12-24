@@ -264,7 +264,9 @@ lists which selectors can use an earlier result in a batch.
    on the writer replica for revision and conflict detection. The reader's
    `list_blocks` works on a different replica.
 2. Use `check_edit_conflicts` and `preview_edits` to plan one batch. Review
-   the diff and any skipped operations. Inspect `approval_preview` for
+   the first diff, all `additional_files` and any skipped operations.
+   See [editing several notes together](limited-writes.md#editing-several-notes-together).
+   Inspect `approval_preview` for
    `would_auto_approve`, `simulation` and the matching rule reasons before
    submitting. Simulation always requires a human. This forecast runs before
    screening and does not authorize a save. Check `approval_history` after
@@ -633,7 +635,11 @@ and skip conflicted proposals.
 
 ### Sharing a Sync exchange
 
-After one preflight pull the author can save up to 16 independent approvals
+One proposal can cover up to eight existing notes. Update Vault Companion
+before reviewing these proposals. An older client cannot acknowledge the
+full list of destinations, so the author refuses its decision.
+
+After one preflight pull the author can save up to 16 destinations
 in the same vault and run one bidirectional Sync. The limit bounds open files,
 in-memory plans and verification work. There is no extra waiting window.
 A human approval can share its exchange with proposals that already qualify
@@ -644,8 +650,9 @@ own decisions.
   can read the same source. If either writes a source of the other, the
   later proposal waits for reassessment. Unrelated work can proceed.
 - Each proposal retains its ID, permission checks, backup, status events and
-  reader proof. A slow proof leaves that file pending while others can reach
-  `verified`. Check each proposal with `get_edit_status`.
+  reader proofs. A proposal reaches `verified` only after every changed
+  note matches its independently pulled revision. A separate proposal
+  can finish earlier. Check each ID with `get_edit_status`.
 - **Sync does not make a multi-file save atomic.** If staging fails, no
   upload is attempted. If a write is interrupted or an upload cannot be
   confirmed, inspect each affected receipt and preserve the replica.
@@ -780,7 +787,10 @@ in [journal recovery](writer-recovery.md). Preserve the author claim and the
 remote versions before manual repairs. Conflicted copies, a changed file
 identity or disagreement between the author and independent export prevent
 confirmation. If the versions were manually reconciled, explicitly supply
-the chosen exact revision. This command checks existing bytes only.
+the chosen exact revision. For a multi-note proposal set `verified_revision`
+to the comma-separated list of exact revisions, first `path` followed by
+`additional_files` in receipt order. Include unchanged destinations.
+This command checks existing bytes only.
 
 ```bash
 "${k[@]}" exec "$app" -c author-0 -- obsidian-writer-mcp reconcile-headless "$policy" "$id" "$verified_revision"
@@ -792,6 +802,8 @@ The network-disabled writer fixture exercises manual review and unattended
 publication against simulated Sync. It checks that two independent approvals
 share one pull and one upload, both files receive separate reader proofs,
 a pending manual proposal stays untouched and failed uploads never replay.
+It also withholds the second reader proof for a two-note proposal and
+checks that the whole proposal stays unverified until both match.
 The stdio test checks proposal status subscriptions. These checks do not
 exercise automatic publication against a real remote.
 

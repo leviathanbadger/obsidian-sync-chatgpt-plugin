@@ -1,5 +1,5 @@
 //! Group independent approved proposals under one vault-wide Sync exchange.
-//! Each file still has its own save intent, backup, publication guard and proof.
+//! One durable intent per proposal, one backup and proof per changed file.
 use super::*;
 use crate::workspace::Plan;
 use std::{collections::BTreeSet, io::Seek};
@@ -35,6 +35,13 @@ impl Dependencies {
     // Reserve even a deferred proposal's files to prevent a later dependent
     // edit from overtaking it. Shared read-only sources are fine.
     fn reserve(&mut self, record: &Record) -> Result<bool> {
+        let mut independent = true;
+        for file in record.files() {
+            independent &= self.reserve_file(file)?;
+        }
+        Ok(independent)
+    }
+    fn reserve_file(&mut self, record: &Record) -> Result<bool> {
         let path = &record.batch.destination.path;
         let identity = record
             .identities
@@ -55,8 +62,7 @@ impl Dependencies {
 
 struct Prepared {
     record: Record,
-    plan: Plan,
-    file: File,
+    files: Vec<(Plan, File)>,
 }
 
 impl Config {
@@ -70,8 +76,10 @@ impl Config {
     ) -> Result<Option<Receipt>> {
         let mut dependencies = Dependencies::default();
         let mut ready = Vec::new();
+        let mut count = 0;
         if let Some(record) = reviewed {
             dependencies.reserve(&record)?;
+            count = 1 + record.additional.len();
             ready.push(
                 self.prepare_save(record)?
                     .ok_or("Review changed before publication")?,
@@ -85,10 +93,12 @@ impl Config {
                 let record = self.lookup(&item.proposal_id)?;
                 if record.receipt.status == Status::Approved
                     && dependencies.reserve(&record)?
+                    && count + record.additional.len() < MAX_PUBLICATION
                     && let Some(prepared) = self.prepare_save(record)?
                 {
+                    count += prepared.files.len();
                     ready.push(prepared);
-                    if !sync || ready.len() == MAX_PUBLICATION {
+                    if !sync || count == MAX_PUBLICATION {
                         break;
                     }
                 }
@@ -116,8 +126,11 @@ impl Config {
         // Sync uploads the entire replica. Never run it after a staging error
         // or on a changed local file. Recovery must not retry the group.
         let matches = |r: &Record| {
-            self.checked_destination(r)
-                .is_ok_and(|(text, _)| content_revision(&text) == r.receipt.preview.after_revision)
+            r.files().all(|file| {
+                self.checked_destination(file).is_ok_and(|(text, _)| {
+                    content_revision(&text) == file.receipt.preview.after_revision
+                })
+            })
         };
         if sync && saved.iter().all(matches) && execute(Phase::Publish).is_ok() {
             let since = now()?;
@@ -137,17 +150,18 @@ impl Config {
         {
             eprintln!("Queue reassessment deferred until the next refresh");
         }
-        Ok(saved.into_iter().next().map(|r| r.receipt))
+        Ok(saved.into_iter().next().map(Record::output))
     }
 
     fn prepare_save(&self, mut record: Record) -> Result<Option<Prepared>> {
-        if !media::complete(&record.receipt.media_review)
-            || (record.receipt.status == Status::Approved
-                && media::warned(&record.receipt.media_review))
-        {
+        if record.files().any(|file| {
+            !media::complete(&file.receipt.media_review)
+                || (record.receipt.status == Status::Approved
+                    && media::warned(&file.receipt.media_review))
+        }) {
             return Err("Media requires human review");
         }
-        let mut plan = match self.preflight(&record) {
+        let plans = match self.preflight_files(&record) {
             Ok(plan) => plan,
             Err(reason) => {
                 // A withdrawn grant or swapped image may invalidate the
@@ -162,70 +176,140 @@ impl Config {
             }
         };
         if record.receipt.status == Status::Approved {
-            self.evaluate(&mut record, Some(&plan), false);
+            self.evaluate(&mut record, &plans, false);
             if record.receipt.status != Status::Approved {
                 self.save(&record)?;
                 return Ok(None);
             }
         }
-        // Discard any large review inputs once the manifest has been checked.
-        plan.review.clear();
-        let path = &record.batch.destination.path;
-        let mut file = self.locked_destination(path, &plan.identities[path])?;
-        if read(&file)? != plan.before || record.receipt.expired(now()?) {
-            return Err("Stale or expired approval");
+        let mut files = vec![];
+        for (member, mut plan) in record.files().zip(plans) {
+            plan.review.clear();
+            let path = &member.batch.destination.path;
+            let mut file = self.locked_destination(path, &plan.identities[path])?;
+            if read(&file)? != plan.before || record.receipt.expired(now()?) {
+                return Err("Stale or expired approval");
+            }
+            file.rewind().map_err(|_| "Unreadable note")?;
+            files.push((plan, file));
         }
-        file.rewind().map_err(|_| "Unreadable note")?;
-        Ok(Some(Prepared { record, plan, file }))
+        Ok(Some(Prepared { record, files }))
     }
 
     fn save_local(&self, prepared: Prepared, sync: bool) -> Result<Record> {
-        let Prepared {
-            mut record,
-            plan,
-            mut file,
-        } = prepared;
-        let id = &record.receipt.proposal_id;
-        let path = &record.batch.destination.path;
-        if read(&file)? != plan.before || record.receipt.expired(now()?) {
-            return Err("Stale or expired approval");
+        let Prepared { mut record, files } = prepared;
+        // Back up every file and persist a single intent before touching any
+        // destination. Recovery can distinguish local staging from possible Sync.
+        for (member, (plan, file)) in record.files().zip(&files) {
+            if read(file)? != plan.before || record.receipt.expired(now()?) {
+                return Err("Stale or expired approval");
+            }
+            let mut original = NamedTempFile::new_in(&self.state).map_err(|_| "Cannot back up")?;
+            original
+                .write_all(plan.before.as_bytes())
+                .and_then(|_| original.as_file().sync_all())
+                .map_err(|_| "Cannot back up")?;
+            original
+                .persist_noclobber(member.backup(self)?)
+                .map_err(|_| "Check existing backup")?;
         }
-        let backup = self.state.join(format!("before-{}.bak", key(id)?));
-        let mut original = NamedTempFile::new_in(&self.state).map_err(|_| "Cannot back up")?;
-        original
-            .write_all(plan.before.as_bytes())
-            .and_then(|_| original.as_file().sync_all())
-            .map_err(|_| "Cannot back up")?;
-        original
-            .persist_noclobber(backup)
-            .map_err(|_| "Check existing backup")?;
         record.receipt.status = Status::RecoveryRequired;
+        record.local_pending = !record.additional.is_empty();
         if sync {
             record.receipt.transfer = Some(Transfer::Uncertain { since: now()? });
         }
         self.save(&record)?;
-        // Keep the checked handle throughout. No rename, create or path reopen
-        // for writing. An interrupted in-place write leaves a durable backup.
-        file.rewind()
-            .and_then(|_| file.write_all(plan.after.as_bytes()))
-            .and_then(|_| file.set_len(plan.after.len() as u64))
-            .and_then(|_| file.sync_all())
-            .and_then(|_| file.rewind())
-            .map_err(|_| "Save interrupted. Check backup")?;
-        if read(&file)? != plan.after {
-            return Err("Verification failed. Check backup");
+        if let Err(error) = self.write_files(&record, files) {
+            if record.local_pending {
+                self.rollback_local(&mut record)?;
+            }
+            return Err(error);
         }
-        drop(file);
-        if self.checked_destination(&record)?.0 != plan.after {
-            return Err("Destination changed. Check backup");
-        }
+        record.local_pending = false;
         record.receipt.status = Status::SavedLocally;
-        self.save(&record)?;
-        // Missing evidence only disables future cleanup. It cannot undo a
-        // successful save or prevent its one authorized Sync publication.
-        if self.remember_frontmatter(path, &plan).is_err() {
-            eprintln!("Could not update frontmatter ownership in the private journal");
+        if let Err(error) = self.save(&record) {
+            // No upload has started. If rollback itself fails, leave the
+            // durable intent blocking further Sync until recovery.
+            if !record.additional.is_empty() {
+                self.rollback_local(&mut record)?;
+            }
+            return Err(error);
         }
         Ok(record)
     }
+
+    fn write_files(&self, record: &Record, files: Vec<(Plan, File)>) -> Result<()> {
+        for (member, (plan, mut file)) in record.files().zip(files) {
+            if plan.before == plan.after {
+                continue;
+            }
+            file.rewind().map_err(|_| "Unreadable note")?;
+            if read(&file)? != plan.before {
+                return Err("Destination changed before save");
+            }
+            replace_bytes(file, &plan.after)?;
+            if self.checked_destination(member)?.0 != plan.after {
+                return Err("Destination changed. Check backup");
+            }
+            if self
+                .remember_frontmatter(&member.batch.destination.path, &plan)
+                .is_err()
+            {
+                eprintln!("Could not update frontmatter ownership in the private journal");
+            }
+        }
+        if record.files().any(|f| {
+            !self
+                .checked_destination(f)
+                .is_ok_and(|(text, _)| content_revision(&text) == f.receipt.preview.after_revision)
+        }) {
+            return Err("Destination changed. Check backup");
+        }
+        Ok(())
+    }
+
+    pub(super) fn rollback_local(&self, record: &mut Record) -> Result<()> {
+        let mut failed = false;
+        for member in record.files() {
+            // Never overwrite an unrecognized edit or follow a replaced file.
+            // Continue restoring the remaining known files even on an error.
+            let restore = || -> Result<()> {
+                let (before, after) = self.versions(member)?;
+                let (current, id) = self.checked_destination(member)?;
+                if current == before {
+                    return Ok(());
+                }
+                if current != after {
+                    return Err("Unrecognized local bytes");
+                }
+                let file = self.locked_destination(&member.batch.destination.path, &id)?;
+                if read(&file)? != after {
+                    return Err("Destination changed during rollback");
+                }
+                replace_bytes(file, &before)
+            };
+            failed |= restore().is_err();
+        }
+        if failed {
+            return Err("Incomplete local rollback. Preserve backups and reconcile before Sync");
+        }
+        record.local_pending = false;
+        record.receipt.status = Status::OriginalIntact;
+        record.receipt.transfer = None;
+        self.save(record)
+    }
+}
+
+// Always write through the validated handle. A rename could recreate a deleted file.
+fn replace_bytes(mut file: File, text: &str) -> Result<()> {
+    file.rewind()
+        .and_then(|_| file.write_all(text.as_bytes()))
+        .and_then(|_| file.set_len(text.len() as u64))
+        .and_then(|_| file.sync_all())
+        .and_then(|_| file.rewind())
+        .map_err(|_| "Save interrupted. Check backup")?;
+    if read(&file)? != text {
+        return Err("Verification failed. Check backup");
+    }
+    Ok(())
 }

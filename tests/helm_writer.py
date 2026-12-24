@@ -312,6 +312,8 @@ def main():
                 assert "patch" not in json.dumps(tool["inputSchema"])
                 item = tool["inputSchema"]["properties"]["operations"]["items"]
                 assert item["type"] == "object" and "oneOf" not in item
+                assert "destination" not in tool["inputSchema"]["required"]
+                assert all(item["properties"][field]["type"] == "string" for field in ("path", "revision"))
                 assert "copy_task" in item["properties"]["op"]["enum"]
                 assert item["properties"]["target"]["properties"]["block_ref"]["type"] == "string"
         proposal = preview["proposal_id"]

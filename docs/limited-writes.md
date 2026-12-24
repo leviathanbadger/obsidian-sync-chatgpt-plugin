@@ -2,8 +2,8 @@
 
 **Disabled by default.** Use the [Headless author pilot](headless-writer.md)
 for reviewed Sync publication or the offline fixture below.
-A batch can read several notes and edit one existing
-Markdown note in one approval and one save. Source notes stay unchanged.
+A proposal can edit up to eight existing Markdown notes in the same vault
+with one approval. Read-only source notes stay unchanged.
 Reject a missing destination even in a folder with
 no known template. File creation, renaming, deletion and restore are out
 of scope.
@@ -204,7 +204,7 @@ Headless publication. The unauthenticated reader has no write tools.
 | W7 | [Edit properties, tags and aliases](#properties-tags-and-aliases). | Validate typed values, preserve unrelated YAML and the Markdown body, and refuse stale field changes. |
 | W8 | [Conflict reporting, semantic rebase, recovery, undo and offline Sync comparisons](writer-recovery.md). | Recheck identities, approvals and exact revisions. Keep divergent saves blocked. |
 | W9 | [Dedicated Headless author](headless-writer.md). | One pull and upload per group of independent approvals, per-file verification and a durable stop on uncertainty. |
-| Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
+| W10 | [Multiple destinations](#editing-several-notes-together). | One decision, coordinated local save and reader confirmation for every changed destination. |
 
 ## Batch contract
 
@@ -214,6 +214,42 @@ through approval. Resolve all selectors against the original full
 Markdown, including tasks omitted by pagination or filters. Give each
 operation a unique ID so later operations can reference newly planned items.
 Never use a result row number or task text as identity.
+
+### Editing several notes together
+
+Use the same arguments with `check_edit_conflicts` and `preview_edits`.
+Read each destination with `list_edit_blocks` first and replace the revision
+placeholders below. This proposal tags two notes in one review.
+
+```json
+{
+  "vault": "Example",
+  "idempotency_key": "review-project-42",
+  "destination": {"path": "Plan.md", "revision": "PLAN_REV"},
+  "operations": [
+    {"op": "add_tag", "id": "plan", "tag": "review"},
+    {"op": "add_tag", "id": "log", "tag": "review", "path": "Log.md", "revision": "LOG_REV"},
+    {"op": "add_tag", "id": "followup", "tag": "next", "path": "Log.md"}
+  ]
+}
+```
+
+- The proposal's `destination` supplies the default path and revision.
+  Without it, put `path` on every operation. Pin each distinct path once
+  with `revision`. Repeated revisions must agree. An operation's nested
+  `destination` still selects a location **within** that note.
+- The 64-operation and 64 KiB limits apply to the entire request.
+  IDs must be unique across notes. Operations within each file keep their
+  original order. Selectors and `operation_ref` stay in that file. A
+  `copy_task` source must be read-only throughout the proposal.
+- Inspect `path` and `preview` for the first operation's note and every
+  `additional_files` entry in order of first use. Each contains its own
+  diff, outcomes, conflicts and screening results. One `proposal_id`,
+  `preview_version`, approval decision, cancellation and transfer cover
+  the set. The strictest applicable approval action wins.
+- Check permissions on every destination. Use the default failure policy
+  when the changes depend on each other. File creation and new attachments
+  are outside this API.
 
 ### Block references and conflicts
 
@@ -667,10 +703,10 @@ The reference in the last operation explicitly depends on the move.
   failed final validation block the whole commit. Never shrink or recompute
   the approved subset during application.
 
-Initially reject multiple writable destinations. Copying a task and marking
-the original complete would change two files. A future multi-file mode must
-report per-file outcomes and possible partial success. No atomic cross-file
-commit or automatic rollback over newer edits.
+Each destination must pass preflight before the first local write.
+`best_effort` changes the planned subset only. A failure while saving
+that subset stops the upload and triggers [local recovery](writer-recovery.md#interrupted-saves).
+Obsidian Sync can deliver individual files at different times.
 
 ## Requirements for live approval, synchronization and recovery
 

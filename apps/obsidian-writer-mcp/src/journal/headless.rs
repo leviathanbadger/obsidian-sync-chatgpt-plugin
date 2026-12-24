@@ -116,7 +116,7 @@ impl Config {
         };
         let id = &receipt.proposal_id;
         if !self.publication_active(id)? {
-            return Ok(self.lookup(id)?.receipt);
+            return Ok(self.lookup(id)?.output());
         }
         if receipt.status == Status::RecoveryRequired {
             receipt.status = Status::Saving;
@@ -189,7 +189,7 @@ impl Config {
         &self,
         id: &str,
         accept: Option<&str>,
-        verify: impl FnOnce(u64, &str, &str) -> Result<()>,
+        mut verify: impl FnMut(u64, &str, &str) -> Result<()>,
     ) -> Result<Receipt> {
         // Only verification can clear an outstanding transfer. Serialize
         // observers separately so the network round trip never stalls planning.
@@ -205,36 +205,64 @@ impl Config {
         let since = match transfer {
             Transfer::Publishing { .. } => return Err("Publication in progress"),
             Transfer::Uncertain { since } | Transfer::Published { since } => since,
-            _ => return Ok(record.receipt),
+            _ => return Ok(record.output()),
         };
-        self.versions(&record)?;
-        let (local, _) = self.checked_destination(&record)?;
-        let expected = accept.unwrap_or(&record.receipt.preview.after_revision);
-        if content_revision(&local) != expected {
-            return Err(
-                "Author and independently pulled revisions do not agree with the selected revision",
-            );
+        // Operator reconciliation pins every destination in review order.
+        // A single revision must never stand in for an entire group.
+        let selected: Vec<&str> = match accept {
+            Some(list) => list.split(',').collect(),
+            None => record
+                .files()
+                .map(|file| file.receipt.preview.after_revision.as_str())
+                .collect(),
+        };
+        if selected.len() != 1 + record.additional.len() {
+            return Err("Supply one comma-separated revision per destination in review order");
+        }
+        let check = |file: &Record, revision: &str| -> Result<()> {
+            self.versions(file)?;
+            let (local, _) = self.checked_destination(file)?;
+            if content_revision(&local) != revision {
+                return Err(
+                    "Author and independently pulled revisions do not agree with the selected revision",
+                );
+            }
+            Ok(())
+        };
+        for (file, revision) in record.files().zip(&selected) {
+            check(file, revision)?;
         }
         drop(guard);
-        verify(since, &record.batch.destination.path, expected)?;
+        for (file, revision) in record.files().zip(&selected) {
+            if accept.is_some()
+                || file.receipt.preview.before_revision != file.receipt.preview.after_revision
+            {
+                verify(since, &file.batch.destination.path, revision)?;
+            }
+        }
         let _guard = self.lock()?;
         let mut current = self.lookup(id)?;
         if current.receipt.status != Status::SavedLocally
             || current.receipt.transfer != Some(transfer)
-            || current.batch.destination.path != record.batch.destination.path
-            || current.receipt.preview.after_revision != record.receipt.preview.after_revision
-            || content_revision(&self.checked_destination(&current)?.0) != expected
+            || current
+                .files()
+                .map(|f| (&f.batch.destination.path, &f.receipt.preview.after_revision))
+                .ne(record
+                    .files()
+                    .map(|f| (&f.batch.destination.path, &f.receipt.preview.after_revision)))
         {
             return Err("Author changed during verification. Check get_edit_status");
         }
-        self.versions(&current)?;
+        for (file, revision) in current.files().zip(&selected) {
+            check(file, revision)?;
+        }
         current.receipt.transfer = Some(if accept.is_some() {
             Transfer::Reconciled { at: now()? }
         } else {
             Transfer::Verified { at: now()? }
         });
         self.save(&current)?;
-        Ok(current.receipt)
+        Ok(current.output())
     }
 }
 
@@ -265,6 +293,61 @@ mod tests {
         cfg.destinations.insert("Other.md".into());
         std::fs::write(cfg.root.join("Other.md"), "Other\\n").unwrap();
         (base, cfg)
+    }
+
+    #[test]
+    fn grouped_approval_requires_all_proofs_and_blocks_overlapping_submissions() {
+        let (_base, cfg) = automatic_fixture();
+        let input = crate::proposal::ProposalInput(serde_json::json!({
+            "vault":"sample","idempotency_key":"group",
+            "operations":[
+                {"op":"add_tag","id":"a","tag":"first","path":"List.md","revision":cfg.revision("List.md").unwrap()},
+                {"op":"add_tag","id":"b","tag":"second","path":"Other.md","revision":cfg.revision("Other.md").unwrap()}
+            ]
+        }));
+        let preview = cfg.preview_files(input.split().unwrap()).unwrap();
+        let id = preview.proposal_id;
+        assert_eq!(cfg.submit(&id).unwrap().status, Status::Approved);
+        let mut calls = vec![];
+        cfg.pump(false, true, |phase| {
+            calls.push(phase);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, [Phase::Pull, Phase::Publish]);
+        let later = cfg.preview(proposal(&cfg, "Other.md", "later")).unwrap();
+        assert!(cfg.submit(&later.proposal_id).is_err());
+        let first = preview.preview.after_revision;
+        let second = &preview.additional_files[0].preview.after_revision;
+        assert!(
+            cfg.verify_with(&id, Some(&first), |_, _, _| panic!())
+                .is_err()
+        );
+        assert!(
+            cfg.verify_with(&id, None, |_, path, _| if path == "List.md" {
+                Ok(())
+            } else {
+                Err("missing")
+            })
+            .is_err()
+        );
+        assert!(matches!(
+            cfg.status(&id).unwrap().transfer,
+            Some(Transfer::Published { .. })
+        ));
+        let mut proofs = vec![];
+        let confirmed = cfg
+            .verify_with(&id, Some(&format!("{first},{second}")), |_, path, _| {
+                proofs.push(path.to_owned());
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(proofs, ["List.md", "Other.md"]);
+        assert!(matches!(
+            confirmed.transfer,
+            Some(Transfer::Reconciled { .. })
+        ));
+        assert!(cfg.submit(&later.proposal_id).is_ok());
     }
 
     #[test]
@@ -494,7 +577,7 @@ mod tests {
         let receipt = cfg
             .verify_with(&id, None, |_, _, _| {
                 assert!(cfg.conflicts(other.clone())?.is_empty());
-                let independent = cfg.preview(other)?.proposal_id;
+                let independent = cfg.preview(other.clone())?.proposal_id;
                 assert_eq!(
                     cfg.submit(&independent).unwrap().status,
                     Status::AwaitingApproval

@@ -9,9 +9,13 @@ mod notifications;
 use crate::media;
 mod queue;
 pub(crate) use notifications::Watches;
+mod files;
 #[cfg(test)]
 mod media_tests;
 mod publication;
+use files::FilePreview;
+#[cfg(test)]
+mod files_tests;
 #[cfg(test)]
 mod queue_tests;
 mod worker;
@@ -82,6 +86,12 @@ pub enum Origin {
 
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Receipt {
+    /// First destination. preview describes this file. Review every additional_files entry as well.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// Further destinations in the same decision, each with its own diff and screening.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub additional_files: Vec<FilePreview>,
     #[serde(default)]
     pub origin: Option<Origin>,
     /// A replacement never inherits the original's approval.
@@ -127,6 +137,14 @@ pub struct Receipt {
 
 #[derive(Serialize, Deserialize)]
 struct Record {
+    // Only the primary record owns lifecycle state. Other files are embedded
+    // in the same atomic journal replacement, never independently addressable.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    additional: Vec<Record>,
+    #[serde(default)]
+    slot: usize,
+    #[serde(default)]
+    local_pending: bool,
     policy: String,
     #[serde(default)]
     created_at_unix: u64,
@@ -230,12 +248,12 @@ impl Config {
 
     fn stored_record(&self, token: &str) -> Result<Record> {
         let path = self.record_path(token);
-        let record: Record =
-            serde_json::from_reader(File::open(path).map_err(|_| "Proposal unavailable")?)
-                .map_err(|_| "Invalid journal")?;
+        let bytes = std::fs::read(path).map_err(|_| "Proposal unavailable")?;
+        let record = files::decode(&bytes)?;
         if key(&record.receipt.proposal_id)? != token || record.batch.vault != self.vault {
             return Err("Journal identity mismatch");
         }
+        record.validate_files()?;
         Ok(record)
     }
 
@@ -247,12 +265,14 @@ impl Config {
         record.expire(&policy, now()?);
         if record.policy != policy {
             self.check_workspace()?;
-            if !self.access(&record.batch.destination.path)?.destination {
-                return Err("Historical proposal outside current writer grants");
-            }
-            for source in record.batch.sources.values() {
-                if !self.access(&source.path)?.source {
+            for member in record.files() {
+                if !self.access(&member.batch.destination.path)?.destination {
                     return Err("Historical proposal outside current writer grants");
+                }
+                for source in member.batch.sources.values() {
+                    if !self.access(&source.path)?.source {
+                        return Err("Historical proposal outside current writer grants");
+                    }
                 }
             }
         }
@@ -267,7 +287,12 @@ impl Config {
         Ok(record)
     }
 
+    #[cfg(test)]
     pub fn preview(&self, batch: Request) -> Result<Receipt> {
+        self.preview_files(vec![batch])
+    }
+
+    pub fn preview_files(&self, files: Vec<Request>) -> Result<Receipt> {
         // Offline CLI installations have no worker to expire old journal
         // entries. Skip housekeeping if an author is already active.
         if !self.headless
@@ -276,7 +301,7 @@ impl Config {
             let _planning = self.planning_lock()?;
             self.prune_history()?;
         }
-        self.propose(batch, None)
+        self.propose(files, None)
     }
 
     pub fn rebase(&self, id: &str, new_key: String) -> Result<Receipt> {
@@ -285,12 +310,18 @@ impl Config {
         if original.policy != self.policy() {
             return Err(POLICY_CHANGED);
         }
-        let mut request = original
-            .request
-            .clone()
-            .ok_or("Original semantic request unavailable. Rediscover and preview")?;
-        request.idempotency_key = new_key;
-        let next = self.propose(request, Some(&original))?;
+        let requests = original
+            .files()
+            .map(|f| {
+                let mut req = f
+                    .request
+                    .clone()
+                    .ok_or("Original semantic request unavailable. Rediscover and preview")?;
+                req.idempotency_key = new_key.clone();
+                Ok(req)
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let next = self.propose(requests, Some(&original))?;
         if matches!(
             original.receipt.status,
             Status::Preview | Status::Expired | Status::AwaitingApproval | Status::Conflicted
@@ -314,18 +345,26 @@ impl Config {
         if existing.digest != digest {
             return Err("Idempotency key already used for another batch");
         }
-        self.visible_receipt(existing.receipt).map(Some)
+        self.visible_receipt(existing.output()).map(Some)
     }
 
-    fn propose(&self, request: Request, original: Option<&Record>) -> Result<Receipt> {
-        request.validate()?;
+    fn propose(&self, requests: Vec<Request>, original: Option<&Record>) -> Result<Receipt> {
+        for req in &requests {
+            req.validate()?;
+        }
+        let request = requests.first().ok_or("Expected at least one file")?;
         let _planning = self.planning_lock()?;
         let hash = content_revision(&request.idempotency_key);
         let key = &hash[7..];
         let origin = original.map(|r| Origin::Rebase {
             proposal_id: r.receipt.proposal_id.clone(),
         });
-        let json = serde_json::to_string(&request).map_err(|_| "Invalid request")?;
+        let json = (if requests.len() == 1 {
+            serde_json::to_string(request)
+        } else {
+            serde_json::to_string(&requests)
+        })
+        .map_err(|_| "Invalid request")?;
         let digest = match original {
             None => content_revision(&json),
             Some(record) => {
@@ -345,53 +384,79 @@ impl Config {
         }
         self.check_capacity()?;
         self.prune()?;
-        let (batch, resolution, plan) = self.compile(request.clone())?;
-        if original.is_some_and(|old| {
-            old.identities != plan.identities || old.image_digests != plan.image_digests
-        }) {
-            return Err("Input identity changed. Rediscover before editing");
+        let id = format!("{key}.{}", Uuid::new_v4());
+        let expires = self.preview_expiry()?;
+        let created = now()?;
+        let mut records = Vec::new();
+        let mut plans = Vec::new();
+        let mut limits = media::Limits::default();
+        for (slot, request) in requests.into_iter().enumerate() {
+            let (batch, resolution, plan) = self.compile(request.clone())?;
+            limits.include(&plan)?;
+            if original.is_some_and(|old| {
+                old.files().nth(slot).is_none_or(|f| {
+                    f.identities != plan.identities || f.image_digests != plan.image_digests
+                })
+            }) {
+                return Err("Input identity changed. Rediscover before editing");
+            }
+            let receipt = Receipt {
+                path: Some(batch.destination.path.clone()),
+                additional_files: vec![],
+                client_reference: request.client_reference.clone(),
+                conflicts: Conflict::skipped(&plan.preview),
+                origin: None,
+                superseded_by: None,
+                sync_observation: None,
+                transfer: None,
+                proposal_id: id.clone(),
+                status: if plan.before == plan.after {
+                    Status::Unchanged
+                } else {
+                    Status::Preview
+                },
+                expires_at_unix: expires,
+                queued_at_unix_ms: None,
+                preview_version: 1,
+                approval_history: vec![],
+                approval_preview: None,
+                screening: Default::default(),
+                approval_since: None,
+                resolution,
+                media_review: media::pending(&plan.review),
+                preview: plan.preview,
+            };
+            let record = Record {
+                additional: vec![],
+                slot,
+                local_pending: false,
+                policy: self.policy(),
+                created_at_unix: created,
+                backup_only: false,
+                digest: digest.clone(),
+                request: Some(request),
+                batch,
+                identities: plan.identities,
+                image_digests: plan.image_digests,
+                receipt,
+            };
+            records.push(record);
+            plans.push((plan.before, plan.after));
         }
-        let receipt = Receipt {
-            client_reference: request.client_reference.clone(),
-            conflicts: Conflict::skipped(&plan.preview),
-            origin,
-            superseded_by: None,
-            sync_observation: None,
-            transfer: None,
-            proposal_id: format!("{key}.{}", Uuid::new_v4()),
-            status: if plan.before == plan.after {
-                Status::Unchanged
-            } else {
-                Status::Preview
-            },
-            expires_at_unix: self.preview_expiry()?,
-            queued_at_unix_ms: None,
-            preview_version: 1,
-            approval_history: vec![],
-            approval_preview: None,
-            screening: Default::default(),
-            approval_since: None,
-            resolution,
-            media_review: media::pending(&plan.review),
-            preview: plan.preview,
-        };
-        let mut record = Record {
-            policy: self.policy(),
-            created_at_unix: now()?,
-            backup_only: false,
-            digest,
-            request: Some(request),
-            batch,
-            identities: plan.identities,
-            image_digests: plan.image_digests,
-            receipt,
-        };
-        if record.receipt.status == Status::Preview {
-            record.receipt.approval_preview =
-                Some(self.assess(&record, Some((&plan.before, &plan.after))));
+        let mut record = records.remove(0);
+        record.additional = records;
+        record.receipt.origin = origin;
+        record.validate_files()?;
+        if record.files().any(|f| f.receipt.status == Status::Preview) {
+            record.receipt.status = Status::Preview;
+            let documents = plans
+                .iter()
+                .map(|p| (p.0.as_str(), p.1.as_str()))
+                .collect::<Vec<_>>();
+            record.receipt.approval_preview = Some(self.assess_files(&record, &documents));
         }
         self.save(&record)?;
-        Ok(record.receipt)
+        Ok(record.output())
     }
 
     pub fn status(&self, id: &str) -> Result<Receipt> {
@@ -401,30 +466,30 @@ impl Config {
             Status::Preview | Status::AwaitingApproval | Status::Approved
         ) {
             self.check_workspace()?;
-            for note in record
-                .batch
-                .sources
-                .values()
-                .chain([&record.batch.destination])
-            {
-                let issue = match self.snapshot(&note.path) {
-                    Ok((_, identity)) if Some(&identity) != record.identities.get(&note.path) => {
-                        Some("Input identity changed")
+            let mut conflicts = vec![];
+            for part in record.files() {
+                for note in part.batch.sources.values().chain([&part.batch.destination]) {
+                    let issue = match self.snapshot(&note.path) {
+                        Ok((_, identity)) if Some(&identity) != part.identities.get(&note.path) => {
+                            Some("Input identity changed")
+                        }
+                        Ok((text, _)) if content_revision(&text) != note.revision => {
+                            Some("Input revision changed")
+                        }
+                        Err(_) => Some("Input missing or inaccessible"),
+                        _ => None,
+                    };
+                    if let Some(reason) = issue {
+                        let mut conflict = Conflict::input(reason, &record, self.tunnel_session);
+                        conflict.path = Some(note.path.clone());
+                        conflicts.push(conflict);
+                        break;
                     }
-                    Ok((text, _)) if content_revision(&text) != note.revision => {
-                        Some("Input revision changed")
-                    }
-                    Err(_) => Some("Input missing or inaccessible"),
-                    _ => None,
-                };
-                if let Some(reason) = issue {
-                    let conflict = Conflict::input(reason, &record, self.tunnel_session);
-                    record.receipt.conflicts.push(conflict);
-                    break;
                 }
             }
+            record.receipt.conflicts.extend(conflicts);
         }
-        self.visible_receipt(record.receipt)
+        self.visible_receipt(record.output())
     }
 
     fn check_capacity(&self) -> Result<()> {
@@ -466,7 +531,7 @@ impl Config {
                 );
             }
         }
-        Ok(record.receipt)
+        Ok(record.output())
     }
 
     pub fn submit(&self, id: &str) -> Submission<Receipt> {
@@ -478,7 +543,7 @@ impl Config {
         if self.tunnel_session && record.receipt.origin.is_some() {
             return Err("Only a local planner may submit a recovery proposal".into());
         }
-        if record.receipt.resolution.rebased
+        if record.rebased()
             && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
         {
             return Err(if self.tunnel_session {
@@ -529,7 +594,7 @@ impl Config {
         let mut guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if record.receipt.status != Status::Preview {
-            return Ok(record.receipt);
+            return Ok(record.output());
         }
         let mut pending = self.check_submission(&record)?;
         // Preview creation can overlap a pull or publication. Reconcile only
@@ -537,7 +602,7 @@ impl Config {
         let relocated = match self.reassess(&mut record) {
             Ok(_) if record.receipt.status == Status::Unchanged => {
                 self.save(&record)?;
-                return Ok(record.receipt);
+                return Ok(record.output());
             }
             Ok(changed) => changed,
             Err(reason) => {
@@ -547,49 +612,54 @@ impl Config {
                 record.receipt.preview_version += 1;
                 self.stamp_submission(&mut record.receipt, &pending)?;
                 self.save(&record)?;
-                return Ok(record.receipt);
+                return Ok(record.output());
             }
         };
-        let mut plan = if self.moderation.enabled
-            || !record.receipt.media_review.is_empty()
-            || !self.media_review.disabled()
-            || self.approval.mode == obsidian_vaults::write_policy::ApprovalMode::Conditional
-        {
-            Some(self.preflight(&record)?)
-        } else {
-            None
-        };
-        if let Some(input) = &plan {
-            let text = self.inserted(input);
-            record.receipt.screening.settings = self.moderation.fingerprint();
-            if !input.review.is_empty() || text.is_some() {
-                // Do not hold the author lock across provider calls. A concurrent
-                // cancellation is terminal even if a provider returns successfully.
-                let _review_lock = self.lock_file("media-review.lock")?;
-                drop(guard);
-                let report = media::run(
-                    self,
-                    &record.batch.destination.path,
-                    &input.review,
-                    &mut send,
-                )?;
-                let screening = self.screen(&report, text, send);
-                guard = self.lock()?;
-                let latest = self.lookup(id)?;
-                if latest.receipt.status != Status::Preview {
-                    return Ok(latest.receipt);
+        let mut plans = self.preflight_files(&record)?;
+        let screening = plans
+            .iter()
+            .any(|p| !p.review.is_empty() || self.inserted(p).is_some());
+        if screening {
+            // Keep one cancellation window across all provider calls. A decision
+            // applies to the entire reviewed set, never an individual file.
+            let _review_lock = self.lock_file("media-review.lock")?;
+            drop(guard);
+            let subjects = record
+                .files()
+                .zip(&plans)
+                .map(|(part, plan)| (part.batch.destination.path.as_str(), &plan.review));
+            let results = media::run(self, subjects, &mut send)?;
+            for (i, plan) in plans.iter().enumerate() {
+                let part = record.file_mut(i);
+                for item in &mut part.receipt.media_review {
+                    item.analysis = results
+                        .get(&item.subject)
+                        .ok_or("Incomplete media review")?
+                        .clone();
                 }
-                pending = self.check_submission(&record)?;
-                plan = Some(self.preflight(&record)?);
-                record.receipt.media_review = report;
-                record.receipt.screening = screening;
+                part.receipt.screening =
+                    self.screen(&part.receipt.media_review, self.inserted(plan), &mut send);
+            }
+            guard = self.lock()?;
+            let latest = self.lookup(id)?;
+            if latest.receipt.status != Status::Preview {
+                return Ok(latest.output());
+            }
+            pending = self.check_submission(&record)?;
+            plans = self.preflight_files(&record)?;
+        } else {
+            for i in 0..plans.len() {
+                record.file_mut(i).receipt.screening.settings = self.moderation.fingerprint();
             }
         }
-        if !media::complete(&record.receipt.media_review) {
+        if record
+            .files()
+            .any(|f| !media::complete(&f.receipt.media_review))
+        {
             return Err("Incomplete media review".into());
         }
         self.stamp_submission(&mut record.receipt, &pending)?;
-        self.evaluate(&mut record, plan.as_ref(), relocated);
+        self.evaluate(&mut record, &plans, relocated);
         record.receipt.status = if record
             .receipt
             .last_assessment()
@@ -601,7 +671,7 @@ impl Config {
         };
         self.save(&record)?;
         drop(guard);
-        Ok(record.receipt)
+        Ok(record.output())
     }
 
     fn check_pending(&self) -> Result<()> {
@@ -615,8 +685,7 @@ impl Config {
         let mut blocker = None;
         let mut waiting = None;
         self.each_record(|record| {
-            let receipt = record.receipt;
-            let path = &record.batch.destination.path;
+            let receipt = &record.receipt;
             let reason = match receipt.transfer {
                 _ if receipt.status == Status::RecoveryRequired => {
                     "Reconcile interrupted save first"
@@ -627,21 +696,26 @@ impl Config {
                 }
                 Some(Transfer::Published { .. }) => {
                     if candidate.is_some_and(|next| {
-                        !next.identities.contains_key(path)
-                            && record.identities.get(path).is_some_and(|identity| {
-                                !next.identities.values().any(|id| id == identity)
+                        record.files().all(|file| {
+                            let path = &file.batch.destination.path;
+                            next.files().all(|input| {
+                                !input.identities.contains_key(path)
+                                    && file.identities.get(path).is_some_and(|identity| {
+                                        !input.identities.values().any(|id| id == identity)
+                                    })
                             })
+                        })
                     }) {
                         return Ok(());
                     }
                     // Keep looking: another member of this upload may need
                     // operator recovery, which takes priority over retry advice.
-                    waiting = Some(receipt.proposal_id);
+                    waiting = Some(receipt.proposal_id.clone());
                     return Ok(());
                 }
                 _ => return Ok(()),
             };
-            blocker = Some(receipt.proposal_id);
+            blocker = Some(receipt.proposal_id.clone());
             Err(reason)
         })
         .map_err(|reason| SubmissionError { reason, blocker })?;
@@ -680,25 +754,22 @@ impl Config {
         mut execute: impl FnMut(Phase) -> Result<()>,
     ) -> Result<Receipt> {
         // A person reading a diff must never hold the vault lock.
-        let shown = {
+        let (shown_batch, shown) = {
             let _guard = self.lock()?;
-            self.lookup(id)?
+            self.lookup(id)?.into_review()
         };
-        if !matches!(
-            shown.receipt.status,
-            Status::AwaitingApproval | Status::Conflicted
-        ) {
-            return Ok(shown.receipt);
+        if !matches!(shown.status, Status::AwaitingApproval | Status::Conflicted) {
+            return Ok(shown);
         }
-        let accepted = approve(&shown.batch, &shown.receipt)?;
+        let accepted = approve(&shown_batch, &shown)?;
         let _guard = self.lock()?;
         let mut record = self.lookup(id)?;
         if !record.receipt.status.pending() {
-            return Ok(record.receipt);
+            return Ok(record.output());
         }
-        if record.receipt.status != shown.receipt.status
+        if record.receipt.status != shown.status
             || !record.receipt.accepts_version(
-                shown.receipt.preview_version,
+                shown.preview_version,
                 !accepted || self.approval.reapprove_after_rebase,
             )
         {
@@ -707,7 +778,7 @@ impl Config {
         if !accepted {
             record.receipt.status = Status::Denied;
             self.save(&record)?;
-            return Ok(record.receipt);
+            return Ok(record.output());
         }
         if record.receipt.status != Status::AwaitingApproval {
             return Err("Proposal changed or conflicted. Inspect the current preview");
@@ -719,10 +790,9 @@ impl Config {
         self.reassess_pending()?;
         let current = self.lookup(id)?;
         if current.receipt.status != Status::AwaitingApproval
-            || !current.receipt.accepts_version(
-                shown.receipt.preview_version,
-                self.approval.reapprove_after_rebase,
-            )
+            || !current
+                .receipt
+                .accepts_version(shown.preview_version, self.approval.reapprove_after_rebase)
         {
             return Err("Inputs changed. Inspect the updated proposal before approving");
         }
@@ -730,7 +800,7 @@ impl Config {
             .ok_or("Reviewed proposal unavailable")
     }
 
-    fn preflight(&self, record: &Record) -> Result<crate::workspace::Plan> {
+    fn preflight(&self, record: &Record, submitted: bool) -> Result<crate::workspace::Plan> {
         if record.policy != self.policy() {
             return Err(POLICY_CHANGED);
         }
@@ -747,7 +817,7 @@ impl Config {
         {
             return Err("Input identity or proposed edit changed");
         }
-        if record.receipt.status != Status::Preview {
+        if submitted {
             self.check_screening(&record.receipt, &plan)?;
         }
         Ok(plan)

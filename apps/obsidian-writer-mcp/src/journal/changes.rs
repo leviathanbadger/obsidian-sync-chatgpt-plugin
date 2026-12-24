@@ -86,6 +86,8 @@ pub struct Change {
     #[serde(skip_serializing_if = "Option::is_none")]
     client_reference: Option<String>,
     path: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    paths: Vec<String>,
     previous_status: Option<State>,
     status: State,
     preview_version: u64,
@@ -182,7 +184,11 @@ impl Record {
         if matches!(self.receipt.origin, Some(Origin::Undo { .. })) {
             operations.insert("undo".into(), 1);
         } else {
-            for effect in self.batch.operations.iter().flat_map(|op| op.effects()) {
+            for effect in self
+                .files()
+                .flat_map(|f| &f.batch.operations)
+                .flat_map(|op| op.effects())
+            {
                 *operations.entry(effect.into()).or_default() += 1;
             }
         }
@@ -190,10 +196,11 @@ impl Record {
             proposal_id: self.receipt.proposal_id.clone(),
             client_reference: self.receipt.client_reference.clone(),
             path: self.batch.destination.path.clone(),
+            paths: self.multi_paths(),
             previous_status,
             status,
             preview_version: self.receipt.preview_version,
-            rebased: self.receipt.resolution.rebased,
+            rebased: self.rebased(),
             operations,
             observed_at: jiff::Timestamp::now().to_string(),
         }
@@ -303,7 +310,7 @@ impl Config {
     }
 
     pub(super) fn save(&self, record: &Record) -> Result<()> {
-        let bytes = serde_json::to_vec(record).map_err(|_| "Journal unavailable")?;
+        let bytes = super::files::encode(record)?;
         let (_guard, mut h, dirty) = self.history()?;
         let r = &record.receipt;
         let token = key(&r.proposal_id)?;
@@ -352,7 +359,7 @@ impl Config {
         {
             h.pending = Some(Pending {
                 digest: Sha256::digest(&bytes).into(),
-                relocated: r.resolution.rebased
+                relocated: record.rebased()
                     && prior.is_some_and(|o| o.receipt.preview_version < r.preview_version),
                 change: record.change(previous, status),
                 expires: r.expires_at_unix,

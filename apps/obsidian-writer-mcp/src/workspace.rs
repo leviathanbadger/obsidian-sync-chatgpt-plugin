@@ -97,6 +97,7 @@ pub(crate) struct Inputs {
 pub struct Plan {
     pub writer_frontmatter: bool,
     pub review: crate::media::Manifest,
+    pub unreviewed: std::collections::BTreeSet<crate::media::Subject>,
     pub before: String,
     pub after: String,
     pub identities: BTreeMap<String, Identity>,
@@ -470,6 +471,7 @@ impl Config {
             identities,
             image_digests: images.digests,
             review: images.review,
+            unreviewed: images.unreviewed,
             preview: plan.preview,
         })
     }

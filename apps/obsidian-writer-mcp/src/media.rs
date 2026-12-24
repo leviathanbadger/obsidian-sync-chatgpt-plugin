@@ -78,13 +78,52 @@ pub fn warned(report: &[Review]) -> bool {
     })
 }
 
-pub fn run(
+// Count resolved subjects across destinations, including local images when
+// provider review is disabled. A link and embed of one video share a slot.
+#[derive(Default)]
+pub struct Limits {
+    images: std::collections::BTreeSet<Subject>,
+    videos: std::collections::BTreeSet<String>,
+}
+
+impl Limits {
+    pub fn include(&mut self, plan: &crate::workspace::Plan) -> Result<()> {
+        for subject in plan.review.keys().chain(&plan.unreviewed) {
+            match subject {
+                Subject::Youtube { video_id, .. } => {
+                    self.videos.insert(video_id.clone());
+                }
+                _ => {
+                    self.images.insert(subject.clone());
+                }
+            }
+        }
+        if self.images.len() > obsidian_review::LIMIT {
+            return Err("At most eight distinct new images per batch");
+        }
+        if self.videos.len() > obsidian_review::LIMIT {
+            return Err("At most eight distinct reviewed videos per batch");
+        }
+        Ok(())
+    }
+}
+
+// Resolve relative paths using a note that actually contains the embed.
+// The whole proposal shares one image allowance and one video request.
+pub fn run<'a>(
     cfg: &Config,
-    note: &str,
-    manifest: &Manifest,
+    files: impl Iterator<Item = (&'a str, &'a Manifest)>,
     mut send: impl FnMut(Request) -> io::Result<Vec<Outcome>>,
-) -> Result<Vec<Review>> {
-    let mut report = pending(manifest);
+) -> Result<BTreeMap<Subject, Outcome>> {
+    let mut manifest = Manifest::new();
+    let mut notes = BTreeMap::new();
+    for (note, items) in files {
+        for (subject, target) in items {
+            notes.insert(subject, note);
+            manifest.insert(subject.clone(), target.clone());
+        }
+    }
+    let mut report = pending(&manifest);
     let mut remaining = cfg.review_image_limit.unwrap_or(obsidian_review::LIMIT);
     let mut videos = BTreeMap::<String, Vec<usize>>::new();
     for (index, (subject, target)) in manifest.iter().enumerate() {
@@ -125,7 +164,11 @@ pub fn run(
             continue;
         }
         remaining -= 1;
-        let raster = Raster::load(cfg, note, target.as_deref().ok_or("Missing image target")?)?;
+        let raster = Raster::load(
+            cfg,
+            notes[subject],
+            target.as_deref().ok_or("Missing image target")?,
+        )?;
         if raster.subject() != *subject {
             return Err("Attachment changed before analysis. Replan the edit");
         }
@@ -146,7 +189,10 @@ pub fn run(
             }
         }
     }
-    Ok(report)
+    Ok(report
+        .into_iter()
+        .map(|r| (r.subject, r.analysis))
+        .collect())
 }
 
 fn checked(results: io::Result<Vec<Outcome>>, count: usize) -> Vec<Outcome> {

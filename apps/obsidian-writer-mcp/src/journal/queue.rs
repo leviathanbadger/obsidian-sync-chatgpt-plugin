@@ -42,6 +42,8 @@ pub struct Summary {
     pub proposal_id: String,
     pub client_reference: Option<String>,
     pub path: String,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub paths: Vec<String>,
     pub status: Status,
     pub queued_at_unix_ms: Option<u64>,
     pub expires_at_unix: Option<u64>,
@@ -88,10 +90,14 @@ impl Config {
     pub(super) fn queued(&self) -> Result<Vec<Summary>> {
         let mut items = Vec::new();
         self.each_record(|record| {
-            let r = record.receipt;
-            if r.status.pending() {
+            if record.receipt.status.pending() {
+                let warning = record.warning();
+                let rebased = record.rebased();
+                let paths = record.multi_paths();
+                let r = record.receipt;
                 items.push(Summary {
-                    media_warning: r.review_warning(),
+                    media_warning: warning,
+                    paths,
                     proposal_id: r.proposal_id,
                     client_reference: r.client_reference,
                     path: record.batch.destination.path,
@@ -99,7 +105,7 @@ impl Config {
                     queued_at_unix_ms: r.queued_at_unix_ms,
                     expires_at_unix: r.expires_at_unix,
                     preview_version: r.preview_version,
-                    rebased: r.resolution.rebased,
+                    rebased,
                     conflicts: r.conflicts,
                 });
             }
@@ -115,6 +121,44 @@ impl Config {
     // re-plans. Never turn a changed identity into a new target.
     pub(super) fn reassess(&self, record: &mut Record) -> Result<bool> {
         let submitting = record.receipt.status == Status::Preview;
+        // Resolve every file before replacing any part of the approved diff.
+        let updates = record
+            .files()
+            .map(|file| self.relocation(file, submitting))
+            .collect::<Result<Vec<_>>>()?;
+        if updates.iter().all(Option::is_none) {
+            return Ok(false);
+        }
+        for (i, update) in updates.into_iter().enumerate() {
+            if let Some((batch, resolution, plan)) = update {
+                let file = record.file_mut(i);
+                file.batch = batch;
+                file.receipt.resolution = resolution;
+                file.receipt.conflicts = Conflict::skipped(&plan.preview);
+                file.receipt.preview = plan.preview;
+            }
+        }
+        if record
+            .files()
+            .all(|f| f.receipt.preview.before_revision == f.receipt.preview.after_revision)
+        {
+            record.receipt.status = Status::Unchanged;
+        }
+        record.receipt.preview_version += 1;
+        if submitting {
+            record.receipt.approval_preview = None
+        } else {
+            let plans = self.preflight_files(record)?;
+            self.evaluate(record, &plans, true);
+        }
+        Ok(true)
+    }
+
+    fn relocation(
+        &self,
+        record: &Record,
+        submitting: bool,
+    ) -> Result<Option<(Batch, Resolution, crate::workspace::Plan)>> {
         let mut changed = false;
         for note in record
             .batch
@@ -129,13 +173,13 @@ impl Config {
             changed |= content_revision(&text) != note.revision;
         }
         if !changed {
-            return Ok(false);
+            return Ok(None);
         }
         let request = record.request.as_ref().ok_or("Cannot relocate an undo")?;
         if request.conflict_policy != ConflictPolicy::RebaseSafe {
             return Err("Strict or preview-only revision changed");
         }
-        let (batch, resolution, mut plan) = self.compile(request.clone())?;
+        let (batch, resolution, plan) = self.compile(request.clone())?;
         // A first submission screens the relocated diff before evaluating policy.
         // Queued work must still match the screening that already took place.
         if !submitting {
@@ -171,20 +215,7 @@ impl Config {
         {
             return Err("Effective operation changed. Replan the batch");
         }
-        if plan.before == plan.after {
-            record.receipt.status = Status::Unchanged;
-        }
-        record.batch = batch;
-        record.receipt.resolution = resolution;
-        record.receipt.conflicts = Conflict::skipped(&plan.preview);
-        std::mem::swap(&mut record.receipt.preview, &mut plan.preview);
-        record.receipt.preview_version += 1;
-        if submitting {
-            record.receipt.approval_preview = None;
-        } else {
-            self.evaluate(record, Some(&plan), true);
-        }
-        Ok(true)
+        Ok(Some((batch, resolution, plan)))
     }
 
     pub(super) fn demote_automatic(&self) -> Result<()> {
@@ -193,8 +224,8 @@ impl Config {
                 let mut record = self.lookup(&entry.proposal_id)?;
                 record.receipt.status = Status::AwaitingApproval;
                 record.receipt.preview_version += 1;
-                let plan = self.preflight(&record).ok();
-                self.evaluate(&mut record, plan.as_ref(), false);
+                let plans = self.preflight_files(&record).unwrap_or_default();
+                self.evaluate(&mut record, &plans, false);
                 record.receipt.approval_since = Some(record.receipt.preview_version);
                 self.save(&record)?;
             }
@@ -231,12 +262,15 @@ impl Config {
     pub(crate) fn pinned_snapshots(&self) -> Result<BTreeSet<PathBuf>> {
         let mut pins = BTreeSet::new();
         self.each_record(|record| {
-            if (record.receipt.status.pending() || record.receipt.status == Status::Preview)
-                && let Some(request) = record.request
-            {
-                for note in request.sources.values().chain([&request.destination]) {
-                    if let Some(id) = record.identities.get(&note.path) {
-                        pins.insert(self.snapshot_path(&note.path, &note.revision, id));
+            if record.receipt.status.pending() || record.receipt.status == Status::Preview {
+                for part in record.files() {
+                    let Some(request) = &part.request else {
+                        continue;
+                    };
+                    for note in request.sources.values().chain([&request.destination]) {
+                        if let Some(id) = part.identities.get(&note.path) {
+                            pins.insert(self.snapshot_path(&note.path, &note.revision, id));
+                        }
                     }
                 }
             }
@@ -265,12 +299,13 @@ impl Config {
                 return Ok(());
             }
             let k = key(&r.proposal_id)?;
-            let backup = self.state.join(format!("before-{k}.bak"));
+            let backups = record
+                .files()
+                .map(|f| f.backup(self))
+                .collect::<Result<Vec<_>>>()?;
             if r.status == Status::Expired
                 && (r.expires_at_unix.is_none_or(|at| at >= cutoff)
-                    || backup
-                        .try_exists()
-                        .map_err(|_| "Cannot check recovery backup")?)
+                    || backups.iter().any(|p| p.try_exists().unwrap_or(true)))
             {
                 return Ok(());
             }
@@ -283,11 +318,11 @@ impl Config {
                 .map_err(|_| "Invalid clock")?
                 .as_secs();
             if updated < cutoff {
-                expired.push((r.proposal_id.clone(), path, backup));
+                expired.push((r.proposal_id.clone(), path, backups));
             }
             Ok(())
         })?;
-        for (id, path, backup) in expired {
+        for (id, path, backups) in expired {
             if !keep.contains(&id) {
                 if let Err(e) =
                     std::fs::remove_file(self.state.join(headless::publication_lock(&id)?))
@@ -296,10 +331,12 @@ impl Config {
                     return Err("Cannot expire publication guard");
                 }
                 std::fs::remove_file(path).map_err(|_| "Cannot expire history")?;
-                if let Err(e) = std::fs::remove_file(backup)
-                    && e.kind() != std::io::ErrorKind::NotFound
-                {
-                    return Err("Cannot expire backup");
+                for backup in backups {
+                    if let Err(e) = std::fs::remove_file(backup)
+                        && e.kind() != std::io::ErrorKind::NotFound
+                    {
+                        return Err("Cannot expire backup");
+                    }
                 }
             }
         }

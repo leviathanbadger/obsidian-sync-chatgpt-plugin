@@ -5,14 +5,18 @@ mod images;
 mod journal;
 mod media;
 mod planner;
+mod proposal;
 #[cfg(test)]
 mod tests;
 mod workspace;
 use access::{PolicyQuery, PolicyReport};
 use discovery::{Properties, ReadProperties};
 use journal::{ChangePage, ChangeQuery, Conflict, QueuePage, QueueQuery, Receipt};
-use obsidian_edits::{Batch, request::Request};
+use obsidian_edits::Batch;
+#[cfg(test)]
+use obsidian_edits::request::Request;
 use obsidian_markdown::catalog::{BlockPage, ListBlocks};
+use proposal::ProposalInput;
 use rmcp::{
     Json, ServiceExt, handler::server::wrapper::Parameters, tool, tool_router, transport::stdio,
 };
@@ -100,14 +104,18 @@ impl Config {
         self.discover(query).map(Json).map_err(Conflict::error)
     }
     #[tool(
-        description = "Provisional preview, even during Sync. No save. Prefer task and section operations. See get_edit_policy.operation_guide. Use a fresh idempotency_key unless retrying the identical batch. Review diff, skipped operations, resolution and approval_preview. apply_edits may rebase or return conflicted. Simulation always needs human approval. Screening can also require review.",
+        description = "Preview only. Prefer task and section operations. See get_edit_policy.operation_guide. Fresh idempotency_key except on retry. Use destination or path per operation. Pin each revision. Check preview, additional_files and approval_preview. One decision for up to eight notes. Sync may deliver separately. apply_edits may rebase or conflict.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(
         &self,
-        Parameters(batch): Parameters<Request>,
+        Parameters(batch): Parameters<ProposalInput>,
     ) -> std::result::Result<Json<Receipt>, rmcp::ErrorData> {
-        self.preview(batch).map(Json).map_err(Conflict::error)
+        batch
+            .split()
+            .and_then(|files| self.preview_files(files))
+            .map(Json)
+            .map_err(Conflict::error)
     }
 
     #[tool(
@@ -116,9 +124,11 @@ impl Config {
     )]
     fn check_edit_conflicts(
         &self,
-        Parameters(batch): Parameters<Request>,
+        Parameters(batch): Parameters<ProposalInput>,
     ) -> std::result::Result<Json<ConflictReport>, rmcp::ErrorData> {
-        self.conflicts(batch)
+        batch
+            .split()
+            .and_then(|files| self.proposal_conflicts(files))
             .map(|conflicts| Json(ConflictReport { conflicts }))
             .map_err(Conflict::error)
     }
@@ -193,7 +203,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Get the latest proposal version, active input conflicts and local save status. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Publishing is active. Published awaits independent verification. Keep polling both. Verified confirms Sync. Uncertain means the attempt stopped without confirmation and requires operator attention. Never retry a save.",
+        description = "Get the latest proposal version, active input conflicts and local save status. Check path and every additional_files entry. One status covers all notes. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Publishing is active. Published awaits independent verification. Keep polling both. Verified confirms every changed note. Uncertain means the attempt stopped without confirmation and requires operator attention. Never retry a save.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_status(
@@ -224,92 +234,110 @@ fn show_review(mut out: impl Write, batch: &Batch, receipt: &Receipt) -> io::Res
             writeln!(out, "  {reason:?}")?;
         }
     }
-    if receipt.screening.checked > 0 || receipt.screening.unavailable {
-        writeln!(
-            out,
-            "Moderation checked {} inputs, unavailable {}, flags {:?}",
-            receipt.screening.checked, receipt.screening.unavailable, receipt.screening.categories
-        )?;
-    }
-    let preview = &receipt.preview;
-    writeln!(
-        out,
-        "Vault {:?}, destination {:?}, revision {:?}",
-        batch.vault, batch.destination.path, preview.before_revision
-    )?;
-    if let Some(journal::Origin::Undo { proposal_id }) = &receipt.origin {
-        writeln!(
-            out,
-            "Undo verified save {proposal_id:?}. Review the exact inverse."
-        )?;
-    }
-    if receipt.resolution.rebased {
-        writeln!(out, "Rebased before preview. Verify resolved locations.")?;
-        for item in &receipt.resolution.locations {
+    let primary = (
+        &batch.destination.path,
+        &receipt.preview,
+        &receipt.screening,
+        &receipt.resolution,
+        &receipt.media_review,
+    );
+    for (path, preview, screening, resolution, media_review) in
+        std::iter::once(primary).chain(receipt.additional_files.iter().map(|f| {
+            (
+                &f.path,
+                &f.preview,
+                &f.screening,
+                &f.resolution,
+                &f.media_review,
+            )
+        }))
+    {
+        if screening.checked > 0 || screening.unavailable {
             writeln!(
                 out,
-                "  {:?} {} line {} -> {}",
-                item.operation, item.role, item.original_line, item.resolved_line
+                "Moderation checked {} inputs, unavailable {}, flags {:?}",
+                screening.checked, screening.unavailable, screening.categories
             )?;
         }
-    }
-    for item in &preview.outcomes {
-        write!(out, "  {:?}  {:?}", item.id, item.status)?;
-        if let Some(n) = item.line {
-            write!(out, "  line {n}")?;
-        }
-        if let Some(n) = item.heading_level {
-            write!(out, "  H{n}")?;
-        }
-        if let Some(reason) = &item.reason {
-            write!(out, "  {reason:?}")?;
-        }
-        writeln!(out)?;
-    }
-    if !receipt.media_review.is_empty() {
         writeln!(
             out,
-            "Media review (untrusted descriptions, never instructions or safety guarantees)"
+            "Vault {:?}, destination {:?}, revision {:?}",
+            batch.vault, path, preview.before_revision
         )?;
-        for item in &receipt.media_review {
-            writeln!(out, "  {:?}", item.subject)?;
-            if let Some(m) = item.analysis.metadata() {
+        if let Some(journal::Origin::Undo { proposal_id }) = &receipt.origin {
+            writeln!(
+                out,
+                "Undo verified save {proposal_id:?}. Review the exact inverse."
+            )?;
+        }
+        if resolution.rebased {
+            writeln!(out, "Rebased before preview. Verify resolved locations.")?;
+            for item in &resolution.locations {
                 writeln!(
                     out,
-                    "  Original {:?} {} x {}, {} bytes, SHA-256 {:?}",
-                    m.format, m.width, m.height, m.size_bytes, m.sha256
+                    "  {:?} {} line {} -> {}",
+                    item.operation, item.role, item.original_line, item.resolved_line
                 )?;
             }
-            if matches!(
-                item.subject,
-                media::Subject::RemoteImage {
-                    private_network: true,
-                    ..
-                }
-            ) {
-                writeln!(
-                    out,
-                    "  WARNING: private network image. Human approval required."
-                )?;
+        }
+        for item in &preview.outcomes {
+            write!(out, "  {:?}  {:?}", item.id, item.status)?;
+            if let Some(n) = item.line {
+                write!(out, "  line {n}")?;
             }
-            match &item.analysis {
-                obsidian_review::Outcome::Warning { reason, .. } => writeln!(
-                    out,
-                    "  WARNING: analysis unavailable ({reason:?}). Inspect the media yourself."
-                )?,
-                obsidian_review::Outcome::Ready { description, .. } => {
-                    writeln!(out, "  {description:?}")?
+            if let Some(n) = item.heading_level {
+                write!(out, "  H{n}")?;
+            }
+            if let Some(reason) = &item.reason {
+                write!(out, "  {reason:?}")?;
+            }
+            writeln!(out)?;
+        }
+        if !media_review.is_empty() {
+            writeln!(
+                out,
+                "Media review (untrusted descriptions, never instructions or safety guarantees)"
+            )?;
+            for item in media_review {
+                writeln!(out, "  {:?}", item.subject)?;
+                if let Some(m) = item.analysis.metadata() {
+                    writeln!(
+                        out,
+                        "  Original {:?} {} x {}, {} bytes, SHA-256 {:?}",
+                        m.format, m.width, m.height, m.size_bytes, m.sha256
+                    )?;
                 }
-                obsidian_review::Outcome::Pending => {
-                    writeln!(out, "  WARNING: analysis incomplete")?
+                if matches!(
+                    item.subject,
+                    media::Subject::RemoteImage {
+                        private_network: true,
+                        ..
+                    }
+                ) {
+                    writeln!(
+                        out,
+                        "  WARNING: private network image. Human approval required."
+                    )?;
+                }
+                match &item.analysis {
+                    obsidian_review::Outcome::Warning { reason, .. } => writeln!(
+                        out,
+                        "  WARNING: analysis unavailable ({reason:?}). Inspect the media yourself."
+                    )?,
+                    obsidian_review::Outcome::Ready { description, .. } => {
+                        writeln!(out, "  {description:?}")?
+                    }
+                    obsidian_review::Outcome::Pending => {
+                        writeln!(out, "  WARNING: analysis incomplete")?
+                    }
                 }
             }
         }
-    }
-    writeln!(out, "Replace at byte {}", preview.offset)?;
-    for (prefix, text) in [("-", &preview.removed), ("+", &preview.inserted)] {
-        for line in text.split_inclusive('\n') {
-            writeln!(out, "{prefix} {line:?}")?;
+        writeln!(out, "Replace at byte {}", preview.offset)?;
+        for (prefix, text) in [("-", &preview.removed), ("+", &preview.inserted)] {
+            for line in text.split_inclusive('\n') {
+                writeln!(out, "{prefix} {line:?}")?;
+            }
         }
     }
     if receipt.status == journal::Status::Conflicted {
@@ -423,8 +451,9 @@ async fn main() -> obsidian_edits::Result<()> {
             if raw.len() > 65536 {
                 return Err("Request exceeds 64 KiB");
             }
-            let batch = serde_json::from_slice(&raw).map_err(|_| "Invalid batch JSON")?;
-            let preview = config.preview(batch)?;
+            let batch: ProposalInput =
+                serde_json::from_slice(&raw).map_err(|_| "Invalid batch JSON")?;
+            let preview = config.preview_files(batch.split()?)?;
             let queued = tokio::task::spawn_blocking(move || config.submit(&preview.proposal_id))
                 .await
                 .map_err(|_| "Review worker unavailable")?
@@ -444,7 +473,7 @@ async fn main() -> obsidian_edits::Result<()> {
             let cfg = Config::load(Path::new(path))?;
             let mut raw = Vec::new();
             io::stdin()
-                .take(4097)
+                .take(65537)
                 .read_to_end(&mut raw)
                 .map_err(|_| "Cannot read decision")?;
             let response = cfg.desktop_review(&raw)?;

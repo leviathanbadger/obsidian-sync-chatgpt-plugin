@@ -102,6 +102,28 @@ try {
 assert.deepEqual(JSON.parse(run("pending")).pending.map(entry=>entry.proposal_id),[manual]);
 write(policy,manualPolicy);
 assert.match(approve(manual,"DENY"),/Denied/);
+// One proposal must wait for both independent reader observations.
+const group=execFileSync("obsidian-writer-mcp",["queue",policy],{
+  env:{...process.env,OBSIDIAN_WRITER_ROLE:"planner"},
+  encoding:"utf8",stdio:["pipe","pipe","pipe"],input:JSON.stringify({
+    vault:"Fixture",idempotency_key:"paired",
+    operations:["Plan.md","Second.md"].map((path,i)=>({
+      op:"set_property",key:"approved",value:false,id:"change"+i,path,revision:run("revision",path),
+    })),
+  }),
+}).trim();
+const beforeGroup=read("/tmp/calls");
+const review=approve(group);
+assert.match(review,/Second\.md/);
+assert.match(review,/Published/);
+assert.equal(read("/tmp/calls").slice(beforeGroup.length),"mirror-remote\nbidirectional\n");
+for (const path of ["/tmp/remote","/tmp/second"]) assert.match(read(path),/approved: false/);
+observe();
+write("/tmp/pulled-second","not yet synchronized");
+assert.throws(()=>run("verify-sync",group));
+observe();
+assert.match(run("verify-sync",group),/Verified/);
+console.log("One two-note approval verified only after both reader proofs");
 const last=queue("failed","three");
 write("/tmp/fail","");
 assert.match(approve(last),/Uncertain/);

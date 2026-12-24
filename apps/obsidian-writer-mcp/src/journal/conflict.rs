@@ -5,6 +5,8 @@ use obsidian_edits::Policy;
 /// Explanations contain planner diagnostics, never note text or property values.
 #[derive(Serialize, Deserialize, JsonSchema)]
 pub struct Conflict {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
     pub operation_id: Option<String>,
     pub code: String,
     pub reason: String,
@@ -183,6 +185,7 @@ impl Conflict {
             ),
         };
         Self {
+            path: None,
             operation_id,
             code: code.into(),
             reason: reason.into(),
@@ -196,9 +199,32 @@ impl Conflict {
 }
 
 impl Config {
+    pub(crate) fn proposal_conflicts(&self, files: Vec<Request>) -> Result<Vec<Conflict>> {
+        let multi = files.len() > 1;
+        let mut result = vec![];
+        let mut limits = media::Limits::default();
+        for file in files {
+            let path = multi.then(|| file.destination.path.clone());
+            for mut conflict in self.file_conflicts(file, &mut limits)? {
+                conflict.path = path.clone();
+                result.push(conflict);
+            }
+        }
+        Ok(result)
+    }
+
     /// Dry-run the same compiler with best-effort isolation, without issuing
     /// a proposal or changing the requested transaction's failure policy.
-    pub fn conflicts(&self, mut request: Request) -> Result<Vec<Conflict>> {
+    #[cfg(test)]
+    pub fn conflicts(&self, request: Request) -> Result<Vec<Conflict>> {
+        self.proposal_conflicts(vec![request])
+    }
+
+    fn file_conflicts(
+        &self,
+        mut request: Request,
+        limits: &mut media::Limits,
+    ) -> Result<Vec<Conflict>> {
         // Validate the original size, IDs and destination before filtering.
         if let Err(reason) = request
             .validate()
@@ -225,6 +251,9 @@ impl Config {
         request.failure_policy = Policy::BestEffort;
         match self.compile_inputs(request, false) {
             Ok((_, _, plan)) => {
+                if let Err(reason) = limits.include(&plan) {
+                    issues.push(Conflict::new(None, reason));
+                }
                 let skipped = Conflict::skipped(&plan.preview);
                 if issues.is_empty() {
                     return Ok(skipped);

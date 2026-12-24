@@ -90,7 +90,7 @@ impl Config {
         let r = uri
             .strip_prefix(PREFIX)
             .and_then(|id| self.lookup(id).ok())
-            .and_then(|record| self.visible_receipt(record.receipt).ok())
+            .and_then(|record| self.visible_receipt(record.output()).ok())
             .ok_or_else(|| ErrorData::invalid_params("Proposal unavailable", None))?;
         Ok(serde_json::json!({
             "status":r.status,"preview_version":r.preview_version,"expires_at_unix":r.expires_at_unix,

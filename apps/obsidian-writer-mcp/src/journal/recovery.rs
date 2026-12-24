@@ -44,10 +44,13 @@ impl Config {
     // Reconstruct the exact two authorized versions without trusting a path
     // from the client, an unchecked backup or an arbitrary replacement diff.
     pub(super) fn versions(&self, record: &Record) -> Result<(String, String)> {
-        let key = key(&record.receipt.proposal_id)?;
+        let backup = record.backup(self)?;
+        let name = backup
+            .file_name()
+            .and_then(|v| v.to_str())
+            .ok_or("Invalid backup")?;
         let dir = open_root(&self.state).map_err(|_| "Private state unavailable")?;
-        let (file, _) =
-            open_file(&dir, &format!("before-{key}.bak")).map_err(|_| "Backup unavailable")?;
+        let (file, _) = open_file(&dir, name).map_err(|_| "Backup unavailable")?;
         let before = read(&file.into_std())?;
         let diff = &record.receipt.preview;
         let end = diff
@@ -119,10 +122,29 @@ impl Config {
                 }
                 return Ok(());
             }
+            if record.local_pending {
+                let result = self.rollback_local(&mut record);
+                reports.push(Recovery {
+                    proposal_id: record.receipt.proposal_id.clone(),
+                    status: record.receipt.status,
+                    reason: result.err(),
+                });
+                return Ok(());
+            }
             if status != Status::RecoveryRequired {
                 record.backup_only = true;
             }
-            let result = self.classify(&record);
+            let result = if record.additional.is_empty() {
+                self.classify(&record)
+            } else if record.files().all(|f| {
+                self.checked_destination(f).is_ok_and(|(text, _)| {
+                    content_revision(&text) == f.receipt.preview.before_revision
+                })
+            }) {
+                Ok(Status::OriginalIntact)
+            } else {
+                Err("Unrecognized file group. Preserve all backups and reconcile manually")
+            };
             let resolved = result.unwrap_or(Status::RecoveryRequired);
             if status != resolved {
                 record.receipt.status = resolved;

@@ -31,6 +31,7 @@ impl Config {
             after: original,
             image_digests: images.digests,
             review: images.review,
+            unreviewed: images.unreviewed,
             identities: BTreeMap::from([(saved.batch.destination.path.clone(), identity)]),
             preview: Preview {
                 before_revision: diff.after_revision.clone(),
@@ -56,6 +57,9 @@ impl Config {
             return Err("Invalid idempotency key");
         }
         let saved = self.lookup(id)?;
+        if !saved.additional.is_empty() {
+            return Err("Use a new multi-note proposal to reverse a multi-note edit");
+        }
         let hash = content_revision(&idempotency_key);
         let key = &hash[7..];
         let digest = content_revision(&format!("undo/{id}"));
@@ -78,6 +82,8 @@ impl Config {
             operations: vec![],
         };
         let receipt = Receipt {
+            path: Some(batch.destination.path.clone()),
+            additional_files: vec![],
             client_reference: saved.receipt.client_reference,
             sync_observation: None,
             transfer: None,
@@ -100,6 +106,9 @@ impl Config {
             preview: plan.preview,
         };
         let mut record = Record {
+            slot: 0,
+            additional: vec![],
+            local_pending: false,
             policy: self.policy(),
             created_at_unix: now()?,
             backup_only: false,

@@ -17,6 +17,7 @@ const INVALID: &str = "Missing, inaccessible or invalid raster image. Use an exa
 #[derive(Default)]
 pub struct Verifier {
     seen: BTreeSet<String>,
+    pub unreviewed: BTreeSet<Subject>,
     videos: BTreeSet<String>,
     pub digests: BTreeMap<String, [u8; 32]>,
     pub review: Manifest,
@@ -78,6 +79,8 @@ impl Verifier {
         }
         if cfg.media_review.images || (cfg.moderation.enabled && cfg.moderation.images) {
             self.review.insert(raster.subject(), Some(target.clone()));
+        } else {
+            self.unreviewed.insert(raster.subject());
         }
         Ok(())
     }

@@ -177,9 +177,14 @@ you need to check Sync, indexing or follow-up edits.
 
 ## Request hints if the schemas are unclear
 
-Use `vault` on every writer call. A batch edits **one existing destination**
-with up to 64 operations and eight read-only source notes in the same vault.
-Use its `{path, revision}` at the top level. Give each operation a unique
+Use `vault` on every writer call. A proposal edits up to **eight existing notes**
+with up to 64 operations and eight separate read-only source notes in the
+same vault. Supply a default `destination` with `{path, revision}` or give each
+operation a `path`. Pin one `revision` for every additional path. Within
+the authorized sandbox, try a [paired edit](limited-writes.md#editing-several-notes-together).
+Check all diffs in `preview` and `additional_files`. Confirm a manual rule on
+the second note gates the entire proposal and that both notes appear in
+review. Cancel an unapproved pair and verify neither note changed. Give each operation a unique
 `id`. Select an existing block by `block_ref`, a unique native `block_id`,
 or an unambiguous `content_hash`. A reference plus hash pins the whole
 subtree. Use `operation_ref` for earlier results in matching destinations,

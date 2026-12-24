@@ -21,6 +21,8 @@ enum Action {
         preview_version: u64,
         status: Status,
         decision: Decision,
+        #[serde(default)]
+        reviewed_paths: Vec<String>,
     },
 }
 
@@ -45,7 +47,7 @@ impl Config {
     }
 
     pub(crate) fn desktop_review(&self, raw: &[u8]) -> Result<Value> {
-        if raw.len() > 4096 {
+        if raw.len() > 65536 {
             return Err("Desktop request too large");
         }
         let request: Request =
@@ -75,17 +77,30 @@ impl Config {
                 } else {
                     None
                 };
-                json!({"path":record.batch.destination.path, "receipt":record.receipt,
+                let warning = record.warning();
+                let (batch, receipt) = record.into_review();
+                json!({"path":batch.destination.path, "receipt":receipt,
                     "publication_blocker":blocker,
-                    "media_warning":record.receipt.review_warning()})
+                    "media_warning":warning})
             }
             Action::Decide {
                 proposal_id,
                 preview_version,
                 status,
                 decision,
+                reviewed_paths,
             } => {
-                let result = self.review_checked(&proposal_id, |_, shown| {
+                let result = self.review_checked(&proposal_id, |batch, shown| {
+                    if !shown.additional_files.is_empty()
+                        && reviewed_paths
+                            .iter()
+                            .ne(std::iter::once(&batch.destination.path)
+                                .chain(shown.additional_files.iter().map(|f| &f.path)))
+                    {
+                        return Err(
+                            "Review every file with an updated approval client before deciding",
+                        );
+                    }
                     // Never translate stale UI, cancel or transport failure into a denial.
                     if !shown.accepts_version(
                         preview_version,

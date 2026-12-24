@@ -81,7 +81,19 @@ the following command with other writer processes stopped.
 obsidian-writer-mcp recover POLICY.json
 ```
 
-Recovery only changes the journal. It checks the private backup and recorded
+For a multi-note proposal, the writer backs up all destinations before
+recording one durable save intent. If staging stops before the group is
+marked saved, recovery restores known after-images from validated backups.
+It leaves originals alone. Unexpected bytes, missing backups or replaced
+files block Sync until the operator resolves them. Once publication may
+have started, recovery never rolls back automatically. Verify the entire
+group through [Headless](headless-writer.md#verify-and-recover).
+Older writers cannot load grouped journals. Preserve the author claim
+when upgrading. `preview_undo` and offline Sync evidence accept single-note
+proposals only. To reverse a group, rediscover its destinations and
+preview a new proposal covering all necessary changes.
+
+For a single note recovery changes only the journal. It checks the private backup and recorded
 revisions, reconstructs the exact reviewed result and compares it to the
 allowlisted file with the recorded identity.
 
