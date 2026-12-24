@@ -170,8 +170,12 @@ impl Config {
             return Err("Strict revision mismatch");
         } else {
             let path = self.snapshot_path(&note.path, &note.revision, id);
-            let file = File::open(&path)
-                .map_err(|_| "Original snapshot unavailable. Refresh writer list_blocks")?;
+            let unavailable = if self.tunnel_session {
+                "Original snapshot unavailable. Refresh list_edit_blocks"
+            } else {
+                "Original snapshot unavailable. Refresh writer list_blocks"
+            };
+            let file = File::open(&path).map_err(|_| unavailable)?;
             // A dry run never prunes or extends the lifetime of a baseline.
             // Eviction can race opening it, but the open file is immutable.
             if !persist
@@ -183,7 +187,7 @@ impl Config {
                     >= LIFETIME
                 && !self.pinned_snapshots()?.contains(&path)
             {
-                return Err("Original snapshot unavailable. Refresh writer list_blocks");
+                return Err(unavailable);
             }
             Some(serde_json::from_reader(file).map_err(|_| "Invalid original snapshot")?)
         };

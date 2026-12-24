@@ -48,6 +48,50 @@ fn rebase_replaces_queued_review_without_carrying_over_approval() {
 }
 
 #[test]
+fn stale_tunnel_guidance_tracks_submission_state_and_available_tools() {
+    for status in [Status::Preview, Status::AwaitingApproval, Status::Approved] {
+        let (_base, mut cfg) = fixture();
+        cfg.tunnel_session = true;
+        if status == Status::Approved {
+            cfg.approval.mode = obsidian_vaults::write_policy::ApprovalMode::Automatic;
+        }
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        if status != Status::Preview {
+            assert_eq!(cfg.submit(&id).unwrap().status, status);
+        }
+        fs::write(
+            cfg.root.join("List.md"),
+            "## Tasks\n- [ ] Temp\n\nMore context\n",
+        )
+        .unwrap();
+        let receipt = cfg.status(&id).unwrap();
+        assert_eq!(receipt.status, status);
+        let issue = &receipt.conflicts[0];
+        assert_eq!(issue.code, "stale_input");
+        let hint = &issue.next_step;
+        assert!(!hint.contains("rebase_edits") && !hint.contains("list_blocks"));
+        if status == Status::Preview {
+            for tool in [
+                "cancel_edits",
+                "list_edit_blocks",
+                "preview_edits",
+                "apply_edits",
+            ] {
+                assert!(hint.contains(tool));
+            }
+            assert!(hint.contains("fresh idempotency_key"));
+            assert_eq!(cfg.cancel(&id).unwrap().status, Status::Cancelled);
+            let mut replacement = request(&cfg);
+            replacement.idempotency_key = "replacement".into();
+            assert_eq!(cfg.preview(replacement).unwrap().status, Status::Preview);
+        } else {
+            assert!(hint.contains("get_edit_status"));
+            assert!(!hint.contains("apply_edits") && !hint.contains("cancel_edits"));
+        }
+    }
+}
+
+#[test]
 fn diagnose_reports_both_sides_and_does_not_issue_a_receipt() {
     let (_base, cfg) = fixture();
     let mut r = request(&cfg);
@@ -87,6 +131,12 @@ fn revision_only_preview_is_rebasable_but_strict_policy_and_replacement_are_resp
             fs::rename(&path, cfg.root.join("Moved.md")).unwrap();
         }
         fs::write(&path, "New intro\n## Tasks\n- [ ] Temp\n").unwrap();
+        let mut tunnel = cfg.clone();
+        tunnel.tunnel_session = true;
+        let current = tunnel.status(&id).unwrap();
+        let hint = &current.conflicts[0].next_step;
+        assert!(!hint.contains("rebase_edits"));
+        assert_eq!(hint.contains("apply_edits"), case == "shifted");
         assert_eq!(cfg.rebase(&id, "next".into()).is_ok(), case == "shifted");
     }
 }

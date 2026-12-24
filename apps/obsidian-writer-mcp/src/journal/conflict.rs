@@ -56,6 +56,44 @@ impl SubmissionError {
 }
 
 impl Conflict {
+    // Status is advisory. Never turn an already submitted edit into a second submission.
+    pub(super) fn input(reason: &str, record: &Record, tunnel: bool) -> Self {
+        let mut conflict = Self::new(None, reason);
+        let receipt = &record.receipt;
+        let relocatable = reason == "Input revision changed"
+            && record.request.is_some()
+            && receipt.resolution.conflict_policy == ConflictPolicy::RebaseSafe;
+        match receipt.status {
+            Status::Approved => {
+                conflict.next_step = "Already approved. Poll get_edit_status on this proposal. Do not cancel or resubmit".into();
+            }
+            _ if tunnel && receipt.origin.is_some() => {
+                conflict.next_step =
+                    "Ask the local planner to review this recovery proposal. Do not resubmit"
+                        .into();
+            }
+            Status::AwaitingApproval if tunnel => {
+                conflict.next_step = "Already queued. Poll get_edit_status for the refreshed preview or a conflict. Do not resubmit".into();
+            }
+            Status::Preview if tunnel => {
+                conflict.next_step =
+                    "For a fresh diff, call cancel_edits and confirm cancellation. \
+                    Refresh list_edit_blocks or get_note_properties, then call preview_edits \
+                    with a fresh idempotency_key."
+                        .into();
+                if relocatable {
+                    conflict.next_step.push_str(" Alternatively, apply_edits on the uncancelled preview \
+                        attempts safe relocation and may publish automatically. Use only if authorized to submit.");
+                }
+            }
+            _ if relocatable => {
+                conflict.next_step = "Use rebase_edits and review a fresh preview".into();
+            }
+            _ => {}
+        }
+        conflict
+    }
+
     pub(super) fn skipped(preview: &Preview) -> Vec<Self> {
         preview
             .outcomes

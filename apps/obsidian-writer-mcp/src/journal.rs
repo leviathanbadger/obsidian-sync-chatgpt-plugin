@@ -411,13 +411,7 @@ impl Config {
                     _ => None,
                 };
                 if let Some(reason) = issue {
-                    let mut conflict = Conflict::new(None, reason);
-                    if reason == "Input revision changed"
-                        && record.request.is_some()
-                        && record.receipt.resolution.conflict_policy == ConflictPolicy::RebaseSafe
-                    {
-                        conflict.next_step = "Use rebase_edits and review a fresh preview".into();
-                    }
+                    let conflict = Conflict::input(reason, &record, self.tunnel_session);
                     record.receipt.conflicts.push(conflict);
                     break;
                 }
@@ -480,9 +474,11 @@ impl Config {
         if record.receipt.resolution.rebased
             && record.receipt.resolution.conflict_policy == ConflictPolicy::PreviewOnly
         {
-            return Err(
-                "Rebased preview only. Refresh list_blocks and submit a new preview".into(),
-            );
+            return Err(if self.tunnel_session {
+                "Rebased preview only. Refresh list_edit_blocks and use preview_edits with a fresh idempotency_key"
+            } else {
+                "Rebased preview only. Refresh list_blocks and submit a new preview"
+            }.into());
         }
         if !(self.allow_offline_writes || self.headless) {
             return Err("Preview-only policy".into());

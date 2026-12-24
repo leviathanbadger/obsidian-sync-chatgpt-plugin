@@ -622,9 +622,14 @@ any queued relocation. Denial always requires the current version. A fully conve
 
 Changed file identity, ambiguous targets, stale exact patches, changed
 strict or preview-only inputs and changes to skipped operations require
-intervention. A `conflicted` proposal cannot publish. Use `rebase_edits`
-with a fresh key if the original request can be resolved, then submit the
-replacement separately. Otherwise dismiss it and prepare a new request.
+intervention. A `conflicted` proposal cannot publish.
+
+Through ChatGPT, use `cancel_edits` on an unsubmitted stale preview or
+a conflicted proposal, confirm cancellation, refresh `list_edit_blocks`
+for the affected notes and call `preview_edits` with a fresh idempotency key.
+For queued or approved work, poll `get_edit_status` on the original ID.
+Never submit a second copy. Only the local planner offers `rebase_edits`
+to supersede an eligible proposal and review a replacement separately.
 A conflict occupies a slot but does not block other reviews or pulls.
 
 The expiry clock for an unsubmitted preview starts at creation, using
