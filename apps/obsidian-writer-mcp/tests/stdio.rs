@@ -346,7 +346,12 @@ fn stdio_client_can_queue_but_cannot_approve() {
                 "destination":{"path":"List.md","revision":content_revision(text)},
                 "operations":[
                     {"id":"a","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["One"]},
-                    {"id":"b","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["Two"]}
+                    {"id":"denied","op":"set_property","key":"publish","value":"private-value"},
+                    {"id":"b","op":"patch","start_line":1,"old_lines":["Earlier plan"],"new_lines":["Two"]},
+                    {"id":"selector","op":"update_block","target":{},"text":"Change"},
+                    {"id":"placement","op":"create_task","text":"Test","destination":{"kind":"root"},
+                     "position":{"kind":"before","operation_ref":"missing"}},
+                    {"id":"allowed","op":"add_tag","tag":"review"}
                 ]
             }
         }),
@@ -354,9 +359,17 @@ fn stdio_client_can_queue_but_cannot_approve() {
     let issues = diagnostics["structuredContent"]["conflicts"]
         .as_array()
         .unwrap();
-    assert_eq!(issues.len(), 2);
-    assert_eq!(issues[0]["operation_id"], "a");
-    assert_eq!(issues[1]["code"], "overlap");
+    assert_eq!(
+        issues
+            .iter()
+            .map(|issue| issue["operation_id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["a", "denied", "b", "selector", "placement"]
+    );
+    assert_eq!(issues[0]["code"], "overlap");
+    assert_eq!(issues[1]["code"], "property_denied");
+    assert_eq!(issues[2]["code"], "overlap");
+    assert!(!diagnostics.to_string().contains("private-value"));
     let rebased = call(
         51,
         "tools/call",

@@ -99,7 +99,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Diagnose a batch without queueing. A writer_busy error means no check ran. Retry after retry_after_seconds. See get_edit_policy.operation_guide for fields per op. Check every operation with best-effort isolation. Returns conflicts, operation IDs when available and suggested next steps. Does not reserve an idempotency key or guarantee future approval.",
+        description = "Diagnose a batch without queueing or reserving a key. Reports policy violations by operation ID and checks permitted edits together for conflicts. Fix property_denied and patch_disabled before preview, even with best_effort. A null operation_id indicates a batch-wide problem that may limit diagnosis. A writer_busy error means no check ran. Retry after retry_after_seconds. See get_edit_policy.operation_guide for fields per op.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn check_edit_conflicts(

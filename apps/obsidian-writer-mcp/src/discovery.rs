@@ -4,7 +4,7 @@
 use crate::workspace::{Config, Identity};
 use obsidian_edits::{
     Batch, Note, Result,
-    request::{ConflictPolicy, Edit, Request, Resolution},
+    request::{ConflictPolicy, Request, Resolution},
     snapshot::{InputPair, Snapshot},
 };
 use obsidian_markdown::{
@@ -185,7 +185,20 @@ impl Config {
     }
 
     pub fn compile(&self, request: Request) -> Result<(Batch, Resolution)> {
+        self.check_destination(&request)?;
+        // A real preview must reject even edits that best-effort would skip.
+        for edit in &request.operations {
+            self.check_edit_permission(edit)?;
+        }
         self.compile_inputs(request, true)
+    }
+
+    pub(crate) fn check_destination(&self, request: &Request) -> Result<()> {
+        self.check_workspace()?;
+        if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
+            return Err("Destination outside operator policy");
+        }
+        Ok(())
     }
 
     pub(crate) fn compile_inputs(
@@ -193,39 +206,6 @@ impl Config {
         request: Request,
         persist: bool,
     ) -> Result<(Batch, Resolution)> {
-        self.check_workspace()?;
-        if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
-            return Err("Destination outside operator policy");
-        }
-        // Check even operations that a best-effort rebase might skip.
-        for edit in &request.operations {
-            use Edit::*;
-            match edit {
-                SetProperty { key, .. }
-                | RemoveProperty { key, .. }
-                | AddPropertyValue { key, .. }
-                | RemovePropertyValue { key, .. } => self.check_property(key)?,
-                RenameProperty { key, new_key, .. } => {
-                    self.check_property(key)?;
-                    self.check_property(new_key)?;
-                }
-                AddTag { .. } | RemoveTag { .. } | RenameTag { .. } => {
-                    self.check_property("tags")?
-                }
-                AddAlias { .. } | RemoveAlias { .. } | RenameAlias { .. } => {
-                    self.check_property("aliases")?
-                }
-                _ => {}
-            }
-        }
-        if !self.allow_patches
-            && request
-                .operations
-                .iter()
-                .any(|op| matches!(op, Edit::Patch { .. }))
-        {
-            return Err("Patches disabled by writer policy (allow_patches)");
-        }
         if persist {
             self.prune()?;
         }

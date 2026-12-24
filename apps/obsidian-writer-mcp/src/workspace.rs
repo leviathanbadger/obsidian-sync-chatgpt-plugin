@@ -2,7 +2,7 @@
 //! Markdown files but cannot supply a filesystem root or state path.
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
-use obsidian_edits::{Batch, Operation, Preview, Result};
+use obsidian_edits::{Batch, Operation, Preview, Result, request::Edit};
 use obsidian_fs::{open_child, open_file, open_root, regular_file};
 use obsidian_vaults::{
     content_revision,
@@ -15,6 +15,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
 };
+
+pub(crate) const PROPERTY_DENIED: &str =
+    "Property denied by writer policy. Check allowed_properties in get_edit_policy";
+pub(crate) const PATCH_DISABLED: &str = "Patches disabled by writer policy (allow_patches)";
 
 fn using_defaults(properties: &BTreeSet<String>) -> bool {
     *properties == write_policy::default_properties()
@@ -342,7 +346,27 @@ impl Config {
         if self.allowed_properties.contains(name) {
             Ok(())
         } else {
-            Err("Property denied by writer policy. Check allowed_properties in get_edit_policy")
+            Err(PROPERTY_DENIED)
+        }
+    }
+
+    pub(crate) fn check_edit_permission(&self, edit: &Edit) -> Result<()> {
+        use Edit::*;
+        match edit {
+            SetProperty { key, .. }
+            | RemoveProperty { key, .. }
+            | AddPropertyValue { key, .. }
+            | RemovePropertyValue { key, .. } => self.check_property(key),
+            RenameProperty { key, new_key, .. } => {
+                self.check_property(key)?;
+                self.check_property(new_key)
+            }
+            AddTag { .. } | RemoveTag { .. } | RenameTag { .. } => self.check_property("tags"),
+            AddAlias { .. } | RemoveAlias { .. } | RenameAlias { .. } => {
+                self.check_property("aliases")
+            }
+            Patch { .. } if !self.allow_patches => Err(PATCH_DISABLED),
+            _ => Ok(()),
         }
     }
 
@@ -362,7 +386,7 @@ impl Config {
                 .iter()
                 .any(|op| matches!(op, Operation::Patch { .. }))
         {
-            return Err("Patches disabled by writer policy (allow_patches)");
+            return Err(PATCH_DISABLED);
         }
         let path = &batch.destination.path;
         if batch.vault != self.vault || !self.access(path)?.destination {

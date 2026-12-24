@@ -1,4 +1,5 @@
 use super::*;
+use crate::workspace::{PATCH_DISABLED, PROPERTY_DENIED};
 use obsidian_edits::Policy;
 
 /// Explanations contain planner diagnostics, never note text or property values.
@@ -71,6 +72,14 @@ impl Conflict {
 
     pub fn new(operation_id: Option<String>, reason: &str) -> Self {
         let (code, next) = match reason {
+            PROPERTY_DENIED => (
+                "property_denied",
+                "Remove this operation or use an allowed property. Check both keys for a rename",
+            ),
+            PATCH_DISABLED => (
+                "patch_disabled",
+                "Remove this patch or replace it with a permitted semantic edit",
+            ),
             "Overlapping edits or relocated anchor" => (
                 "overlap",
                 "Combine changes to the same target or separate conflicting operations",
@@ -150,12 +159,45 @@ impl Config {
     pub fn conflicts(&self, mut request: Request) -> Result<Vec<Conflict>> {
         // Contention is a tool failure. No operations were checked.
         let _guard = self.read_replica()?;
-        let check = || -> Result<Vec<Conflict>> {
-            request.validate()?;
-            request.failure_policy = Policy::BestEffort;
-            let (batch, _) = self.compile_inputs(request, false)?;
-            Ok(Conflict::skipped(&self.plan(&batch)?.preview))
-        };
-        Ok(check().unwrap_or_else(|reason| vec![Conflict::new(None, reason)]))
+        // Validate the original size, IDs and destination before filtering.
+        if let Err(reason) = request
+            .validate()
+            .and_then(|_| self.check_destination(&request))
+        {
+            return Ok(vec![Conflict::new(None, reason)]);
+        }
+        let mut issues = Vec::new();
+        let mut order = BTreeMap::new();
+        request.operations.retain(|edit| {
+            order.insert(edit.id().to_owned(), order.len());
+            if let Err(reason) = self.check_edit_permission(edit) {
+                issues.push(Conflict::new(Some(edit.id().to_owned()), reason));
+                return false;
+            }
+            true
+        });
+        if request.operations.is_empty() {
+            return Ok(issues);
+        }
+
+        // Plan permitted edits together so anchors and overlaps still interact.
+        // A batch-wide failure must not erase the policy findings.
+        request.failure_policy = Policy::BestEffort;
+        match self
+            .compile_inputs(request, false)
+            .and_then(|(batch, _)| self.plan(&batch))
+        {
+            Ok(plan) => {
+                let skipped = Conflict::skipped(&plan.preview);
+                if issues.is_empty() {
+                    return Ok(skipped);
+                }
+                issues.extend(skipped);
+                issues
+                    .sort_by_key(|issue| issue.operation_id.as_ref().and_then(|id| order.get(id)));
+            }
+            Err(reason) => issues.push(Conflict::new(None, reason)),
+        }
+        Ok(issues)
     }
 }

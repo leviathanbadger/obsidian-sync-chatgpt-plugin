@@ -21,11 +21,19 @@ any manual reconciliation.
 | Save outcome uncertain | Check the historical receipt. Stop retries and reconcile the journal. |
 | Verified save needs reversal | Call `preview_undo` with its `proposal_id` and a new `idempotency_key`. |
 
-`conflicts` entries give a code, reason, next step and operation ID where
-available. The diagnostic tool isolates operations with best-effort planning.
-It can report both sides of an overlap. A blocked input can prevent all
-operation-level checks. This dry run uses the bounded fingerprint cache. It
-neither reserves a key nor changes the transaction's actual failure policy.
+`check_edit_conflicts` reports each denied property edit (`property_denied`)
+or disabled patch (`patch_disabled`) with its operation ID. It leaves those
+edits out of the simulation and checks the remaining operations together,
+so you can see selector errors, invalid placements and both sides of an
+overlap in the same response. Remove or correct every denied operation
+before calling `preview_edits`. Policy violations reject the entire preview
+even with `best_effort`.
+
+A null `operation_id` marks a batch-wide issue. Invalid request bounds,
+duplicate IDs and unauthorized destinations stop diagnosis before individual
+checks. Missing or stale inputs can prevent structural checks. The dry run
+uses the bounded fingerprint cache without reserving a key or changing the
+transaction's failure policy.
 The receipt for a best-effort preview also identifies skipped edits.
 `get_edit_status` checks current identities and revisions for active proposals.
 The exact diff and the original operation outcomes remain historical.

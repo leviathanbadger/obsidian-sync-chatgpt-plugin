@@ -130,7 +130,10 @@ you need to check Sync, indexing or follow-up edits.
   property, bad hash, self-move, ambiguous target, wrong-list anchor,
   protected template syntax and an unsupported embed. This vault should
   reject `patch` even if another vault makes it visible in the shared
-  schema. Never submit an unsafe example. If a media test would fetch a
+  schema. In one `check_edit_conflicts` request, combine a disallowed
+  property with an invalid selector and a misplaced task. Expect separate
+  findings with their operation IDs. A preview of this batch must still
+  fail under `best_effort`. Never submit an unsafe example. If a media test would fetch a
   URL or incur analysis charges, ask me for an approved fixture first.
   With permission, compare the preview with the screened submission and
   inspect the resulting media analysis. Private-host images and incomplete

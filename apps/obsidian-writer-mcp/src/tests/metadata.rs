@@ -387,6 +387,90 @@ fn property_grants_cover_both_names_dedicated_edits_and_compiled_plans() {
 }
 
 #[test]
+fn denied_edits_are_isolated_only_for_diagnostics() {
+    let (_base, cfg) = fixture();
+    let mut r = plan(
+        &cfg,
+        "Body\n",
+        json!([
+            {"id":"rename","op":"rename_property","key":"status","new_key":"publish"},
+            {"id":"bad","op":"update_task","target":{"operation_ref":"missing"},"text":"Changed"},
+            {"id":"patch","op":"patch","start_line":1,"old_lines":["Body"],"new_lines":["Changed"]},
+            {"id":"ok","op":"add_tag","tag":"checked"}
+        ]),
+    );
+    for policy in [
+        obsidian_edits::Policy::AllOrNothing,
+        obsidian_edits::Policy::BestEffort,
+    ] {
+        r.failure_policy = policy;
+        let issues = cfg.conflicts(r.clone()).unwrap();
+        assert_eq!(
+            issues
+                .iter()
+                .map(|issue| (issue.operation_id.as_deref().unwrap(), issue.code.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("rename", "property_denied"),
+                ("bad", "invalid_operation_ref"),
+                ("patch", "patch_disabled"),
+            ]
+        );
+        assert!(matches!(
+            cfg.preview(r.clone()),
+            Err(workspace::PROPERTY_DENIED)
+        ));
+    }
+    // Filtering an entirely denied request must not manufacture an empty-batch error.
+    r.operations
+        .retain(|edit| matches!(edit.id(), "patch" | "rename"));
+    let issues = cfg.conflicts(r.clone()).unwrap();
+    assert_eq!(issues.len(), 2);
+    assert!(issues.iter().all(|issue| issue.operation_id.is_some()));
+    r.operations.remove(0);
+    assert!(matches!(cfg.preview(r), Err(workspace::PATCH_DISABLED)));
+}
+
+#[test]
+fn diagnostics_respect_request_and_note_boundaries() {
+    let (_base, cfg) = fixture();
+    let mut r = plan(
+        &cfg,
+        "Body\n",
+        json!([
+            {"id":"edit","op":"set_property","key":"publish","value":true},
+            {"id":"edit","op":"update_block","target":{},"text":"Other"}
+        ]),
+    );
+    let issues = cfg.conflicts(r.clone()).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].operation_id.is_none());
+    assert!(issues[0].reason.contains("uniquely named"));
+
+    r.operations.pop();
+    r.operations.push(
+        serde_json::from_value(json!({
+            "id":"other","op":"update_block","target":{},"text":"Other"
+        }))
+        .unwrap(),
+    );
+    r.destination.path = "Source.md".into();
+    let issues = cfg.conflicts(r.clone()).unwrap();
+    assert_eq!(issues.len(), 1);
+    assert!(issues[0].operation_id.is_none());
+    assert_eq!(issues[0].reason, "Destination outside operator policy");
+
+    r.destination.path = "List.md".into();
+    r.destination.revision = obsidian_vaults::content_revision("Stale");
+    r.conflict_policy = obsidian_edits::request::ConflictPolicy::Strict;
+    let issues = cfg.conflicts(r).unwrap();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(issues[0].code, "property_denied");
+    assert!(issues[1].operation_id.is_none());
+    assert_eq!(issues[1].code, "stale_input");
+}
+
+#[test]
 fn cssclasses_only_accept_class_tokens() {
     let (_base, cfg) = fixture();
     for value in [
