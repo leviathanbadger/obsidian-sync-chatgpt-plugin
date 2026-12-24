@@ -117,6 +117,37 @@ fn rejection(status: u16) -> &'static str {
     }
 }
 
+// An interrupted response body has the same ambiguity as lost headers.
+async fn read_job(call: reqwest::RequestBuilder, polling: bool) -> Result<Job, &'static str> {
+    let interrupted = if polling {
+        "poll_failed"
+    } else {
+        "submission_uncertain"
+    };
+    let mut response = call.send().await.map_err(|err| {
+        if !polling && err.is_connect() {
+            "service_unavailable"
+        } else {
+            interrupted
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(match (polling, response.status().as_u16()) {
+            (false, status) => rejection(status),
+            (true, 408 | 429 | 500..=599) => "poll_failed",
+            _ => "submission_uncertain",
+        });
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|_| interrupted)? {
+        if bytes.len() + chunk.len() > 6 * 1024 * 1024 {
+            return Err("invalid_response");
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes).map_err(|_| "invalid_response")
+}
+
 impl Client {
     pub fn new(service: Service) -> Result<Self, &'static str> {
         let url = url::Url::parse(&service.endpoint).map_err(|_| "Invalid media endpoint")?;
@@ -165,67 +196,44 @@ impl Client {
         let Ok(body) = serde_json::to_vec(&request) else {
             return Report::error("invalid_request");
         };
-        let mut call = self
+        let submission = self
             .http
             .post(format!("{base}/{}", operation.route()))
             .header("content-type", "application/json")
             .body(body);
         self.runtime.block_on(async {
+            let mut submission = Some(submission);
             let mut ticket = None::<String>;
             for _ in 0..12 {
-                let response = call.send().await;
-                let mut response = match response {
-                    Ok(reply) if reply.status().is_success() => reply,
-                    failed => {
-                        if let Some(id) = &ticket {
-                            if failed
-                                .as_ref()
-                                .is_ok_and(|r| matches!(r.status().as_u16(), 401 | 403 | 404 | 410))
-                            {
-                                break;
-                            }
-                            tokio::time::sleep(Duration::from_secs(2)).await;
-                            call = self
-                                .http
-                                .get(format!("{base}/jobs/{id}?max_wait_seconds=25"));
-                            continue;
-                        }
-                        return Report::error(match failed {
-                            Ok(reply) => rejection(reply.status().as_u16()),
-                            Err(e) if e.is_connect() => "service_unavailable",
-                            Err(_) => "submission_uncertain",
-                        });
-                    }
+                let call = match (submission.take(), &ticket) {
+                    (Some(post), None) => post,
+                    (None, Some(id)) => self
+                        .http
+                        .get(format!("{base}/jobs/{id}?max_wait_seconds=25")),
+                    _ => break,
                 };
-                let mut bytes = Vec::new();
-                loop {
-                    match response.chunk().await {
-                        Ok(Some(chunk)) if bytes.len() + chunk.len() <= 6 * 1024 * 1024 => {
-                            bytes.extend_from_slice(&chunk)
-                        }
-                        Ok(None) => break,
-                        _ => return Report::error("invalid_response"),
+                let job = match read_job(call, ticket.is_some()).await {
+                    Ok(job) => job,
+                    Err("poll_failed") => {
+                        tokio::time::sleep(Duration::from_secs(2)).await;
+                        continue;
                     }
-                }
-                let Ok(job) = serde_json::from_slice::<Job>(&bytes) else {
-                    return Report::error("invalid_response");
+                    Err(reason) => return Report::error(reason),
                 };
-                if ticket.as_ref().is_some_and(|id| *id != job.id) {
-                    return Report::error("invalid_response");
-                }
-                if let Some(result) = job.result {
-                    return result;
-                }
-                if !matches!(job.status.as_str(), "running" | "queued")
+                if ticket.as_ref().is_some_and(|id| *id != job.id)
                     || job.id.len() != 36
                     || !job.id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
                 {
                     return Report::error("invalid_response");
                 }
-                ticket = Some(job.id.clone());
-                call = self
-                    .http
-                    .get(format!("{base}/jobs/{}?max_wait_seconds=25", job.id));
+                match (job.status.as_str(), job.result) {
+                    ("ready", Some(result)) if result.reason.is_none() => return result,
+                    ("cancelled" | "failed", Some(result)) if result.reason.is_some() => {
+                        return result;
+                    }
+                    ("running" | "queued", None) => ticket = Some(job.id),
+                    _ => return Report::error("invalid_response"),
+                }
             }
             Report::error("submission_uncertain")
         })
@@ -240,5 +248,89 @@ fn only_a_full_queue_requests_resubmission() {
     }
     for status in [408, 500, 502, 504] {
         assert_eq!(rejection(status), "submission_uncertain");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+    const ID: &str = "00000000-0000-4000-8000-000000000001";
+
+    // A missing body simulates a disconnect after sending successful headers.
+    async fn simulate(replies: &[Option<&str>]) -> Report {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let client = Client::new(Service {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            profiles: BTreeMap::from([("fixture".into(), "fixture".into())]),
+        })
+        .unwrap();
+        let run = tokio::task::spawn_blocking(move || {
+            client.run(
+                "fixture",
+                Operation::Moderate,
+                Input::Text {
+                    text: "sample".into(),
+                },
+                Priority::Interactive,
+                true,
+            )
+        });
+        for (i, reply) in replies.iter().enumerate() {
+            let (socket, _) = tokio::time::timeout(Duration::from_secs(8), listener.accept())
+                .await
+                .unwrap()
+                .unwrap();
+            let mut stream = BufReader::new(socket);
+            let mut line = String::new();
+            stream.read_line(&mut line).await.unwrap();
+            if i == 0 {
+                assert!(line.starts_with("POST /v1/moderate "));
+            } else {
+                assert!(line.starts_with(&format!("GET /v1/jobs/{ID}?max_wait_seconds=25 ")));
+            }
+            let mut length = 0;
+            loop {
+                line.clear();
+                assert!(stream.read_line(&mut line).await.unwrap() > 0);
+                if line == "\r\n" {
+                    break;
+                }
+                if let Some(n) = line.strip_prefix("content-length: ") {
+                    length = n.trim().parse().unwrap();
+                }
+            }
+            stream.read_exact(&mut vec![0; length]).await.unwrap();
+            let body = reply.unwrap_or("");
+            let size = reply.map_or(50, str::len);
+            stream.write_all(format!("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {size}\r\n\r\n{body}").as_bytes()).await.unwrap();
+            stream.shutdown().await.unwrap();
+        }
+        drop(listener);
+        run.await.unwrap()
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn interrupted_poll_reuses_the_ticket_but_a_lost_submission_stops() {
+        let pending = format!(r#"{{"id":"{ID}","status":"running"}}"#);
+        let done = format!(r#"{{"id":"{ID}","status":"ready","result":{{"description":"ok"}}}}"#);
+        assert_eq!(
+            simulate(&[Some(&pending), None, Some(&done)])
+                .await
+                .description
+                .as_deref(),
+            Some("ok")
+        );
+        assert_eq!(
+            simulate(&[None]).await.reason.as_deref(),
+            Some("submission_uncertain")
+        );
+        assert_eq!(
+            simulate(&[Some(&done.replace("ready", "failed"))])
+                .await
+                .reason
+                .as_deref(),
+            Some("invalid_response")
+        );
     }
 }
