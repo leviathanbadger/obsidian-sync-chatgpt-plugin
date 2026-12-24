@@ -49,7 +49,10 @@ fn retry_delay(reason: &str) -> Duration {
     Duration::from_secs(
         if matches!(
             reason,
-            "cache_unavailable_or_busy" | "service_unavailable" | "queue_full"
+            "cache_unavailable_or_busy"
+                | "cache_unavailable"
+                | "service_unavailable"
+                | "queue_full"
         ) {
             15
         } else {
@@ -150,7 +153,7 @@ fn failure_reason(code: &str) -> &'static str {
         "http_429" | "rate_limit_exceeded" => "provider_rate_limited",
         "insufficient_quota" | "credit_balance_exhausted" => "provider_quota_exhausted",
         "http_400" | "http_413" | "http_415" | "http_422" => "provider_rejected_image",
-        "cache_unavailable_or_busy" => "cache_unavailable_or_busy",
+        "cache_unavailable_or_busy" | "cache_unavailable" => "cache_unavailable_or_busy",
         "cache_publish_failed" => "cache_publish_failed",
         "invalid_cached_caption" => "invalid_cached_caption",
         "invalid_response" => "invalid_provider_response",
@@ -675,7 +678,10 @@ mod tests {
 
     #[test]
     fn only_pre_request_cache_failures_get_a_short_retry() {
-        assert_eq!(retry_delay("cache_unavailable_or_busy").as_secs(), 15);
+        for reason in ["cache_unavailable_or_busy", "cache_unavailable"] {
+            assert_eq!(retry_delay(reason).as_secs(), 15);
+            assert_eq!(failure_reason(reason), "cache_unavailable_or_busy");
+        }
         for reason in ["cache_publish_failed", "http_429", "timeout"] {
             assert_eq!(retry_delay(reason).as_secs(), 900);
         }

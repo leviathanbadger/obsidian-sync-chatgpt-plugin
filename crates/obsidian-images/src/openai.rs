@@ -313,8 +313,8 @@ impl Analyzer {
                     });
                 match result {
                     Ok(text) => {
-                        // If publishing fails after a paid request, keep the
-                        // full retry delay. Never classify it as a startup miss.
+                        // Cache publication follows a paid request. The reader
+                        // must not retry it as a pre-dispatch cache outage.
                         failure = Some("cache_publish_failed".into());
                         Some(text)
                     }
