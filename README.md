@@ -1847,7 +1847,8 @@ checkbox transitions by section, nesting depth, status or marker.
 Use [`property.changed`](docs/note-events.md#watch-a-frontmatter-property)
 to follow a frontmatter key or a specific transition.
 For broader monitoring use `note.changed`. Subscribe
-to one vault and optionally filter by exact note path, folder or change kinds.
+to one vault and optionally filter by exact note path, [path glob](docs/note-events.md#path-globs),
+folder or change kinds.
 For comment edits and moves use `comment.changed`. For changes in Sync state
 or reader readiness use `sync.status_changed`. To follow media work on notes
 and comments use `image.processing_changed` or `video.processing_changed`.

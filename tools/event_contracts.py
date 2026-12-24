@@ -384,6 +384,22 @@ def check_combinations(name, args):
             raise InvalidFilter("No selected provider reports the requested reasons. Omit reasons or change providers.")
 
 
+def validate_note_pattern(pattern):
+    try:
+        notes.validate_path(pattern, pattern=True)
+    except ValueError as error:
+        raise InvalidFilter("Use a vault-relative note path or glob with / separators and no hidden segments.") from error
+    if any("**" in part and part != "**" for part in pattern.split("/")):
+        raise InvalidFilter("Use ** as a whole path segment, for example Plans/**/*.md.")
+    # The fixed suffix after the final star must be compatible with a Markdown
+    # filename. A star can supply the rest, including the entire filename.
+    name = pattern.rsplit("/", 1)[-1].lower()
+    suffix = name.rsplit("*", 1)[-1]
+    if (("*" not in name and len(name) <= len(".md"))
+            or any(c not in ("?", expected) for c, expected in zip(reversed(suffix), reversed(".md")))):
+        raise InvalidFilter("The path must be able to match a Markdown note, for example Plans/*.md.")
+
+
 def filters(args, name, *, remove=False):
     if not isinstance(name, str) or name not in CATALOG:
         raise ValueError("Unknown event")
@@ -429,9 +445,12 @@ def filters(args, name, *, remove=False):
             result.setdefault("statuses", sorted(EDIT_DEFAULT))
     if name == notes.DAILY:
         result.setdefault("days_ahead", 0)
-    for key in ("folder", "path"):
-        if key in args:
-            notes.validate_path(args[key], folder=key == "folder")
+    if "path" in args:
+        validate_note_pattern(args["path"])
+    if "folder" in args:
+        if isinstance(args["folder"], str) and any(c in args["folder"] for c in "*?"):
+            raise InvalidFilter("Use path for globs. Supply a literal folder name for folder.")
+        notes.validate_path(args["folder"], folder=True)
     if "comment_id" in args:
         cid = args["comment_id"]
         if args.get("owner") == "note":

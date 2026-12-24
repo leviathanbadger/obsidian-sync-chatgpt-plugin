@@ -1089,6 +1089,76 @@ class Lifecycle(Fixture):
             for value in (SECRET, URL, "Example"):
                 self.assertNotIn(value.encode(), raw)
 
+    def test_all_path_subscriptions_share_writer_glob_semantics(self):
+        names = {e["name"] for e in EVENTS if "path" in e["inputSchema"]["properties"]}
+        self.assertEqual(names, {notes.NAME, COMMENT, EDIT, TASK, PROPERTY, IMAGE, VIDEO})
+        for name in names:
+            with self.subTest(name=name):
+                args = request(name, path="Plans/**/Week-??.md")["arguments"]
+                if name == PROPERTY:
+                    args["property"] = "state"
+                args = events.filters(args, name)
+                field = event_paths.PATH_FIELDS[name][0]
+                rows = [{field: p} for p in ("Plans/Week-01.md", "Plans/2026/Jan/Week-02.md",
+                                              "Plans/Week-1.md", "plans/Week-01.md", "Other/Week-01.md")]
+                self.assertEqual(list(event_paths.filter_paths(name, args, rows)), rows[:2])
+
+    def test_path_glob_components_are_case_sensitive_and_literal_except_stars_and_questions(self):
+        for pattern, yes, no in [
+            ("*.md", "Plan.md", "A/Plan.md"),
+            ("**/*.md", "Plan.md", "Plan.MD"),
+            ("**", "A/Plan.MD", None),
+            ("Plans/**", "Plans/A/B.md", "Plans2/B.md"),
+            ("**/A/**/B?.md", "x/A/y/A/z/B\u2600.md", "A/B12.md"),
+            ("A[1]/{draft}*.md", "A[1]/{draft}.md", "A1/{draft}X.md"),
+            ("A/*-*.m?", "A/-.md", "A/b/c-d.md"),
+            ("**/202?-*/Plan.md", "2026-01/Plan.md", "20261-01/Plan.md"),
+        ]:
+            with self.subTest(pattern=pattern):
+                args = events.filters(dict(vault="Example", path=pattern), notes.NAME)
+                self.assertTrue(event_paths.matches_location(args, yes))
+                if no:
+                    self.assertFalse(event_paths.matches_location(args, no))
+
+    def test_invalid_path_globs_fail_before_baseline_or_callback(self):
+        for pattern in ("../*.md", "**/.private/*.md", "/**", "**//*.md", "a\\\\*.md",
+                        "A:**", "Plans/**.md", "a**/Plan.md", "***", "A/**/", "**/*.png",
+                        "**/File", "a"*4096+"*", 1, None):
+            with self.subTest(pattern=pattern):
+                result = events.rpc("events/subscribe", request(path=pattern))
+                self.assertEqual(result["error"]["code"], -32602)
+                self.assertIn("path", result["error"]["message"])
+        for args in [dict(folder="Plans/*"), dict(path="**", folder="Plans")]:
+            self.assertIn("error", events.rpc("events/subscribe", request(**args)))
+        self.reader.assert_not_called()
+        self.verify.assert_not_called()
+
+    def test_glob_on_both_sides_of_move_emits_once_and_unsubscribes(self):
+        args = dict(path="**/Plan*.md", kinds=["renamed"])
+        self.rpc(**args)
+        self.changes.append(change("renamed", "Elsewhere/Plan-B.md", previous_path="Plan-A.md",
+                                   previous_revision="old", rename_basis="exact", similarity=1))
+        self.tick()
+        self.send.assert_called_once()
+        self.assertEqual(self.send.call_args.args[1]["data"]["path"], "Elsewhere/Plan-B.md")
+        self.rpc("unsubscribe", **args)
+        self.assertFalse(self.subscriptions())
+
+    def test_daily_glob_requires_same_side_of_comment_move(self):
+        self.now.return_value = datetime(2026, 1, 31, 12).timestamp()
+        bad = request(COMMENT, path="Journal/**/2026-03-*.md", days_ahead=1)
+        self.assertIn("days_ahead", events.rpc("events/subscribe", bad)["error"]["message"])
+        self.rpc(name=COMMENT, path="**/2026-02-??.md", days_ahead=1)
+        row = dict(comment_id="c", version="v", kind="renamed", observed_at=event_store.iso(time.time()),
+                   old_path="Journal/2026-01-31.md", new_path="Other/2026-02-01.md")
+        self.comments.extend([row, dict(row, old_path="Journal/2026-02-01.md")])
+        self.tick()
+        self.send.assert_called_once()
+        data = self.send.call_args.args[1]["data"]
+        self.assertEqual((data["date"], data["days_ahead"]), ("2026-02-01", 1))
+        self.assertEqual(data["old_path"], "Journal/2026-02-01.md")
+        self.assertFalse(self.subscriptions()[0]["queue"])
+
     def test_matching_both_rename_paths_and_folder_boundaries(self):
         self.rpc(folder="Daily")
         self.rpc(path="Daily/Plan.md")
@@ -1319,7 +1389,7 @@ class Reader(Fixture):
         self.rpc("unsubscribe", name=SEARCH, search={"tags": ["fixture"], "properties": {"active": True}})
         self.send.reset_mock()
         selection = {"property": "active", "from": False, "to": "ready"}
-        self.rpc(name=PROPERTY, path=note.name, **selection)
+        self.rpc(name=PROPERTY, path="**/Renam?d*.md", **selection)
         baseline = notes.read("list_changes", vault="Example")["next_cursor"]
         note.write_text("---\nactive: false\n---\nunrelated edit\n")
         wait(lambda: notes.read("list_changes", vault="Example", cursor=baseline)["changes"])
@@ -1340,7 +1410,7 @@ class Reader(Fixture):
         self.assertEqual(second["changes"][0]["revision"], data["revision"])
         self.assertFalse(notes.read("list_changes", vault="Example", cursor=baseline,
                                     property_filter={**selection, "from": "false"})["changes"])
-        self.rpc("unsubscribe", name=PROPERTY, path=note.name, **selection)
+        self.rpc("unsubscribe", name=PROPERTY, path="**/Renam?d*.md", **selection)
         self.send.reset_mock()
         self.rpc(name=TASK, path=note.name, heading_path=["Tasks", "Home"], depth=1)
         body = "# Tasks\n## Home\n- [ ] Parent\n\t- [ ] Child\n## Other\n- [ ] Parent\n\t- [ ] Unrelated\n"

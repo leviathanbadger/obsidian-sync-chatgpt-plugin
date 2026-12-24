@@ -23,8 +23,11 @@ EVENT = {
         "type": "object", "additionalProperties": False, "required": ["vault"],
         "properties": {
             "vault": {"type": "string", "description": "Exact vault name from list_vaults."},
-            "folder": {"type": "string", "description": "Vault-relative folder including descendants. Omit path."},
-            "path": {"type": "string", "description": "Exact vault-relative .md path. Omit folder."},
+            "folder": {"type": "string", "description": "Literal vault-relative folder including descendants. Omit path."},
+            "path": {"type": "string", "description": (
+                "Case-sensitive vault-relative note path or glob. * and ? match within a name, "
+                "** as a whole segment matches zero or more levels. Plans/*.md matches direct children, "
+                "Plans/**/*.md includes descendants. Brackets and braces are literal. Omit folder.")},
             "kinds": {"type": "array", "items": {"type": "string", "enum": KINDS},
                       "minItems": 1, "maxItems": 4, "uniqueItems": True,
                       "description": "Omit for all four change kinds."},
@@ -83,11 +86,12 @@ DAILY_EVENT = {
 }
 
 
-def validate_path(path, *, folder=False):
+def validate_path(path, *, folder=False, pattern=False):
     if (not isinstance(path, str) or not path or len(path.encode()) > 4096
             or any(c in path for c in "\\:") or any(ord(c) < 32 for c in path)
             or any(not part or part.startswith(".") for part in path.split("/"))
-            or (not folder and not path.lower().endswith(".md"))):
+            or (not pattern and ("*" in path or "?" in path))
+            or (not folder and not pattern and not path.lower().endswith(".md"))):
         raise ValueError("Invalid vault-relative path")
 
 

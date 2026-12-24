@@ -1,5 +1,6 @@
 """Shared location filters for observations with one or more note paths."""
 from datetime import date, datetime, timedelta
+from fnmatch import fnmatchcase
 
 from event_contracts import InvalidFilter, LOOKAHEAD, PATH_FIELDS
 import note_changes as notes
@@ -29,8 +30,35 @@ def daily_paths(vault, start, days_ahead):
     return paths
 
 
+def matches_path(pattern, path):
+    """Match the entire journal path in memory, including the old side of a move."""
+    if "*" not in pattern and "?" not in pattern:
+        return path == pattern
+    # Match writer globs. Escape the only fnmatch character class opener so
+    # bracketed Obsidian titles remain literal. A single * never sees a slash.
+    parts = pattern.replace("[", "[[]").split("/")
+    names = path.split("/")
+    p = i = 0
+    recursive = None
+    while i < len(names):
+        if p < len(parts) and parts[p] == "**":
+            p += 1
+            recursive = p, i
+        elif p < len(parts) and fnmatchcase(names[i], parts[p]):
+            p += 1
+            i += 1
+        elif recursive is not None:
+            # Only the latest ** needs to absorb another component.
+            p, start = recursive
+            i = start + 1
+            recursive = p, i
+        else:
+            return False
+    return all(part == "**" for part in parts[p:])
+
+
 def matches_location(location, path):
-    return (("path" not in location or path == location["path"])
+    return (("path" not in location or matches_path(location["path"], path))
             and ("folder" not in location or path.startswith(location["folder"] + "/"))
             and not any(path.startswith(f + "/") for f in location.get("exclude_folders", [])))
 

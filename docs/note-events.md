@@ -83,7 +83,7 @@ the original arguments.
 A compatible filter does not guarantee a future event. An empty current
 search result or an inactive provider is allowed.
 
-## Watch a fixed path, folder or whole vault
+## Watch a path, glob, folder or whole vault
 
 After enabling the relay and rescanning the plugin in ChatGPT, try this
 with a vault name and folder from your installation.
@@ -133,6 +133,32 @@ note text, titles, task lists, comments and media. Treat filenames as
 untrusted. Check the current revision when reading a note after delivery.
 If a note has since moved or disappeared, the old path may be unavailable.
 
+### Path globs
+
+Every event with a `path` filter accepts a single exact note path or glob.
+This includes `note.changed`, `task.changed`, `property.changed`,
+`comment.changed`, `edit.status_changed`, `image.processing_changed` and
+`video.processing_changed`. For example, to follow task changes in weekly
+plans anywhere under Projects, subscribe to `task.changed` with
+
+```json
+{"vault":"Example","path":"Projects/**/Week-??.md"}
+```
+
+| Pattern | Matches |
+| --- | --- |
+| `Projects/*.md` | Direct children only. A single `*` matches zero or more characters within a name. |
+| `Projects/**/Week-??.md` | `Projects/Week-01.md` and `Projects/Work/Week-02.md`. Each `?` matches one character. |
+| `**/Plan*.md` | Notes starting with `Plan` at the vault root or any depth. |
+| `Archive/**` | All Markdown notes below `Archive`, including uppercase extensions. |
+
+As in [writer path patterns](headless-writer.md#path-policy), matching is
+case-sensitive and covers the whole vault-relative path. Use `**` as a
+complete segment for zero or more levels. Brackets and braces are literal.
+Use either `path` or a literal recursive `folder`. With `days_ahead`, the
+same path must match both the glob and a configured daily note. Patterns
+only filter events in memory. They never expand on disk or grant access.
+
 ## Watch edit proposals
 
 Use `edit.status_changed` in a [writer-enabled vault](headless-writer.md#tunnel-access).
@@ -150,7 +176,7 @@ retain the same label and idempotency key. Each proposal still has its
 own ID. Always check `get_edit_status` before acting on a notification.
 
 - Filter one proposal by `proposal_id`. Further narrow the destination by
-  exact `path` or recursive `folder` and optionally `days_ahead`. Filters
+  `path` (exact or glob) or recursive `folder` and optionally `days_ahead`. Filters
   combine with AND. Source notes never match the destination filter.
 - With no `statuses`, expect `awaiting_approval`, `conflicted`, `denied`,
   `cancelled`, `expired`, `superseded`, `unchanged`, `verified`, `reconciled`,
@@ -204,7 +230,7 @@ A note leaving the index reports removals.
 
 | Filter | Behavior |
 |---|---|
-| `path` or `folder` | One note or a folder and descendants. Can intersect the rolling `days_ahead` window. |
+| `path` or `folder` | An exact path, path glob or recursive folder. Can intersect the rolling `days_ahead` window. |
 | `heading_path` | One case-sensitive title anywhere, or two to six titles from the root. Matches either side of a change. Set `include_subheadings` to false to select only the section itself. |
 | `depth` | Zero for root tasks, one for their children, etc. Omit for all depths. |
 | `status` and `marker` | As in `list_tasks`, use open, completed or custom and optionally one exact character. These and depth apply after the change, or before a removal. |
@@ -296,7 +322,7 @@ next two daily notes, including notes created with the box already checked, use
 
 ## Follow comments
 
-Use `comment.changed` for a whole vault, a `folder`, an exact note `path` or
+Use `comment.changed` for a whole vault, a `folder`, a note `path` or glob, or
 a `comment_id`. With a path filter either the old or the new path can match.
 An ID alone follows a comment across moves. The optional `kinds` filter
 accepts `created`, `updated`, `pending_rename`, `renamed`, `orphaned`,
