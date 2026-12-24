@@ -295,7 +295,20 @@ fn tunnel_planner_excludes_recovery_and_superseding_tools() {
     assert_eq!(cfg.policy(), policy);
     let tools = cfg.exposed_tools().list_all();
     assert_eq!(tools.len(), 9);
-    assert!(tools.iter().any(|tool| tool.name == "apply_edits"));
+    let apply = tools
+        .iter()
+        .find(|tool| tool.name == "apply_edits")
+        .unwrap();
+    let help = apply.description.as_deref().unwrap();
+    assert!(help.len() <= 1000);
+    for field in [
+        "INVALID_ARGUMENT",
+        "error.code",
+        "error.retryable",
+        "retry_after_seconds",
+    ] {
+        assert!(help.contains(field));
+    }
     assert!(
         !tools
             .iter()

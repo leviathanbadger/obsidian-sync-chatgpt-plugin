@@ -211,7 +211,9 @@ source. Substitute actual writer references and revisions in this example.
 If a writer operation naturally returns `writer_busy`, `sync_pending` or
 `recovery_required`, check whether you can read `error.code`, `error.rpc_code`
 and `error.retryable` as JSON fields. Check for `error.retry_after_seconds`
-only when retryable. Do not trigger contention deliberately. After an
+only when retryable. ChatGPT may label the failure `INVALID_ARGUMENT`.
+Report the outer label separately and use the nested fields for retry
+decisions. Do not trigger contention deliberately. After an
 ambiguous submission, check the original proposal status. Never resubmit
 an uncertain save or the proposal named by `blocking_proposal_id`.
 

@@ -300,6 +300,12 @@ For the three writer states below, the Gateway planner returns an MCP tool
 failure (`isError: true`). Read `structuredContent.error` or parse the same
 JSON from the first text block. Docker Gateway drops JSON-RPC error data,
 so the planner includes the original number as `rpc_code` in the payload.
+ChatGPT can label these failures `INVALID_ARGUMENT` even when the
+arguments are valid. Docker Gateway 2.0.1 forwarded the structured error
+and text unchanged in an isolated test. When a writer error is present,
+use its nested `code` and `retryable` fields to decide what to do. A generic
+outer error alone never authorizes a retry.
+
 Direct stdio clients still receive the number in `error.code` and the
 details in `error.data`.
 
