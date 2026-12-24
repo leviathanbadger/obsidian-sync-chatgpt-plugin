@@ -31,6 +31,34 @@ refused the URL before fetching. Share only the `host_hint` and error
 code if that happens. `download_rejected` means the allowed
 server returned a non-success response. `probe_expired` requires a new build.
 
+## Test generated images
+
+In the initial Windows test, a Python-generated PNG arrived byte-for-byte
+intact. Direct handoff of a native ChatGPT image failed twice during client
+upload, before the probe ran. The original was also unavailable to the
+chat's Python environment. A successful Python test alone therefore does
+not establish support for native image generation. Retest both paths when
+the client changes.
+
+Test a Python-created PNG and a native image-generation artifact separately.
+For each, compare the original byte count and SHA-256 with the tool response.
+The local relay reports `other bytes` for any successful image transfer,
+because its only known digest belongs to the text fixture above. It retains
+only the latest result. Check the timestamp after each call.
+
+If the client reports `failed to upload` with Windows `os error 206` and
+there is no new receipt, the client failed while preparing the file input.
+The receiver has no download host to inspect at that point. Do not include
+the rejected input in a bug report. It could contain the entire image.
+
+If Python has access to the original file, try `shutil.copyfile` to a fresh,
+short filename with the same extension in the chat workspace. Pass the copy
+as a native file, using the same method as the Python PNG. Compare all three
+digests (original, copy and received bytes). Avoid image decoding or
+re-encoding, and never supply a data URL or base64 as a filename. If Python
+cannot access the original, report that limitation separately. Downloading
+and reattaching the image tests a different workflow.
+
 ## Deploy on Windows with Docker Desktop
 
 Use Git Bash at the repository root. The existing tunnel profile, worker
