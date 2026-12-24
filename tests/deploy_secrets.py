@@ -176,6 +176,21 @@ class DeployTest(unittest.TestCase):
             self.assertEqual([call.args[0] for call in kube.call_args_list],
                              ["get", "get", "scale", "wait"])
 
+    def test_redis_handoff_stops_only_the_sidecar_owner_and_preserves_the_claim(self):
+        volume = {"name": "redis-data", "persistentVolumeClaim": {"claimName": "retained"}}
+        with (patch.object(deploy, "volumes_for", side_effect=lambda n: [volume] if n == deploy.READER else []),
+              patch.object(deploy, "kubectl", return_value=deploy.OBSIDIAN.encode()) as kube):
+            with self.assertRaisesRegex(SystemExit, "Retained"):
+                deploy.stop_legacy([dict(volume, persistentVolumeClaim={"claimName": "empty"})])
+            kube.assert_not_called()
+            self.assertTrue(deploy.stop_legacy([volume]))
+            self.assertEqual(kube.call_args_list[1].args[:2], ("scale", "deployment/" + deploy.READER))
+            self.assertEqual(kube.call_args.args[0], "wait")
+        with (patch.object(deploy, "volumes_for", side_effect=lambda n: [volume] if n == deploy.REDIS else []),
+              patch.object(deploy, "kubectl") as kube):
+            self.assertFalse(deploy.stop_legacy([volume]))
+            kube.assert_not_called()
+
     def test_only_planner_credential_goes_to_docker_stdin(self):
         with (patch.object(deploy, "kubectl", return_value=b"") as kube,
               patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as docker):

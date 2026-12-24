@@ -197,7 +197,7 @@ def validate_chart(cli, vaults):
     disabled = writer_manifest({"enabled": False})
     assert "name: author-0" not in disabled and "OBSIDIAN_WRITER_TUNNEL" not in disabled
     manifest = writer_manifest(writes)
-    assert manifest.count("kind: Deployment") == 2
+    assert manifest.count("kind: Deployment") == 3
     assert "VERIFY_EXPORT" in manifest and "VERIFY_URL" in manifest
     assert "VERIFY_EXPORT" not in disabled and "writer-access" not in disabled
     assert '"allowPatches":true' in writer_manifest(dict(writes, allowPatches=True))
@@ -293,7 +293,7 @@ def validate_chart(cli, vaults):
     assert 'claimName: "true"' in numeric
     assert 'app.kubernetes.io/instance: "123"' in numeric
     assert 'name: "123"' in numeric
-    assert 'kind: Service\n' not in numeric and 'containerPort: 9091' not in numeric
+    assert numeric.count('kind: Service\n') == 1 and 'containerPort: 9091' not in numeric
     assert render(desktop, metrics={"enabled": "true"}) != 0
     assert render(desktop, metrics={"enabled": True}, redis={"enabled": False}) == 0
     manifest = subprocess.check_output(
@@ -425,7 +425,7 @@ def main():
         mounts = pod["containers"][0]["volumeMounts"]
         assert pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"]
         assert {m["name"] for m in mounts if m.get("readOnly")} == {
-            "config", "vault-0", "vault-1", "status", "redis-socket"
+            "config", "vault-0", "vault-1", "status", "redis-auth"
         }
         assert [m for m in mounts if not m.get("readOnly")] == [
             {"name": "remote-images", "mountPath": "/run/obsidian-images"}
@@ -433,10 +433,13 @@ def main():
         cache, = (v for v in pod["volumes"] if v["name"] == "remote-images")
         assert cache["emptyDir"]["sizeLimit"] == "128Mi"
         assert all(m["name"] != "remote-images" for c in pod["initContainers"] for m in c["volumeMounts"])
-        redis = next(c for c in pod["containers"] if c["name"] == "redis")
-        assert {m["name"] for m in redis["volumeMounts"]} == {"redis-socket", "redis-data"}
+        assert not any(c["name"] == "redis" for c in pod["containers"])
+        redis_deploy = deployment + "-redis"
+        redis, = json.loads(smoke.kube("get", redis_deploy, "-o", "json"))["spec"]["template"]["spec"]["containers"]
+        assert "NOAUTH" in smoke.kube("exec", redis_deploy, "--", "redis-cli", "ping")
+        assert {m["name"] for m in redis["volumeMounts"]} == {"redis-socket", "redis-data", "redis-auth"}
         assert all(not m["name"].startswith("redis") for c in pod["initContainers"] for m in c["volumeMounts"])
-        assert redis["args"][:2] == ["--port", "0"]
+        assert redis["args"][1:3] == ["--port", "6379"]
         assert len(pod["initContainers"]) == 2
         forward = cleanup.enter_context(subprocess.Popen(
             [*KUBE, "port-forward", "--address=127.0.0.1", deployment, ":8765", ":9091"],
@@ -507,9 +510,9 @@ def main():
         assert call("get_sync_status", vault="Second")["structuredContent"]["ready"]
         print("Headless used the new token on the same pod with zero restarts.")
 
-        def redis_cli(pod_name, *args):
-            return smoke.kube("exec", pod_name, "-c", "redis", "--", "redis-cli",
-                              "-s", "/run/obsidian-cache/redis.sock", *args).strip()
+        def redis_cli(*args):
+            return smoke.kube("exec", redis_deploy, "--", "sh", "-ec",
+                              'REDISCLI_AUTH=$(cat /run/redis-auth/password) redis-cli "$@"', "sh", *args).strip()
 
         saved = call("create_comment", vault="First", path="Notes/Example.md", source="fixture",
                      title="Persistence", body="Synthetic annotation")["structuredContent"]
@@ -519,15 +522,28 @@ def main():
         assert call("get_comment", vault="Second", comment_id=comment_id)["isError"]
         cursors = {tool: call(tool, vault="First")["structuredContent"]["next_cursor"]
                    for tool in ("list_changes", "list_task_changes", "list_media_changes", "list_comment_changes")}
-        stored = redis_cli(target, "SET", "fixture", "synthetic-description")
+        stored = redis_cli("SET", "fixture", "synthetic-description")
         assert stored == "OK"
+        # Real server-side lookup must preserve Redis credentials through an
+        # ordinary chart upgrade. Inspect only pod identity and authenticated PING.
+        selector = "app.kubernetes.io/instance=" + release + "-redis"
+        def redis_uid():
+            return smoke.kube("get", "pods", "-l", selector, "-o", "jsonpath={.items[0].metadata.uid}")
+        initial_uid = redis_uid()
+        subprocess.run([*helm, "upgrade", release, deploy.CHART, "--reuse-values",
+                        "--wait", "--timeout=90s"], check=True)
+        assert redis_uid() == initial_uid and redis_cli("PING") == "PONG"
         test.doCleanups()
         forward.terminate()
         # Time only this synthetic pod's shutdown, excluding image build and PVC cleanup.
         started = time.monotonic()
         subprocess.run([*KUBE, "scale", deployment, "--replicas=0"], check=True)
         subprocess.run([*KUBE, "wait", "--for=delete", target, "--timeout=20s"], check=True)
-        print(f"Reader, workers and Redis terminated in {time.monotonic() - started:.2f}s")
+        print(f"Reader and workers terminated in {time.monotonic() - started:.2f}s")
+        assert redis_cli("GET", "fixture") == "synthetic-description"
+        smoke.kube("rollout", "restart", redis_deploy)
+        smoke.kube("rollout", "status", redis_deploy, "--timeout=120s")
+        assert redis_uid() != initial_uid
         subprocess.run([*KUBE, "scale", deployment, "--replicas=1"], check=True)
         replacement = verify_startup(release)
         assert replacement != target
@@ -549,7 +565,7 @@ def main():
                 restarted.terminate()
         assert not smoke.kube("exec", replacement, "-c", "reader", "--", "ls", "-A", "/run/obsidian-images").strip()
         print("The replacement reader started with an empty remote image cache.")
-        assert redis_cli(replacement, "GET", "fixture") == "synthetic-description"
+        assert redis_cli("GET", "fixture") == "synthetic-description"
         print("Redis preserved the synthetic response across pod replacement.")
 
 

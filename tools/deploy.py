@@ -141,6 +141,8 @@ def check_mounts(volumes, entries):
 
 def sync_secrets(volumes, *, check_only=False):
     entries = local_secrets()
+    if REDIS + "-access" in entries:
+        sys.exit("Redis access is managed by Helm. Remove its entry from secrets.yaml.")
     if ACCESS in entries:
         sys.exit("Writer access is managed separately. Remove its entry from secrets.yaml.")
     check_mounts(volumes, entries)
@@ -164,6 +166,7 @@ def sync_secrets(volumes, *, check_only=False):
 
 
 ACCESS = "obsidian-mcp-writer-access"
+REDIS = OBSIDIAN + "-redis"
 READER = "obsidian-reader-mcp"
 WRITER = "obsidian-writer-mcp"
 LEGACY = OBSIDIAN
@@ -202,8 +205,14 @@ def volumes_for(name):
 
 def stop_legacy(volumes):
     previous = volumes_for(LEGACY)
+    name = LEGACY
     if not previous:
-        return False
+        name = READER
+        previous = volumes_for(READER)
+        if not any(v["name"] == "redis-data" for v in previous):
+            return False
+        # Only Redis changes owners. Reader claims may already have been migrated.
+        previous = [v for v in previous if v["name"] == "redis-data"]
 
     def bindings(items):
         return {(v["name"].split("-")[0], v["persistentVolumeClaim"]["claimName"])
@@ -211,12 +220,12 @@ def stop_legacy(volumes):
 
     if bindings(previous) - bindings(volumes):
         sys.exit("Retained volumes would be disconnected or repurposed. Pin existing claims before migrating.")
-    owner = kubectl("get", "deployment", LEGACY, "-o",
+    owner = kubectl("get", "deployment", name, "-o",
                     'go-template={{index .metadata.annotations "meta.helm.sh/release-name"}}',
                     error="Cannot verify Helm release ownership.")
     if owner != LEGACY.encode():
         sys.exit("Cannot migrate a Deployment outside the obsidian-mcp Helm release.")
-    kubectl("scale", "deployment/"+LEGACY, "--replicas=0", error="Cannot stop legacy deployment.")
+    kubectl("scale", "deployment/"+name, "--replicas=0", error="Cannot stop legacy deployment.")
     kubectl("wait", "--for=delete", "pod", "-l", "app.kubernetes.io/instance="+LEGACY,
             "--timeout=180s", error="Cannot confirm old replica shutdown.")
     return True
@@ -328,8 +337,8 @@ def check_storage(releases):
                 claim = volume["persistentVolumeClaim"]["claimName"]
                 if claim in claims:
                     sys.exit("Each deployment requires dedicated persistent volumes.")
-                # The writer has its own selector within the Obsidian release.
-                instance = WRITER if workload == WRITER else release.name
+                # Writer and Redis have independent selectors in the Obsidian release.
+                instance = workload if workload in (WRITER, REDIS) else release.name
                 claims[claim] = (instance, volume["name"].split("-")[0])
         if release.name == MONITORING:
             replicas = kubectl("get", "deployment", "obsidian-prometheus", "--ignore-not-found",
@@ -356,6 +365,9 @@ def check_storage(releases):
         # The legacy combined Deployment also hosted the author PVCs.
         if (instance, role) == (OBSIDIAN, "author"):
             instance = WRITER
+        if (instance, volume) == (OBSIDIAN, "redis-data"):
+            # stop_legacy confirms ownership and waits for shutdown before the handoff.
+            instance = REDIS
         if claims[claim] != (instance, role):
             sys.exit("A requested volume is mounted by another workload or role. "
                      "Stop the previous owner and verify storage before upgrading.")
@@ -382,7 +394,14 @@ def deploy_obsidian(release):
     if retired:
         print(f"Retained {retired} previous Headless reader PVC(s). "
               "Verify Sync and indexing before any cleanup. See docs/helm-headless.md.")
-    planner.install(hashlib.sha256(release.manifest + writer.encode()).hexdigest() if writer else None)
+    # Offline Helm renders generate a throwaway Redis password. Keep that
+    # random Secret and its checksum out of the Gateway schema fingerprint.
+    marker = None
+    if writer:
+        manifest = b"\n".join(doc for doc in release.manifest.split(b"\n---\n")
+                              if b"/templates/redis.yaml\n" not in doc)
+        marker = hashlib.sha256(manifest + writer.encode()).hexdigest()
+    planner.install(marker)
 
 
 def deploy_releases(names, *, no_forward=False, standalone=False, check=False, external_secrets=False):
@@ -390,7 +409,7 @@ def deploy_releases(names, *, no_forward=False, standalone=False, check=False, e
     releases = [prepare(name, standalone=standalone and name == MEDIA) for name in names]
     check_storage(releases)
     volumes = [v for release in releases for v in release.volumes
-               if v["name"] not in {"verification", "planner-token"}]
+               if v["name"] not in {"verification", "planner-token", "redis-auth"}]
     if external_secrets:
         check_mounts(volumes, {})
     elif OBSIDIAN in names or MEDIA in names:

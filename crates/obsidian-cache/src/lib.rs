@@ -87,8 +87,22 @@ impl ResultCache {
         Self(Client::open(format!("redis://127.0.0.1:{port}")).unwrap())
     }
 
-    /// No fallback to a network listener or an unguarded paid computation.
+    /// Use the authenticated Helm Service when configured, otherwise the explicit local socket.
     pub fn configured() -> Result<Self, CacheError> {
+        if let Ok(host) = std::env::var("OBSIDIAN_CACHE_HOST") {
+            let password = std::fs::read_to_string("/run/redis-auth/password")
+                .map_err(|_| CacheError::Unavailable)?;
+            if host.is_empty()
+                || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+                || password.len() != 64
+                || !password.bytes().all(|b| b.is_ascii_alphanumeric())
+            {
+                return Err(CacheError::Invalid);
+            }
+            return Ok(Self(Client::open(format!(
+                "redis://:{password}@{host}:6379/"
+            ))?));
+        }
         let path = std::env::var("OBSIDIAN_CACHE_SOCKET").map_err(|_| CacheError::Disabled)?;
         if !path.starts_with('/') || path.contains(['?', '#']) {
             return Err(CacheError::Unavailable);

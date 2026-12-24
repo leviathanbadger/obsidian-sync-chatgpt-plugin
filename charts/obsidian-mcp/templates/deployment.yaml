@@ -166,8 +166,8 @@ spec:
             {{- end }}
           {{- end }}
           {{- if $redis.enabled }}
-            - name: OBSIDIAN_CACHE_SOCKET
-              value: /run/obsidian-cache/redis.sock
+            - name: OBSIDIAN_CACHE_HOST
+              value: {{ printf "%s-redis" .Release.Name | quote }}
           {{- end }}
           securityContext:
             runAsUser: 65532
@@ -203,8 +203,8 @@ spec:
               mountPath: /etc/obsidian-mcp
               readOnly: true
             {{- if $redis.enabled }}
-            - name: redis-socket
-              mountPath: /run/obsidian-cache
+            - name: redis-auth
+              mountPath: /run/redis-auth
               readOnly: true
             {{- end }}
             {{- if $claims }}
@@ -217,75 +217,19 @@ spec:
               mountPath: {{ printf "/vaults/%s" $vault.name | quote }}
               readOnly: true
             {{- end }}
-        {{- if $redis.enabled }}
-        - name: redis
-          image: {{ $redis.image | quote }}
-          imagePullPolicy: IfNotPresent
-          command: ["redis-server"]
-          args:
-            - --port
-            - "0"
-            - --unixsocket
-            - /run/obsidian-cache/redis.sock
-            - --unixsocketperm
-            - "770"
-            - --dir
-            - /data
-            - --save
-            - ""
-            - --appendonly
-            - "yes"
-            - --appendfsync
-            - always
-            - --maxmemory
-            - {{ printf "%dmb" (int $redis.maxMemoryMiB) | quote }}
-            - --maxmemory-policy
-            - noeviction
-          securityContext:
-            runAsUser: 999
-            runAsGroup: 1000
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
-          startupProbe:
-            exec: &redisPing
-              command: ["sh", "-ec", "redis-cli -s /run/obsidian-cache/redis.sock ping | grep -qx PONG"]
-            periodSeconds: 3
-            timeoutSeconds: 2
-            failureThreshold: 120
-          livenessProbe:
-            exec: *redisPing
-            periodSeconds: 10
-            timeoutSeconds: 3
-            failureThreshold: 3
-          readinessProbe:
-            exec:
-              command:
-                - sh
-                - -ec
-                - redis-cli -s /run/obsidian-cache/redis.sock info persistence | grep -q '^aof_last_write_status:ok'
-            periodSeconds: 5
-            timeoutSeconds: 3
-            failureThreshold: 2
-          volumeMounts:
-            - name: redis-socket
-              mountPath: /run/obsidian-cache
-            - name: redis-data
-              mountPath: /data
-        {{- end }}
       volumes:
         {{- if $writer }}
         - name: verification
           {{- include "obsidian-mcp.access" (list .Release.Name "verification") | nindent 10 }}
         {{- end }}
         {{- if $redis.enabled }}
-        - name: redis-data
-          persistentVolumeClaim:
-            claimName: {{ $cacheClaim | quote }}
-        - name: redis-socket
-          emptyDir:
-            medium: Memory
+        - name: redis-auth
+          secret:
+            secretName: {{ printf "%s-redis-access" .Release.Name | quote }}
+            defaultMode: 0440
+            items:
+              - key: password
+                path: password
         {{- end }}
         {{- if $remote }}
         - name: remote-images

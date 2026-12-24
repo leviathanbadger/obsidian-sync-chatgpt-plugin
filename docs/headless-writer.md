@@ -188,8 +188,8 @@ review warning still requires human approval.
 ### Gateway setup
 
 The `obsidian-mcp` release creates `obsidian-reader-mcp` and, when writes
-are enabled, `obsidian-writer-mcp`. The reader keeps the original Redis and
-pull-only replicas. The writer pod contains one planner and a private
+are enabled, `obsidian-writer-mcp`. The reader keeps the pull-only replicas.
+Its dedicated Redis Deployment reuses the original cache claim. The writer pod contains one planner and a private
 author per enabled vault. No Redis connection is required by the writer.
 The journal, approval queue, backups and author replica stay on that
 vault's author PVC.

@@ -1436,14 +1436,31 @@ Keep credentials out of values and the chart directory.
 ## Persistent result cache
 
 The chart requires Kubernetes 1.29 or later when Redis or Headless is
-enabled. Headless also needs native sidecars enabled. Redis runs as a
-regular container alongside the reader and is enabled by default.
-The reader connects over a Unix socket. Redis has no TCP listener,
-Service or access to the vaults.
-Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
+enabled. Headless also needs native sidecars enabled. Redis is enabled by
+default and runs in its own single-replica Deployment. The reader connects
+to the cluster-only Redis Service on TCP 6379 using the Helm-generated
+password in the release's Redis access Secret. Helm reuses that password
+on upgrade. Traffic within the cluster is unencrypted. Redis has no vault
+mounts. Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 
-The reader's Redis stores persistent [agent comments](#agent-comments).
+The reader's Redis stores [agent comments](#agent-comments) and bounded
+note, task, property and media change history. A complete scan saves the
+changed paths, revisions, structural counts and comparison fingerprints
+alongside the replay window. The journal includes task positions and
+markers but omits note bodies, task text, property values and media content.
+The reader still rebuilds the search index at startup. Ordinary search
+pagination cursors expire during that rebuild. See [journal recovery](docs/note-events.md#journal-recovery).
+
+For the first upgrade from the sidecar, use `python tools/deploy.py --only obsidian-mcp`
+with the same Redis claim. The script stops the old reader and waits for
+its pod to disappear before handing off that claim. It disables automatic
+rollback for this upgrade. If interrupted, fix the problem and rerun the
+script. Before rolling back to a sidecar release, stop the standalone Redis
+and wait for its pod to terminate. Never run two Redis processes against
+one data directory. The old in-memory cursors expire once at this cutover.
+Use the usual `--no-forward` option if the tunnel manages port forwarding.
+
 The [media service](docs/media-service.md) has its own Redis and claim
 for provider responses and budgets. Its job directory temporarily stores
 media inputs. No note index is persisted there.
@@ -1484,8 +1501,8 @@ you switch back to a previous mode and settings.
   before provisioning. The default hostpath class may not support resizing.
 
 Check the reader's connection from Git Bash. `/cachez` returns 200 for a
-successful ping, 503 when unreachable and 404 when disabled. Pod readiness
-also checks Redis persistence. Ordinary text reads and search do not call
+successful ping, 503 when unreachable and 404 when disabled. The Redis Deployment
+checks its own persistence. Ordinary text reads and search do not call
 Redis. Compose remains cache-free.
 
 ```bash
@@ -1497,8 +1514,8 @@ run these commands with your operator context.
 
 ```bash
 kubectl --context=docker-desktop -n mcp get pvc obsidian-mcp-redis
-kubectl --context=docker-desktop -n mcp exec deployment/obsidian-reader-mcp -c redis -- \
-  redis-cli -s /run/obsidian-cache/redis.sock info memory
+kubectl --context=docker-desktop -n mcp exec deployment/obsidian-mcp-redis -- \
+  sh -ec 'REDISCLI_AUTH=$(cat /run/redis-auth/password) redis-cli info memory'
 ```
 
 Run `python -B tests/redis_cache.py` for the isolated Rust cache tests and
@@ -1550,8 +1567,8 @@ checks live pod mounts even during single-release upgrades. Each Helm release
 upgrades separately. If a later upgrade fails,
 earlier successful releases remain in place.
 
-The reader Deployment is `obsidian-reader-mcp`. Redis stays with the
-reader. Enabling writes adds `obsidian-writer-mcp` with the planner and
+The reader Deployment is `obsidian-reader-mcp`. Its Redis Deployment is
+`obsidian-mcp-redis`. Enabling writes adds `obsidian-writer-mcp` with the planner and
 private authors. See [Gateway setup](docs/headless-writer.md#gateway-setup)
 for the one-time profile change and access credentials.
 

@@ -1,0 +1,131 @@
+{{- $redis := .Values.redis }}
+{{- if $redis.enabled }}
+{{- $name := printf "%s-redis" .Release.Name }}
+{{- $cacheClaim := default $name $redis.existingClaim }}
+{{- $secret := printf "%s-access" $name }}
+{{- $password := randAlphaNum 64 }}
+{{- with lookup "v1" "Secret" .Release.Namespace $secret }}
+{{- $password = index .data "password" | b64dec }}
+{{- if not (regexMatch "^[a-zA-Z0-9]{64}$" $password) }}{{ fail "Invalid Redis access secret" }}{{ end }}
+{{- end }}
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ $secret | quote }}
+type: Opaque
+data:
+  password: {{ $password | b64enc | quote }}
+  redis.conf: {{ printf "requirepass %s\n" $password | b64enc | quote }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name | quote }}
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/instance: {{ $name | quote }}
+  ports:
+    - name: redis
+      port: 6379
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name | quote }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $name | quote }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ $name | quote }}
+        app.kubernetes.io/name: redis
+      annotations:
+        checksum/auth: {{ $password | sha256sum | quote }}
+    spec:
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      securityContext:
+        runAsNonRoot: true
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: redis
+          image: {{ $redis.image | quote }}
+          imagePullPolicy: IfNotPresent
+          command: ["redis-server"]
+          args:
+            - /run/redis-auth/redis.conf
+            - --port
+            - "6379"
+            - --bind
+            - "0.0.0.0"
+            - --unixsocket
+            - /run/obsidian-cache/redis.sock
+            - --unixsocketperm
+            - "770"
+            - --dir
+            - /data
+            - --save
+            - ""
+            - --appendonly
+            - "yes"
+            - --appendfsync
+            - always
+            - --maxmemory
+            - {{ printf "%dmb" (int $redis.maxMemoryMiB) | quote }}
+            - --maxmemory-policy
+            - noeviction
+          securityContext:
+            runAsUser: 999
+            runAsGroup: 1000
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          startupProbe:
+            exec: &redisPing
+              command: ["sh", "-ec", "REDISCLI_AUTH=$(cat /run/redis-auth/password) redis-cli -s /run/obsidian-cache/redis.sock ping | grep -qx PONG"]
+            periodSeconds: 3
+            timeoutSeconds: 2
+            failureThreshold: 120
+          livenessProbe:
+            exec: *redisPing
+            periodSeconds: 10
+            timeoutSeconds: 3
+            failureThreshold: 3
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -ec
+                - REDISCLI_AUTH=$(cat /run/redis-auth/password) redis-cli -s /run/obsidian-cache/redis.sock info persistence | grep -q '^aof_last_write_status:ok'
+            periodSeconds: 5
+            timeoutSeconds: 3
+            failureThreshold: 2
+          volumeMounts:
+            - name: redis-socket
+              mountPath: /run/obsidian-cache
+            - name: redis-data
+              mountPath: /data
+            - name: redis-auth
+              mountPath: /run/redis-auth
+              readOnly: true
+      volumes:
+        - name: redis-auth
+          secret:
+            secretName: {{ $secret | quote }}
+            defaultMode: 0440
+        - name: redis-data
+          persistentVolumeClaim:
+            claimName: {{ $cacheClaim | quote }}
+        - name: redis-socket
+          emptyDir:
+            medium: Memory
+{{- end }}

@@ -167,7 +167,7 @@ the reader chart is `http://media-service:8080`. The reader queues background
 work. The planner requests interactive work before approval. It retains the
 fresh download, MIME, address pin and route checks for remote writes.
 The reader and planner receive no provider keys. Reader Redis continues
-to hold comments. A service outage leaves text search available and produces
+to hold comments and change journals. A service outage leaves text search available and produces
 review warnings. A failed mandatory remote download still rejects the edit.
 
 For the first upgrade, back up the reader cache and wait for existing paid

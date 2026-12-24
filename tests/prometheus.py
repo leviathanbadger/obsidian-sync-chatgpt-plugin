@@ -112,7 +112,7 @@ def main():
         if not args.skip_reader:
             test = smoke.LocalMcp()
             cleanup.callback(test.doCleanups)
-            redis = any(c["name"] == "redis" for c in smoke.deployment()["containers"])
+            redis = any(v["name"] in ("redis-auth", "redis-data") for v in smoke.deployment()["volumes"])
             check(port, test.connect_mcp(), redis)
 
 

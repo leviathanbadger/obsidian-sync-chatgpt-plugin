@@ -78,7 +78,7 @@ class LocalMcp(unittest.TestCase):
 
     def test_health(self):
         self.check_health()
-        self.check_cache(8765, any(c["name"] == "redis" for c in deployment()["containers"]))
+        self.check_cache(8765, any(v["name"] in ("redis-auth", "redis-data") for v in deployment()["volumes"]))
 
     def test_read_only_mounts(self):
         self.assertFalse(deployment()["automountServiceAccountToken"])

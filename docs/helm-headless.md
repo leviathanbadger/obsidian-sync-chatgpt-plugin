@@ -285,7 +285,8 @@ reads fail safely, and waits for recovery without container restarts.
 A separate disposable image server verifies pinned remote embeds,
 redirect rejection, size and decoder limits, and cached failures. The test
 checks that pod replacement drops remote image files while preserving
-Redis data. It times pod termination and removes its own resources.
+comments and change cursors across independent reader and Redis restarts.
+It times pod termination and removes its own resources.
 It never uses `secrets.yaml` or contacts Obsidian. The separate
 [Compose proof](headless-proof.md) exercises the real remote Sync protocol.
 The Helm deployment has also been verified with live pull-only replicas,

@@ -42,7 +42,9 @@ def main():
     writer = "obsidian-writer-mcp"
 
     def execute(role, *args, data=None, fail=False):
-        deployment = {"api":api, "planner":release+"-writer","author":release+"-writer"}.get(role, release)
+        deployment = {"api":api, "redis":release+"-redis", "planner":release+"-writer","author":release+"-writer"}.get(role, release)
+        if role == "redis" and args[0] == "redis-cli":
+            args = (*migrate_media_cache.REDIS_CLI, *args[1:])
         if role == "planner":
             args = ("env", "VAULT=First", *args)
         cmd = [*KUBE, "exec", *(["-i"] if data is not None else []),
@@ -174,18 +176,18 @@ def main():
         def seed(key, value):
             assert execute("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock",
                            "SET", key, "ready:" + value) == "OK"
-            assert migrate_media_cache.migrate(True, release, api)[1] == 1
+            assert migrate_media_cache.migrate(True, release+"-redis", api)[1] == 1
 
         execute("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock",
                 "MSET", "comment:test", "private", cache_key(b"busy"), "pending:lease")
-        assert migrate_media_cache.migrate(False, release, api) == (0, 0)
+        assert migrate_media_cache.migrate(False, release+"-redis", api) == (0, 0)
         mock = "daily:" + cache_key(b"legacy-count")
         old = ("redis", "redis-cli", "-s", "/run/obsidian-cache/redis.sock")
         execute(*old, "SET", mock, "3", "EX", "300")
         expiry = execute(*old, "PEXPIRETIME", mock)
-        assert migrate_media_cache.migrate(False, release, api) == (1, 0)
-        assert migrate_media_cache.migrate(True, release, api) == (1, 1)
-        assert migrate_media_cache.migrate(True, release, api) == (1, 0)
+        assert migrate_media_cache.migrate(False, release+"-redis", api) == (1, 0)
+        assert migrate_media_cache.migrate(True, release+"-redis", api) == (1, 1)
+        assert migrate_media_cache.migrate(True, release+"-redis", api) == (1, 0)
         new = "/socket/redis.sock"
         assert migrate_media_cache.redis(api, new, "PEXPIRETIME", mock).decode() == expiry
         assert migrate_media_cache.redis(api, new, "GET", mock) == b"3"

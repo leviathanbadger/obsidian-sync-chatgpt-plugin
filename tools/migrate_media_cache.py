@@ -40,15 +40,19 @@ return n
 """
 
 
+REDIS_CLI = ("sh", "-ec", 'if [ -f /run/redis-auth/password ]; then '
+             'export REDISCLI_AUTH="$(cat /run/redis-auth/password)"; fi; exec redis-cli "$@"', "sh")
+
+
 def redis(release, socket, *args, data=None):
     return deploy.kubectl("exec", *(["-i"] if data else []), "deployment/" + release,
-                          "-c", "redis", "--", "redis-cli", "-s", socket, "--raw",
+                          "-c", "redis", "--", *REDIS_CLI, "-s", socket, "--raw",
                           *args, payload=data, error="Cannot access the local cache.")
 
 
 def migrate(apply=False, source=None, target="media-service"):
     if source is None:
-        source = deploy.READER if deploy.volumes_for(deploy.READER) else deploy.LEGACY
+        source = next((name for name in (deploy.REDIS, deploy.READER) if deploy.volumes_for(name)), deploy.LEGACY)
     cursor = "0"
     found = copied = 0
     while True:

@@ -134,7 +134,7 @@ The chart creates the `obsidian-mcp-metrics` ClusterIP Service for the
 `obsidian-mcp` release. **Any workload that can reach the port can read
 these unauthenticated statistics.** Use a trusted cluster. Keep this port
 out of the tunnel, Ingress and public port mappings. The MCP router and
-probes remain on loopback in Helm. Redis keeps its private Unix socket.
+probes remain on loopback in Helm. The reader collects Redis statistics through the authenticated cluster-only Service.
 
 The Service includes unready pods so a failed pull or stale index stays
 observable. During initial Headless startup the reader hasn't started yet.
