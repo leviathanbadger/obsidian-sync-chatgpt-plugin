@@ -181,7 +181,8 @@ EVENTS = tuple(map(delivery_options, (
     contract(
         TASK, "Checkbox changes in indexed Markdown, including nested tasks. Matches either heading or note path on moves. "
         "Status, marker and depth select the resulting task or the former task for removal. No task text. "
-        "Use list_tasks for current details. Cross-note moves count as removal and addition.",
+        "Sibling reordering alone is silent. Renaming and reordering together can appear as removed and added. "
+        "Cross-note moves also count as removal and addition. Reconcile with list_tasks.",
         {**LOCATION, "kinds": selection(TASK_KINDS), "status": choices(TASK_STATUSES), "marker": MARKER,
          "depth": DEPTH, "heading_path": {"type": "array", "items": LITERAL, "minItems": 1, "maxItems": 6,
              "description": "One exact title anywhere or a case-sensitive root-to-section path from get_outline."},

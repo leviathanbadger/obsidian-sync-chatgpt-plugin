@@ -301,7 +301,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Track indexed checkbox transitions (added, updated, completed, reopened, moved, removed) without task text. Omit cursor to start now. Follow next_cursor even on empty pages until has_more is false. Use list_tasks for current text and to reconcile expired history. Moves within a note are inferred. Cross-note transfers appear as removed and added.",
+        description = "Track indexed checkbox transitions (added, updated, completed, reopened, moved, removed) without task text. Omit cursor to start now. Follow next_cursor even on empty pages until has_more is false. Identity is inferred between scans. Reordering siblings alone is silent. Renaming and reordering a task together can produce removed and added, even for one update_task. Cross-note transfers also produce removed and added. Reconcile ambiguous changes or expired history with list_tasks.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_task_changes(

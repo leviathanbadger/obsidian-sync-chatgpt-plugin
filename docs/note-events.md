@@ -172,11 +172,22 @@ Matching is best effort. The reader pairs matching text in the same
 section and parent chain first, preferring unchanged markers. A unique
 remaining text match can identify a change of parent, depth or heading
 as `moved`. A checkbox replaced in the same line and list position under
-the same headings and parents counts as an edit. A status or text change
-takes precedence over a simultaneous move. Repeated labels can be
+the same headings and parents counts as an edit. For a matched pair,
+a status or text change takes precedence over a move. Repeated labels can be
 ambiguous. Moving a whole note without editing it stays silent when the
 note journal recognizes the rename. Transfers between separate notes and
 unmatched edits produce a removal and an addition.
+
+**Renaming and reordering a task together can break the match.** For
+example, one `update_task` might rename “Check tickets” to “Confirm seats”
+and move it above “Pack”. The reader compares Markdown snapshots without
+the writer's operation ID. Both `list_task_changes` and `task.changed` can
+report `removed` for “Check tickets” and `added` for “Confirm seats”.
+A subscription limited to `updated` and `moved` would miss both events.
+
+If you track task identity, include `added` and `removed` and reconcile
+the affected note with `list_tasks`. A pair in the same revision can
+also represent two independent changes. Avoid merging it automatically.
 
 Each notification gives the note path, revision, checkbox line and end
 line, marker, status, depth and available parent and heading lines.

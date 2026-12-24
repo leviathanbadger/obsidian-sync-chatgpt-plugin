@@ -557,6 +557,11 @@ and anchors that are themselves removed or relocated by another operation.
 An earlier insertion can serve as an anchor. Show the resulting sibling
 order in the preview and return fresh line locations after the save.
 
+One `update_task` can change both `text` and `position`. The reader may
+report that edit as separate `removed` and `added` changes. Verify the
+resulting text and order with `list_tasks` before retrying an edit.
+See [task matching across scans](note-events.md#watch-task-changes).
+
 Use the [task API](../README.md#tasks-and-reviews) to locate each inclusive
 `line` through `end_line` span. Move or copy the whole subtree, including
 continuations, completed children and non-task content. Never split a parent

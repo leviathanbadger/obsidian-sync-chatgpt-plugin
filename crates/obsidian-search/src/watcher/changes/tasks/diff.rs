@@ -194,3 +194,30 @@ pub fn compare(before: Option<&[Stamp]>, after: Option<&[Stamp]>) -> Edits {
     }
     Some(changes)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renaming_and_reordering_can_leave_two_unmatched_checkboxes() {
+        let stamps = |text: &str| capture(&Structure::parse(text), text, 10).unwrap();
+        let before = stamps("- [ ] Pack\n- [ ] Check tickets\n");
+        let changes = |text: &str| compare(Some(&before), Some(&stamps(text))).unwrap();
+        assert!(changes("- [ ] Check tickets\n- [ ] Pack\n").is_empty());
+        let renamed = changes("- [ ] Pack\n- [ ] Confirm seats\n");
+        assert_eq!(renamed.len(), 1);
+        assert_eq!(renamed[0].kind, "updated");
+
+        let both = changes("- [ ] Confirm seats\n- [ ] Pack\n");
+        assert_eq!(both.len(), 2);
+        assert!(
+            both.iter()
+                .any(|d| d.kind == "removed" && d.before.as_ref().unwrap().line == 2)
+        );
+        assert!(
+            both.iter()
+                .any(|d| d.kind == "added" && d.after.as_ref().unwrap().line == 1)
+        );
+    }
+}
