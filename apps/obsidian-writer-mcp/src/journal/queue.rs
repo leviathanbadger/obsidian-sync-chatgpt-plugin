@@ -111,7 +111,8 @@ impl Config {
 
     // Keep the original request and structural baseline across multiple
     // re-plans. Never turn a changed identity into a new target.
-    fn reassess(&self, record: &mut Record) -> Result<bool> {
+    pub(super) fn reassess(&self, record: &mut Record) -> Result<bool> {
+        let submitting = record.receipt.status == Status::Preview;
         let mut changed = false;
         for note in record
             .batch
@@ -132,9 +133,12 @@ impl Config {
         if request.conflict_policy != ConflictPolicy::RebaseSafe {
             return Err("Strict or preview-only revision changed");
         }
-        let (batch, resolution) = self.compile(request.clone())?;
-        let mut plan = self.plan(&batch)?;
-        self.check_screening(&record.receipt, &plan)?;
+        let (batch, resolution, mut plan) = self.compile(request.clone())?;
+        // A first submission screens the relocated diff before evaluating policy.
+        // Queued work must still match the screening that already took place.
+        if !submitting {
+            self.check_screening(&record.receipt, &plan)?;
+        }
         if !media::matches(&plan.review, &record.receipt.media_review) {
             return Err("Review targets changed. Replan the batch");
         }
@@ -156,9 +160,6 @@ impl Config {
                 return Err("Operation eligibility changed. Replan the batch");
             }
         }
-        if plan.before == plan.after {
-            record.receipt.status = Status::Unchanged;
-        }
         if record
             .batch
             .operations
@@ -168,12 +169,19 @@ impl Config {
         {
             return Err("Effective operation changed. Replan the batch");
         }
+        if plan.before == plan.after {
+            record.receipt.status = Status::Unchanged;
+        }
         record.batch = batch;
         record.receipt.resolution = resolution;
         record.receipt.conflicts = Conflict::skipped(&plan.preview);
         std::mem::swap(&mut record.receipt.preview, &mut plan.preview);
         record.receipt.preview_version += 1;
-        self.evaluate(record, Some(&plan), true);
+        if submitting {
+            record.receipt.approval_preview = None;
+        } else {
+            self.evaluate(record, Some(&plan), true);
+        }
         Ok(true)
     }
 

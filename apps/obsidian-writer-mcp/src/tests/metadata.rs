@@ -476,7 +476,7 @@ fn property_grants_cover_both_names_dedicated_edits_and_compiled_plans() {
             {"id":"four","op":"set_property","key":"status","value":"done"}
         ]),
     );
-    let (batch, _) = cfg.compile(r).unwrap();
+    let (batch, _, _) = cfg.compile(r).unwrap();
     assert!(cfg.plan(&batch).is_ok());
     cfg.allowed_properties.clear();
     assert!(cfg.plan(&batch).is_err());

@@ -38,7 +38,7 @@ fn completion_compiles_to_confirmed_removal_and_preserves_siblings() {
             {"op":"update_task","id":"keep","marker":"x","expected_marker":" ","target":{"block_ref":located(&p,Kind::Task,6)}}
         ]),
     );
-    let (compiled, _) = cfg.compile(request.clone()).unwrap();
+    let (compiled, _, _) = cfg.compile(request.clone()).unwrap();
     assert!(matches!(
         compiled.operations[..],
         [

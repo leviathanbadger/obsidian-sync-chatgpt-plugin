@@ -157,8 +157,6 @@ impl Config {
     /// Dry-run the same compiler with best-effort isolation, without issuing
     /// a proposal or changing the requested transaction's failure policy.
     pub fn conflicts(&self, mut request: Request) -> Result<Vec<Conflict>> {
-        // Contention is a tool failure. No operations were checked.
-        let _guard = self.read_replica()?;
         // Validate the original size, IDs and destination before filtering.
         if let Err(reason) = request
             .validate()
@@ -183,11 +181,8 @@ impl Config {
         // Plan permitted edits together so anchors and overlaps still interact.
         // A batch-wide failure must not erase the policy findings.
         request.failure_policy = Policy::BestEffort;
-        match self
-            .compile_inputs(request, false)
-            .and_then(|(batch, _)| self.plan(&batch))
-        {
-            Ok(plan) => {
+        match self.compile_inputs(request, false) {
+            Ok((_, _, plan)) => {
                 let skipped = Conflict::skipped(&plan.preview);
                 if issues.is_empty() {
                     return Ok(skipped);

@@ -123,7 +123,6 @@ impl Config {
         }
         let _guard = self.lock()?;
         self.check_pending()?;
-        let _replica = self.change_replica()?;
         run(Phase::Pull, self.exclude_templates)?;
         self.reassess_pending()
     }
@@ -223,9 +222,18 @@ mod tests {
             &id,
             |_, _| Ok(true),
             true,
-            |_| {
-                // Both the pull and the bidirectional publish can change any file.
-                assert!(matches!(cfg.conflicts(other.clone()), Err("Writer busy")));
+            |phase| {
+                // Repeat the concurrent MCP workload during both pull and upload.
+                let mut batch = other.clone();
+                if phase == Phase::Publish {
+                    batch.idempotency_key = "during-upload".into();
+                }
+                std::thread::scope(|scope| {
+                    for _ in 0..4 {
+                        scope.spawn(|| assert!(cfg.conflicts(batch.clone()).unwrap().is_empty()));
+                    }
+                    assert_eq!(cfg.preview(batch.clone()).unwrap().status, Status::Preview);
+                });
                 Ok(())
             },
         )
@@ -267,6 +275,91 @@ mod tests {
         for next in blocked {
             assert_eq!(cfg.submit(&next).unwrap().status, Status::AwaitingApproval);
         }
+    }
+
+    #[test]
+    fn concurrent_previews_during_sync_reserve_each_key_once() {
+        let (_base, cfg) = fixture();
+        let _author = cfg.lock().unwrap();
+        let batch = request(&cfg);
+        let winner = std::thread::scope(|scope| {
+            let callers: Vec<_> = (0..4)
+                .map(|_| scope.spawn(|| cfg.preview(batch.clone()).unwrap().proposal_id))
+                .collect();
+            let mut ids = callers.into_iter().map(|caller| caller.join().unwrap());
+            let first = ids.next().unwrap();
+            assert!(ids.all(|id| id == first));
+            first
+        });
+        let mut changed = batch;
+        changed.operations.pop();
+        assert!(matches!(
+            cfg.preview(changed),
+            Err("Idempotency key already used for another batch")
+        ));
+        assert_eq!(cfg.status(&winner).unwrap().status, Status::Preview);
+    }
+
+    #[test]
+    fn preview_during_pull_relocates_at_submit_or_becomes_cancellable_conflict() {
+        for (policy, removed) in [
+            (ConflictPolicy::RebaseSafe, false),
+            (ConflictPolicy::RebaseSafe, true),
+            (ConflictPolicy::Strict, false),
+            (ConflictPolicy::PreviewOnly, false),
+        ] {
+            let (_base, mut cfg) = fixture();
+            cfg.approval.mode = obsidian_vaults::write_policy::ApprovalMode::Automatic;
+            let mut preview = None;
+            let path = cfg.root.join("List.md");
+            let after_pull = if removed {
+                "Other\n"
+            } else {
+                "Intro\n\n## Tasks\n- [ ] Temp\n"
+            };
+            cfg.pump(true, true, |phase| {
+                assert_eq!(phase, Phase::Pull);
+                let mut batch = request(&cfg);
+                batch.conflict_policy = policy;
+                preview = Some(cfg.preview(batch)?.proposal_id);
+                std::fs::write(&path, after_pull).unwrap();
+                Ok(())
+            })
+            .unwrap();
+            let id = preview.unwrap();
+            let result = cfg.submit(&id).unwrap();
+            assert_eq!(result.preview_version, 2);
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), after_pull);
+            if !removed && policy == ConflictPolicy::RebaseSafe {
+                assert_eq!(result.status, Status::Approved);
+                assert!(result.resolution.rebased);
+                cfg.pump(false, false, |_| panic!()).unwrap();
+                let saved = std::fs::read_to_string(&path).unwrap();
+                assert!(saved.starts_with("Intro\n") && saved.contains("[x] Temp"));
+            } else {
+                assert_eq!(result.status, Status::Conflicted);
+                assert!(!result.conflicts.is_empty());
+                assert!(!cfg.pump(false, false, |_| panic!()).unwrap());
+                assert_eq!(cfg.cancel(&id).unwrap().status, Status::Cancelled);
+            }
+        }
+    }
+
+    #[test]
+    fn completed_elsewhere_does_not_submit_a_redundant_edit() {
+        let (_base, cfg) = fixture();
+        let id = cfg
+            .preview(proposal(&cfg, "List.md", "existing"))
+            .unwrap()
+            .proposal_id;
+        let path = cfg.root.join("List.md");
+        let pulled = "---\ntags: [existing]\n---\n## Tasks\n- [ ] Temp\n";
+        std::fs::write(&path, pulled).unwrap();
+        let result = cfg.submit(&id).unwrap();
+        assert_eq!(result.status, Status::Unchanged);
+        assert!(cfg.queued().unwrap().is_empty());
+        assert_eq!(cfg.status(&id).unwrap().status, Status::Unchanged);
+        assert_eq!(std::fs::read_to_string(path).unwrap(), pulled);
     }
 
     #[test]
@@ -323,12 +416,11 @@ mod tests {
     }
 
     #[test]
-    fn dry_runs_share_replica_without_writing_snapshots_or_locking_the_journal() {
+    fn dry_runs_ignore_both_locks_and_never_write_snapshots() {
         let (_base, cfg) = fixture();
         let batch = proposal(&cfg, "List.md", "check");
         let _journal = cfg.lock().unwrap();
-        let _reader = cfg.read_replica().unwrap();
-        assert!(matches!(cfg.change_replica(), Err("Writer busy")));
+        let _planning = cfg.planning_lock().unwrap();
         std::thread::scope(|s| {
             for _ in 0..4 {
                 s.spawn(|| assert!(cfg.conflicts(batch.clone()).unwrap().is_empty()));

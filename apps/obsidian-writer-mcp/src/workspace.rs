@@ -2,7 +2,7 @@
 //! Markdown files but cannot supply a filesystem root or state path.
 use cap_fs_ext::{FollowSymlinks, MetadataExt, OpenOptionsFollowExt};
 use cap_std::fs::{Dir, OpenOptions};
-use obsidian_edits::{Batch, Operation, Preview, Result, request::Edit};
+use obsidian_edits::{Batch, Note, Operation, Preview, Result, request::Edit};
 use obsidian_fs::{open_child, open_file, open_root, regular_file};
 use obsidian_vaults::{
     content_revision,
@@ -85,6 +85,14 @@ pub struct Config {
 
 #[derive(PartialEq, Eq, Serialize, Deserialize)]
 pub struct Identity(u64, u64);
+
+/// An optimistic read of each input. Selector resolution and rendering must
+/// agree on these exact bytes, even if Sync replaces a note between steps.
+pub(crate) struct Inputs {
+    pub before: String,
+    pub sources: BTreeMap<String, String>,
+    pub identities: BTreeMap<String, Identity>,
+}
 
 pub struct Plan {
     pub writer_frontmatter: bool,
@@ -321,16 +329,28 @@ impl Config {
     }
 
     pub(crate) fn snapshot(&self, path: &str) -> Result<(String, Identity)> {
-        self.snapshot_at(&self.root, path)
-    }
-    fn snapshot_at(&self, root: &Path, path: &str) -> Result<(String, Identity)> {
         if !self.access(path)?.source {
             return Err("Path outside operator policy");
         }
-        let dir = Self::parent(root, path)?;
-        let (file, meta) = open_file(&dir, path.rsplit('/').next().unwrap())
-            .map_err(|_| "Note missing or inaccessible")?;
-        Ok((read(&file.into_std())?, Identity(meta.dev(), meta.ino())))
+        let dir = Self::parent(&self.root, path)?;
+        // A rename leaves our open handle valid. Retry an observed in-place
+        // write rather than caching an incomplete baseline for a later rebase.
+        for _ in 0..3 {
+            let (file, meta) = open_file(&dir, path.rsplit('/').next().unwrap())
+                .map_err(|_| "Note missing or inaccessible")?;
+            let file = file.into_std();
+            let text = read(&file);
+            let after = file.metadata().map_err(|_| "Cannot verify note")?;
+            if meta.len() == after.len()
+                && meta.modified().ok().map(|at| at.into_std()) == after.modified().ok()
+            {
+                let text = text?;
+                if text.len() as u64 == after.len() {
+                    return Ok((text, Identity(meta.dev(), meta.ino())));
+                }
+            }
+        }
+        Err("Input revision changed during read. Refresh writer discovery")
     }
 
     pub fn revision(&self, path: &str) -> Result<String> {
@@ -372,7 +392,42 @@ impl Config {
     }
 
     pub fn plan(&self, batch: &Batch) -> Result<Plan> {
+        batch.validate()?;
+        let inputs = self.capture(&batch.destination, &batch.sources)?;
+        self.plan_captured(batch, inputs)
+    }
+
+    pub(crate) fn capture(
+        &self,
+        destination: &Note,
+        sources: &BTreeMap<String, Note>,
+    ) -> Result<Inputs> {
         self.check_workspace()?;
+        let (before, identity) = self.snapshot(&destination.path)?;
+        let mut inputs = BTreeMap::<String, String>::new();
+        let mut identities = BTreeMap::new();
+        let mut aliases = BTreeMap::new();
+        for (alias, note) in sources {
+            if let Some(first) = aliases.insert(&note.path, alias) {
+                inputs.insert(alias.clone(), inputs[first].clone());
+                continue;
+            }
+            let (source, id) = self.snapshot(&note.path)?;
+            if id == identity {
+                return Err("Source must be separate from destination");
+            }
+            inputs.insert(alias.clone(), source);
+            identities.insert(note.path.clone(), id);
+        }
+        identities.insert(destination.path.clone(), identity);
+        Ok(Inputs {
+            before,
+            sources: inputs,
+            identities,
+        })
+    }
+
+    pub(crate) fn plan_captured(&self, batch: &Batch, inputs: Inputs) -> Result<Plan> {
         batch.validate()?;
         for op in &batch.operations {
             if let Operation::Metadata { action, .. } = op {
@@ -393,24 +448,17 @@ impl Config {
         if batch.vault != self.vault || !self.access(path)?.destination {
             return Err("Destination outside operator policy");
         }
-        let (before, identity) = self.snapshot(path)?;
-        let mut inputs = BTreeMap::new();
-        let mut identities = BTreeMap::new();
-        for (alias, note) in &batch.sources {
-            let (source, id) = self.snapshot(&note.path)?;
-            if id == identity {
-                return Err("Source must be separate from destination");
-            }
-            inputs.insert(alias.clone(), source);
-            identities.insert(note.path.clone(), id);
-        }
-        identities.insert(path.clone(), identity);
+        let Inputs {
+            before,
+            sources,
+            identities,
+        } = inputs;
         let mut images = crate::images::Verifier::default();
         let writer_frontmatter =
             self.owns_frontmatter(path, &identities[path], &batch.destination.revision);
         let plan = batch.plan_for_writer(
             &before,
-            &inputs,
+            &sources,
             &self.heading_levels,
             writer_frontmatter,
             |target| images.check(self, path, target),

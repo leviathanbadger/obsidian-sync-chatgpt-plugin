@@ -48,6 +48,7 @@ impl Config {
 
     pub fn undo(&self, id: &str, idempotency_key: String) -> Result<Receipt> {
         let _guard = self.lock()?;
+        let _planning = self.planning_lock()?;
         if !obsidian_edits::valid_id(&idempotency_key) {
             return Err("Invalid idempotency key");
         }

@@ -1,7 +1,7 @@
 //! The original snapshot is required to distinguish a moved reference from
-//! a different occurrence at the old coordinates. The private journal lock
-//! serializes discovery, eviction and preview across CLI and stdio processes.
-use crate::workspace::{Config, Identity};
+//! a different occurrence at the old coordinates. Snapshot eviction shares
+//! the planning lock with preview creation, independently of publication.
+use crate::workspace::{Config, Identity, Plan};
 use obsidian_edits::{
     Batch, Note, Result,
     request::{ConflictPolicy, Request, Resolution},
@@ -132,12 +132,12 @@ impl Config {
         if vault != self.vault {
             return Err("Wrong vault");
         }
-        let _lock = self.lock()?;
         let (text, identity) = self.snapshot(note_path)?;
         let doc = Structure::parse(&text);
         let snapshot = Snapshot::capture(&self.vault, note_path, &text, &doc)?;
         let path = self.snapshot_path(note_path, &snapshot.revision, &identity);
         let page = project(doc, &text, snapshot.revision.clone())?;
+        let _lock = self.planning_lock()?;
         self.store_snapshot(&snapshot, path)?;
         self.prune()?;
         Ok(page)
@@ -150,12 +150,18 @@ impl Config {
         Ok(())
     }
 
-    fn pair(&self, note: &Note, policy: ConflictPolicy, persist: bool) -> Result<InputPair> {
-        let (text, id) = self.snapshot(&note.path)?;
-        let current = Snapshot::capture(&self.vault, &note.path, &text, &Structure::parse(&text))?;
+    fn pair(
+        &self,
+        note: &Note,
+        text: &str,
+        id: &Identity,
+        policy: ConflictPolicy,
+        persist: bool,
+    ) -> Result<InputPair> {
+        let current = Snapshot::capture(&self.vault, &note.path, text, &Structure::parse(text))?;
         let original = if current.revision == note.revision {
             // Even revision-only previews need a baseline for a later rebase.
-            let path = self.snapshot_path(&note.path, &current.revision, &id);
+            let path = self.snapshot_path(&note.path, &current.revision, id);
             if persist && !path.try_exists().map_err(|_| "Cannot check snapshot")? {
                 self.store_snapshot(&current, path)?;
             }
@@ -163,7 +169,7 @@ impl Config {
         } else if policy == ConflictPolicy::Strict {
             return Err("Strict revision mismatch");
         } else {
-            let path = self.snapshot_path(&note.path, &note.revision, &id);
+            let path = self.snapshot_path(&note.path, &note.revision, id);
             let file = File::open(&path)
                 .map_err(|_| "Original snapshot unavailable. Refresh writer list_blocks")?;
             // A dry run never prunes or extends the lifetime of a baseline.
@@ -184,7 +190,7 @@ impl Config {
         Ok(InputPair { original, current })
     }
 
-    pub fn compile(&self, request: Request) -> Result<(Batch, Resolution)> {
+    pub fn compile(&self, request: Request) -> Result<(Batch, Resolution, Plan)> {
         self.check_destination(&request)?;
         // A real preview must reject even edits that best-effort would skip.
         for edit in &request.operations {
@@ -205,18 +211,25 @@ impl Config {
         &self,
         request: Request,
         persist: bool,
-    ) -> Result<(Batch, Resolution)> {
-        if persist {
-            self.prune()?;
-        }
-        let dest = self.pair(&request.destination, request.conflict_policy, persist)?;
+    ) -> Result<(Batch, Resolution, Plan)> {
+        request.validate()?;
+        let inputs = self.capture(&request.destination, &request.sources)?;
+        let pair = |note: &Note, text: &str| {
+            self.pair(
+                note,
+                text,
+                &inputs.identities[&note.path],
+                request.conflict_policy,
+                persist,
+            )
+        };
+        let dest = pair(&request.destination, &inputs.before)?;
         let mut sources = BTreeMap::new();
         for (alias, note) in &request.sources {
-            sources.insert(
-                alias.clone(),
-                self.pair(note, request.conflict_policy, persist)?,
-            );
+            sources.insert(alias.clone(), pair(note, &inputs.sources[alias])?);
         }
-        request.compile(&dest, &sources)
+        let (batch, resolution) = request.compile(&dest, &sources)?;
+        let plan = self.plan_captured(&batch, inputs)?;
+        Ok((batch, resolution, plan))
     }
 }

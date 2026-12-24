@@ -136,10 +136,14 @@ async fn authorize(request: Request<Body>, next: Next) -> Result<Response, Statu
     if key.len() != 64 || !authorization.is_some_and(|v| bool::from(v.ct_eq(&key))) {
         return Err(StatusCode::UNAUTHORIZED);
     }
+    // Absorb short bursts (for example four dry runs and a preview) without
+    // increasing the number of concurrent planners or buffering request bodies.
     static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(4);
-    let _slot = SLOTS
-        .try_acquire()
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    let _slot = tokio::time::timeout(std::time::Duration::from_secs(5), SLOTS.acquire())
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
     Ok(next.run(request).await)
 }
 

@@ -93,6 +93,7 @@ pub struct Receipt {
     /// Increments when the queued diff is recomputed. Review the latest preview.
     #[serde(default)]
     pub preview_version: u64,
+    /// A preview is provisional. Sync can change its inputs before submission.
     pub status: Status,
     #[serde(default)]
     pub resolution: Resolution,
@@ -148,34 +149,27 @@ impl Config {
         self.lock_file("writer.lock")
     }
 
-    fn lock_file(&self, name: &str) -> Result<File> {
-        self.acquire(name, false)
-    }
-
-    // Dry runs neither mutate the replica nor need the journal writer lock.
-    // The author always takes the journal lock before exclusive replica access.
-    pub(crate) fn read_replica(&self) -> Result<File> {
-        self.acquire("replica.lock", true)
-    }
-
-    fn change_replica(&self) -> Result<File> {
-        self.lock_file("replica.lock")
-    }
-
-    fn acquire(&self, name: &str, shared: bool) -> Result<File> {
-        let file = File::options()
+    fn open_lock(&self, name: &str) -> Result<File> {
+        File::options()
             .create(true)
             .truncate(false)
             .read(true)
             .write(true)
             .open(self.state.join(name))
-            .map_err(|_| "Cannot open private journal")?;
-        let lock = if shared {
-            file.try_lock_shared()
-        } else {
-            file.try_lock()
-        };
-        lock.map_err(|e| match e {
+            .map_err(|_| "Cannot open private journal")
+    }
+
+    // Only new proposal keys, capacity checks and snapshot eviction share this
+    // lock. Never hold it during Sync or acquire writer.lock while holding it.
+    pub(crate) fn planning_lock(&self) -> Result<File> {
+        let file = self.open_lock("planning.lock")?;
+        file.lock().map_err(|_| "Cannot lock planning journal")?;
+        Ok(file)
+    }
+
+    fn lock_file(&self, name: &str) -> Result<File> {
+        let file = self.open_lock(name)?;
+        file.try_lock().map_err(|e| match e {
             std::fs::TryLockError::WouldBlock => "Writer busy",
             std::fs::TryLockError::Error(_) => "Cannot lock private journal",
         })?;
@@ -227,7 +221,14 @@ impl Config {
     }
 
     pub fn preview(&self, batch: Request) -> Result<Receipt> {
-        let _guard = self.lock()?;
+        // Offline CLI installations have no worker to expire old journal
+        // entries. Skip housekeeping if an author is already active.
+        if !self.headless
+            && let Ok(_guard) = self.lock()
+        {
+            let _planning = self.planning_lock()?;
+            self.prune_history()?;
+        }
         self.propose(batch, None)
     }
 
@@ -268,6 +269,7 @@ impl Config {
 
     fn propose(&self, request: Request, original: Option<&Record>) -> Result<Receipt> {
         request.validate()?;
+        let _planning = self.planning_lock()?;
         let hash = content_revision(&request.idempotency_key);
         let key = &hash[7..];
         let origin = original.map(|r| Origin::Rebase {
@@ -292,8 +294,8 @@ impl Config {
             return Err("Only an unsaved, active or expired proposal can be rebased");
         }
         self.check_capacity()?;
-        let (batch, resolution) = self.compile(request.clone())?;
-        let plan = self.plan(&batch)?;
+        self.prune()?;
+        let (batch, resolution, plan) = self.compile(request.clone())?;
         if original.is_some_and(|old| {
             old.identities != plan.identities || old.image_digests != plan.image_digests
         }) {
@@ -381,7 +383,6 @@ impl Config {
     }
 
     fn check_capacity(&self) -> Result<()> {
-        self.prune_history()?;
         let mut previews = 0;
         let mut recent = 0;
         self.each_record(|r| {
@@ -458,6 +459,21 @@ impl Config {
         Ok(pending)
     }
 
+    fn stamp_submission(&self, receipt: &mut Receipt, pending: &[queue::Summary]) -> Result<()> {
+        let at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_err(|_| "Invalid clock")?
+            .as_millis() as u64;
+        let next = pending
+            .last()
+            .and_then(|r| r.queued_at_unix_ms)
+            .unwrap_or(0)
+            .saturating_add(1);
+        receipt.queued_at_unix_ms = Some(at.max(next));
+        receipt.expires_at_unix = self.expiration(now()?);
+        Ok(())
+    }
+
     fn submit_with(
         &self,
         id: &str,
@@ -469,6 +485,24 @@ impl Config {
             return Ok(record.receipt);
         }
         let mut pending = self.check_submission(&record)?;
+        // Preview creation can overlap a pull or publication. Reconcile only
+        // after taking the author lock, before any screening or approval.
+        let relocated = match self.reassess(&mut record) {
+            Ok(_) if record.receipt.status == Status::Unchanged => {
+                self.save(&record)?;
+                return Ok(record.receipt);
+            }
+            Ok(changed) => changed,
+            Err(reason) => {
+                record.receipt.status = Status::Conflicted;
+                record.receipt.conflicts = vec![Conflict::new(None, reason)];
+                record.receipt.approval_preview = None;
+                record.receipt.preview_version += 1;
+                self.stamp_submission(&mut record.receipt, &pending)?;
+                self.save(&record)?;
+                return Ok(record.receipt);
+            }
+        };
         let mut plan = if self.moderation.enabled
             || !record.receipt.media_review.is_empty()
             || !self.media_review.disabled()
@@ -494,9 +528,9 @@ impl Config {
                 )?;
                 let screening = self.screen(&report, text, send);
                 guard = self.lock()?;
-                record = self.lookup(id)?;
-                if record.receipt.status != Status::Preview {
-                    return Ok(record.receipt);
+                let latest = self.lookup(id)?;
+                if latest.receipt.status != Status::Preview {
+                    return Ok(latest.receipt);
                 }
                 pending = self.check_submission(&record)?;
                 plan = Some(self.preflight(&record)?);
@@ -507,18 +541,8 @@ impl Config {
         if !media::complete(&record.receipt.media_review) {
             return Err("Incomplete media review".into());
         }
-        let at = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_err(|_| "Invalid clock")?
-            .as_millis() as u64;
-        let next = pending
-            .last()
-            .and_then(|r| r.queued_at_unix_ms)
-            .unwrap_or(0)
-            .saturating_add(1);
-        record.receipt.queued_at_unix_ms = Some(at.max(next));
-        record.receipt.expires_at_unix = self.expiration(now()?);
-        self.evaluate(&mut record, plan.as_ref(), false);
+        self.stamp_submission(&mut record.receipt, &pending)?;
+        self.evaluate(&mut record, plan.as_ref(), relocated);
         record.receipt.status = if record
             .receipt
             .last_assessment()
@@ -629,7 +653,6 @@ impl Config {
             return Err("Proposal changed or conflicted. Inspect the current preview");
         }
         self.check_pending()?;
-        let _replica = self.change_replica()?;
         if sync {
             execute(Phase::Pull)?;
         }

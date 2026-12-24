@@ -182,6 +182,38 @@ fn youtube_embed_permission_is_narrow_and_independent_of_image_review() {
 }
 
 #[test]
+fn relocated_preview_is_screened_and_retained_across_provider_call() {
+    let (_base, mut cfg) = fixture();
+    cfg.approval.mode = ApprovalMode::Automatic;
+    cfg.approval.reapprove_after_rebase = true;
+    cfg.media_review.videos = true;
+    let id = cfg.preview(edit(&cfg, VIDEO)).unwrap().proposal_id;
+    let path = cfg.root.join("List.md");
+    fs::write(&path, "Intro\n\n## Tasks\n- [ ] Temp\n").unwrap();
+    let next = cfg
+        .submit_with(&id, |job| {
+            assert!(matches!(job, Job::Youtube { .. }));
+            Ok(vec![ready("A clip")])
+        })
+        .unwrap();
+    assert_eq!(next.status, Status::AwaitingApproval);
+    assert!(next.resolution.rebased);
+    assert_eq!(next.preview_version, 2);
+    assert_eq!(
+        next.preview.before_revision,
+        cfg.revision("List.md").unwrap()
+    );
+    assert_eq!(next.media_review[0].analysis, ready("A clip"));
+    assert!(!next.last_assessment().unwrap().would_auto_approve);
+    assert_eq!(
+        cfg.review(&id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    let saved = fs::read_to_string(path).unwrap();
+    assert!(saved.contains("Intro") && saved.contains(VIDEO));
+}
+
+#[test]
 fn mutation_during_analysis_is_not_queued() {
     let (_base, mut cfg) = fixture();
     cfg.media_review.videos = true;

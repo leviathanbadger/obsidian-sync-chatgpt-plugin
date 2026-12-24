@@ -3,14 +3,17 @@ use crate::Conflict;
 use serde_json::{Value, json};
 
 #[tokio::test]
-async fn busy_replica_returns_a_tool_error_over_http() {
+async fn busy_submission_returns_a_tool_error_over_http() {
     let (_dir, mut cfg) = crate::tests::fixture();
     cfg.tunnel_session = true;
-    let lock = std::fs::File::create(cfg.state.join("replica.lock")).unwrap();
-    lock.try_lock().unwrap();
+    let id = cfg
+        .preview(crate::tests::request(&cfg))
+        .unwrap()
+        .proposal_id;
+    let _lock = cfg.lock().unwrap();
     let request = json!({
         "jsonrpc":"2.0", "id":1, "method":"tools/call",
-        "params":{"name":"get_edit_policy", "arguments":{"vault":cfg.vault}}
+        "params":{"name":"apply_edits", "arguments":{"vault":cfg.vault,"proposal_id":id}}
     });
     let planner = Planner(Arc::new(BTreeMap::from([(cfg.vault.clone(), cfg)])));
     let service: StreamableHttpService<Planner, LocalSessionManager> = StreamableHttpService::new(

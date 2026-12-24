@@ -50,7 +50,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
             notices.push(message["params"]["uri"].clone());
         };
         assert_eq!(response["id"], id);
-        if id == 3030 || id == 3031 {
+        if id == 3030 {
             return response["error"].clone();
         }
         assert!(
@@ -148,26 +148,15 @@ fn stdio_client_can_queue_but_cannot_approve() {
     args["destination"]["revision"] = dest["revision"].clone();
     args["operations"][0]["target"]["block_ref"] = first_ref(&src, "task");
     args["operations"][0]["destination"]["block_ref"] = first_ref(&dest, "list");
-    // Hold the author locks from another process. An unavailable dry run
-    // must not masquerade as an operation conflict or bad input.
-    for (id, lock, name) in [
-        (3030, "replica.lock", "check_edit_conflicts"),
-        (3031, "writer.lock", "preview_edits"),
-    ] {
-        let guard = fs::File::options()
-            .create(true)
-            .truncate(false)
-            .read(true)
-            .write(true)
-            .open(state.join(lock))
-            .unwrap();
-        guard.try_lock().unwrap();
-        let error = call(id, "tools/call", json!({"name":name,"arguments":args}));
-        assert_eq!(error["code"], -32041, "{error}");
-        assert_eq!(error["data"]["code"], "writer_busy");
-        assert_eq!(error["data"]["retry_after_seconds"], 2);
-        assert_eq!(error["data"]["retryable"], true);
-    }
+    // A different process owns the author lock throughout discovery and preview.
+    let guard = fs::File::options()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(state.join("writer.lock"))
+        .unwrap();
+    guard.try_lock().unwrap();
     let checked = call(
         303,
         "tools/call",
@@ -179,6 +168,16 @@ fn stdio_client_can_queue_but_cannot_approve() {
         "tools/call",
         json!({"name":"preview_edits","arguments":args}),
     );
+    let error = call(
+        3030,
+        "tools/call",
+        json!({"name":"apply_edits","arguments":{"proposal_id":copied["structuredContent"]["proposal_id"]}}),
+    );
+    assert_eq!(error["code"], -32041, "{error}");
+    assert_eq!(error["data"]["code"], "writer_busy");
+    assert_eq!(error["data"]["retry_after_seconds"], 2);
+    assert_eq!(error["data"]["retryable"], true);
+    drop(guard);
     let inserted = copied["structuredContent"]["preview"]["inserted"]
         .as_str()
         .unwrap();

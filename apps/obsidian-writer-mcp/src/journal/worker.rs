@@ -25,7 +25,6 @@ impl Config {
         {
             return Ok(false);
         }
-        let _replica = self.change_replica()?;
         if sync {
             execute(Phase::Pull)?;
         }
@@ -97,8 +96,11 @@ impl Config {
                 if maintenance.is_none_or(|t| t.elapsed() >= Duration::from_secs(3600)) {
                     self.recover()?;
                     let _guard = self.lock()?;
-                    self.prune_history()?;
-                    self.prune()?;
+                    {
+                        let _planning = self.planning_lock()?;
+                        self.prune_history()?;
+                        self.prune()?;
+                    }
                     if maintenance.is_none() && !self.automatic() {
                         self.demote_automatic()?;
                     }

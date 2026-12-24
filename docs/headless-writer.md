@@ -255,18 +255,28 @@ lists which selectors can use an earlier result in a batch.
 
 ### Concurrent planning and retries
 
-`check_edit_conflicts` builds a temporary plan in memory. Multiple checks
-can run together, including while another caller creates a preview or the
-author waits for reader verification. Checks never reserve a proposal ID,
-cache a new baseline or evict discovery snapshots. Discover inputs first
-if later edits may need to relocate a target. A successful check describes
-one point in time. The author still validates the approved edit before saving.
+Discovery, `check_edit_conflicts` and `preview_edits` can run during a pull,
+save, upload or verification. **Treat their results as provisional.** The
+planner resolves selectors and computes the diff using the same captured
+bytes for each note. Different notes can reflect different moments during
+Sync. An input that disappears or changes repeatedly during a read may
+need fresh discovery.
 
-Each vault has one author replica. Pulls, local saves and bidirectional
-uploads exclude checks because Sync can change other files too. Preview
-creation and queue updates serialize changes to the journal. Once an
-upload is `published`, proposals that don't use the unverified note as
-a source or destination can enter the queue. Publication waits for
+Multiple checks run together without reserving a key or changing the
+snapshot cache. Preview creation uses a separate lock to coordinate
+idempotency keys, capacity limits and snapshot eviction across processes.
+Discover inputs first if later edits may need to relocate a target.
+
+`apply_edits` rechecks the inputs under the author lock. Safe relocation
+increments `preview_version` and uses the new diff for screening and approval.
+Inspect the returned status, resolution and conflicts. An edit already
+satisfied can become `unchanged`. A changed strict input or an unsafe
+relocation becomes `conflicted`. Cancel it and replan with a fresh key.
+The author checks again before saving.
+
+Submission and publication still serialize with Sync changes to the replica.
+Once an upload is `published`, proposals that don't use the unverified note
+as a source or destination can enter the queue. Publication waits for
 verification even for independent notes.
 
 For the three writer states below, the Gateway planner returns an MCP tool
@@ -274,7 +284,7 @@ failure (`isError: true`). Read `structuredContent.error` or parse the same
 JSON from the first text block. Docker Gateway drops JSON-RPC error data,
 so the planner includes the original number as `rpc_code` in the payload.
 Direct stdio clients still receive the number in `error.code` and the
-details in `error.data`. A busy check diagnosed no operation conflicts.
+details in `error.data`.
 
 ```json
 {
