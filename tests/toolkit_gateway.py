@@ -134,7 +134,9 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertEqual("events" in result["capabilities"], events)
                 elif request_id == 5:
                     self.assertEqual([event["name"] for event in result["events"]],
-                                     ["note.changed", "daily_note.changed", "property.changed", "task.changed", "comment.changed",
+                                     ["note.changed", "daily_note.changed",
+                                      *(["attachment.status_changed", "edit.status_changed"] if planner.feed_enabled() else []),
+                                      "property.changed", "task.changed", "comment.changed",
                                       "sync.status_changed", "image.processing_changed",
                                       "video.processing_changed", "search.results_changed",
                                       "analysis.provider_blocked", "subscription.history_gap", "probe.task_changed"])
@@ -160,6 +162,10 @@ raise SystemExit(toolkit_gateway.main())
                         self.assertNotIn("file", probe["inputSchema"].get("required", []))
                         self.assertEqual(probe["inputSchema"]["properties"]["presigned_url"]["type"], "string")
                     if planner.version():
+                        stage = gateway["stage_attachment"]
+                        self.assertEqual(stage["_meta"]["openai/fileParams"], ["file"])
+                        self.assertEqual(stage["inputSchema"]["required"], ["vault"])
+                        self.assertEqual(stage["inputSchema"]["properties"]["url"]["type"], "string")
                         for name in ("preview_edits", "check_edit_conflicts"):
                             tool = gateway[name]
                             self.assertIn("list_edit_blocks", tool["description"])

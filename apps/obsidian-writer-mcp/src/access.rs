@@ -32,6 +32,8 @@ pub struct PolicyReport {
     pub access: Option<Access>,
     /// Configured globally for this writer. Still requires destination access.
     pub allow_patches: bool,
+    /// Can stage public images for private review. Never grants vault file creation.
+    pub attachment_staging: bool,
     /// Per-vault operation names, required and optional fields, and placement syntax.
     pub operation_guide: Vec<String>,
     /// Apply sends new and replaced raster bytes for analysis before approval.
@@ -126,6 +128,7 @@ impl Config {
                 .map(|path| self.decide(path, &templates)),
             path: query.path,
             allow_patches: self.allow_patches,
+            attachment_staging: self.attachment_staging,
             operation_guide: self.operation_guide(),
             review_images: self.media_review.images,
             moderate_images: self.moderation.enabled && self.moderation.images,

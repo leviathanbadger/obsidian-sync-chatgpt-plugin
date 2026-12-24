@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from event_contracts import EDIT, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
+from event_contracts import ATTACHMENT, EDIT, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_paths
 import event_probe
@@ -175,7 +175,9 @@ class Lifecycle(Fixture):
         with patch.object(notes.planner, "feed_enabled", return_value=True):
             self.assertEqual(self.rpc("list")["events"], list(EVENTS))
         with patch.object(notes.planner, "feed_enabled", return_value=False):
-            self.assertNotIn(EDIT, [e["name"] for e in self.rpc("list")["events"]])
+            names = [e["name"] for e in self.rpc("list")["events"]]
+            self.assertNotIn(EDIT, names)
+            self.assertNotIn(ATTACHMENT, names)
         result = {"result": {"tools": []}}
         relay.augment("tools/list", result)
         self.assertEqual(result["result"]["tools"], [])
@@ -242,7 +244,7 @@ class Lifecycle(Fixture):
         describe = gateway_schema.describe
         self.assertIn("matching reader schemas 1/1", describe(receipt, {"read": tool}))
         combined = dict(receipt, schemas={**receipt["schemas"], "apply_edits": "digest"})
-        self.assertIn("planner tools advertised: 1/10", describe(combined, {"read": tool}))
+        self.assertIn("planner tools advertised: 1/16", describe(combined, {"read": tool}))
         diff = describe(receipt, {"read": dict(tool, inputSchema={}), "new": dict(name="new")})
         self.assertIn("Missing from Gateway: new", diff)
         self.assertIn("Different on Gateway: read", diff)
@@ -582,6 +584,29 @@ class Lifecycle(Fixture):
         self.assertEqual(data["change_count"], 2)
         self.assertIn("tasks +2", data["summary"])
 
+    def test_attachment_review_and_retention_events_are_metadata_only(self):
+        identifier = "12345678-1234-1234-1234-123456789abc"
+        row = dict(attachment_id=identifier, client_reference="Stage-1", expires_at_unix=10000,
+                   observed_at="2026-03-02T12:00:00Z", url="private", description="private", sha256="private")
+        changes = [dict(row, status=s) for s in ("reviewing", "needs_review", "extended", "expiring")]
+        changes += [dict(row, status="ready", client_reference="stage-1"),
+                    dict(row, status="expired", attachment_id="0" + identifier[1:])]
+        with patch.object(notes, "edit_page", side_effect=[
+                dict(next_cursor="start"), dict(next_cursor="end", changes=changes, has_more=False)]) as fetch:
+            self.rpc(name=ATTACHMENT, attachment_id=identifier, client_reference="Stage-1",
+                     statuses=["ready", "needs_review", "expiring", "expired"], aggregate=True, debounce_seconds=0)
+            self.tick()
+            fetch.assert_called_with("Example", "start", attachments=True)
+            self.send.assert_called_once()
+            data = self.send.call_args.args[1]["data"]
+            self.assertNotIn("private", json.dumps(data))
+            self.assertIn("staged image needs review", data["summary"])
+            self.assertEqual([c["status"] for c in data["changes"]], ["needs_review", "expiring"])
+        for args in (dict(attachment_id="../../a"), dict(client_reference="bad!"), dict(path="A.md"),
+                     dict(days_ahead=0), dict(statuses=["approved"])):
+            with self.assertRaises(ValueError):
+                events.filters({"vault": "Example", **args}, ATTACHMENT)
+
     def test_edit_reference_daily_outcomes_and_gap(self):
         proposal = "a"*64 + ".12345678-1234-1234-1234-123456789abc"
         stamp = event_store.iso(datetime(2026, 3, 1, 12).timestamp())
@@ -635,12 +660,14 @@ class Lifecycle(Fixture):
             self.assertEqual((method, route), ("POST", "/edit-changes"))
             self.assertEqual(headers["Authorization"], "Bearer fixture")
             self.assertNotIn("fixture", body)
+            self.assertEqual(notes.edit_page("Example", attachments=True)["next_cursor"], "a")
+            self.assertEqual(client.request.call_args.args[1], "/attachment-changes")
             for code, error in [(409, notes.ExpiredCursor), (401, notes.ReaderUnavailable),
                                 (302, notes.ReaderUnavailable), (503, notes.ReaderUnavailable)]:
                 response.status = code
                 with self.assertRaises(error):
                     notes.edit_page("Example", "a")
-            self.assertEqual(client.close.call_count, 5)
+            self.assertEqual(client.close.call_count, 6)
 
     def test_edit_attention_and_scope(self):
         proposal = "a"*64 + ".12345678-1234-1234-1234-123456789abc"

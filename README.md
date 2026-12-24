@@ -9,7 +9,7 @@ See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 defaults to [manual approval](docs/headless-writer.md#approval-queue) and
 supports [conditional approvals and moderation](docs/headless-writer.md#conditional-approval)
 as well as [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
-The [private tunnel can expose ten planner tools](docs/headless-writer.md#tunnel-access)
+The [private tunnel can expose sixteen planner tools](docs/headless-writer.md#tunnel-access)
 for every vault with `writes.enabled: true`.
 The reader indexes local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
@@ -694,8 +694,12 @@ The inventory covers visible regular non-Markdown files in one reader mount,
 including text files and extensionless files. It excludes hidden paths,
 filesystem links, external URLs and inline data. Headless Sync currently
 exports only PNG, JPEG, WebP and GIF attachments up to 8 MiB. Other formats
-such as CSV and PDF are available only where mounted. No attachment tool
-writes files, returns binary content or starts provider analysis.
+such as CSV and PDF are available only where mounted. These reader tools do not
+write files, return binary content or start provider analysis.
+
+For a new image, the separate [writer staging tools](docs/headless-writer.md#stage-images)
+can retain and review bytes outside the vault. Enable `writes.attachmentStaging`
+on the intended writer. Staging never creates or modifies a vault file.
 
 Use `list_attachments`, `find_duplicate_attachments` or
 `find_unreferenced_attachments` with the following optional filters.
@@ -1939,7 +1943,7 @@ read configured vaults, inspect the Kubernetes resources described above,
 and scale Deployments in `default`, including to zero.
 
 The [writer planner](docs/headless-writer.md#tunnel-access) uses a separate
-authenticated Gateway connection on loopback. The Gateway exposes ten
+authenticated Gateway connection on loopback. The Gateway exposes sixteen
 planner tools and keeps the Kubernetes allowlist unchanged. Track proposal
 outcomes with `list_edit_changes` or subscribe to
 [`edit.status_changed`](docs/note-events.md#watch-edit-proposals).

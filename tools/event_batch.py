@@ -9,6 +9,8 @@ MAX_BYTES = 32 * 1024
 
 
 def action(row):
+    if "attachment_id" in row:
+        return "staged image " + row["status"].replace("_", " ")
     if "proposal_id" in row:
         return "edit " + row["status"].replace("_", " ")
     if "health_changes" in row:

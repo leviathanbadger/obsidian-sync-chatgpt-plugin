@@ -159,6 +159,31 @@ Use either `path` or a literal recursive `folder`. With `days_ahead`, the
 same path must match both the glob and a configured daily note. Patterns
 only filter events in memory. They never expand on disk or grant access.
 
+## Watch staged images
+
+Subscribe to `attachment.status_changed` in a writer vault. Use the optional
+`client_reference` before [staging](headless-writer.md#stage-images) or the
+exact `attachment_id` afterward. Both filters are case-sensitive. The label
+is self-reported and visible in events. Keep sensitive data out of it.
+
+```json
+{"vault":"Example","client_reference":"cover-1","statuses":["ready","needs_review","expiring","expired"]}
+```
+
+Omit `statuses` for all transitions, including `reviewing`, `extended` and
+`discarded`. `expiring` is emitted once in the last hour of each retention
+period if the planner runs during that window. A failed download creates
+no record. An image without enabled checks starts at `needs_review`.
+Events contain the vault, ID, optional label, transition, observation time
+and expiry in Unix seconds. There is no note path or daily filter. Call
+`get_staged_attachment` for the current status and review detail.
+
+To poll, call `list_attachment_changes` with just the vault before staging.
+Pass `next_cursor` as `cursor` and drain while `has_more` is true. The feed
+retains 1,024 transitions across planner restarts. Its cursors are separate
+from edit history. After a cursor error or `subscription.history_gap`,
+take a fresh baseline, reconcile `list_staged_attachments` and resume polling.
+
 ## Watch edit proposals
 
 Use `edit.status_changed` in a [writer-enabled vault](headless-writer.md#tunnel-access).

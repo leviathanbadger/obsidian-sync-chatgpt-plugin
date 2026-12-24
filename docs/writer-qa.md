@@ -25,7 +25,7 @@ work around a tool limitation. These edits can sync to my real devices.
 
 ## First check what ChatGPT can see
 
-1. Look for these **ten writer tools**. Report any missing tools or
+1. Look for these **ten edit tools**. Report any missing tools or
    parameters exactly as you see them. If the writer is missing, continue
    with reader checks and ask me to refresh the plugin.
    - `get_edit_policy`, `list_edit_blocks`, `get_note_properties`
@@ -36,6 +36,11 @@ work around a tool limitation. These edits can sync to my real devices.
    keep it unchanged on retries, and compare subsequent feed pages with
    `get_edit_status`. Check ordering, duplicate transitions and whether
    the reference survives review. Report any leaked diff or source text.
+   Also check discovery for `stage_attachment`, `list_staged_attachments`,
+   `get_staged_attachment`, `extend_staged_attachment`, `discard_staged_attachment`
+   and `list_attachment_changes`. Report whether `stage_attachment` exposes
+   both `file` and `url`, and check `get_edit_policy.attachment_staging`.
+   Do not stage images as part of this note-only test.
 2. Inspect the schemas of both batch tools before using the hints below.
    Can you see the fields inside `destination`, the values of `sources`, the
    `operations[].op` choices and their selector fields? Can you find a

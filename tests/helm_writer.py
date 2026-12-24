@@ -78,7 +78,7 @@ def main():
                   "videoMetadata": ["youtube"],
                   "videoAnalysis": {"provider": "gemini", "model": "gemini-fixture", "prompt": "fixture"},
                   "headless": {"secretName": release, "storage": "64Mi"},
-                  "writes": {"enabled": True, "storage": "64Mi",
+                  "writes": {"enabled": True, "storage": "64Mi", "attachmentStaging": True,
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
@@ -275,6 +275,8 @@ def main():
             return response["result"]["structuredContent"]
 
         policy_info = call("get_edit_policy")
+        assert policy_info["attachment_staging"]
+        assert call("list_staged_attachments")["attachments"] == []
         assert policy_info["approval_mode"] == "conditional"
         assert any(line.startswith("copy_task(") for line in policy_info["operation_guide"])
         assert not any(line.startswith("patch(") for line in policy_info["operation_guide"])
@@ -294,14 +296,18 @@ def main():
                 data='{"vault":"Wrong","action":{"kind":"list"}}', fail=True)
         feed_token = planner.feed_key(b"a"*64).decode()
 
-        def feed(token=feed_token, **kwargs):
-            return post("planner", "http://127.0.0.1:8766/edit-changes",
+        def feed(token=feed_token, route="edit-changes", **kwargs):
+            return post("planner", "http://127.0.0.1:8766/" + route,
                         json.dumps({"vault": "First", **kwargs}),
                         {"authorization": "Bearer " + token, "content-type": "application/json"})
 
         assert rpc("tools/list", {}, feed_token)[0] == 401
         assert feed("wrong")[0] == 401 and feed(vault="Unknown")[0] == 403
         assert feed(cursor="expired")[0] == 409
+        assert feed("wrong", route="attachment-changes")[0] == 401
+        attachment_baseline = call("list_attachment_changes")
+        assert json.loads(feed(route="attachment-changes")[1]) == attachment_baseline
+        assert feed(cursor=attachment_baseline["next_cursor"])[0] == 409
         baseline = call("list_edit_changes")
         assert baseline["baseline"] and json.loads(feed()[1]) == baseline
         preview = call("preview_edits", client_reference="workflow-1", **request)

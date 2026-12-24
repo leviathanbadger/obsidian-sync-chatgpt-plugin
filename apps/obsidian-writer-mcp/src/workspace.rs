@@ -77,6 +77,9 @@ pub struct Config {
     // Keep existing policy fingerprints valid while the new capability is off.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub allow_patches: bool,
+    // Private staging never changes which edits can be submitted or saved.
+    #[serde(default, skip_serializing)]
+    pub attachment_staging: bool,
     #[serde(
         default = "write_policy::default_properties",
         skip_serializing_if = "using_defaults"
@@ -167,6 +170,7 @@ impl Deployment {
             exclude_templates: policy.exclude_templates,
             heading_levels: policy.heading_levels,
             allow_patches: policy.allow_patches,
+            attachment_staging: policy.attachment_staging,
             allowed_properties: policy.allowed_properties,
             allow_offline_writes: false,
             headless: true,

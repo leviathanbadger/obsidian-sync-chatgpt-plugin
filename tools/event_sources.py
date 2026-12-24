@@ -4,7 +4,7 @@ import time
 
 from event_paths import filter_paths, validate_daily_scope
 from event_contracts import (
-    DAILY_FIELDS, CATALOG, EDIT, REFERENCE_PATTERN, PROPOSAL_PATTERN,
+    DAILY_FIELDS, CATALOG, EDIT, ATTACHMENT, ATTACHMENT_PATTERN, REFERENCE_PATTERN, PROPOSAL_PATTERN,
     COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS, TASK,
 )
 from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
@@ -55,6 +55,8 @@ def sync_changes(sub):
 
 
 def journal_page(name, args, cursor=None):
+    if name == ATTACHMENT:
+        return notes.edit_page(args["vault"], cursor, attachments=True)
     if name == EDIT:
         return notes.edit_page(args["vault"], cursor)
     if name == PROPERTY:
@@ -91,9 +93,10 @@ def baseline(name, args, *, lifetime=0):
 
 
 def matches(name, args, item):
-    if name == EDIT:
+    if name in (EDIT, ATTACHMENT):
+        identifier = "proposal_id" if name == EDIT else "attachment_id"
         return (item["status"] in args["statuses"] and all(
-            item.get(key) == args[key] for key in ("client_reference", "proposal_id") if key in args))
+            item.get(key) == args[key] for key in ("client_reference", identifier) if key in args))
     if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
         return False
     if name == TASK:
@@ -135,6 +138,10 @@ def observations(name, args, changes):
             data[key] = value
         if not data.keys() >= set(schema["required"]):
             raise notes.ReaderUnavailable
+        if name == ATTACHMENT:
+            if (not re.fullmatch(ATTACHMENT_PATTERN, data["attachment_id"])
+                    or "client_reference" in data and not re.fullmatch(REFERENCE_PATTERN, data["client_reference"])):
+                raise notes.ReaderUnavailable
         if name == EDIT:
             if "paths" in data:
                 paths = data["paths"]

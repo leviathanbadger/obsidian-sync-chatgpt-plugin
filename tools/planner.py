@@ -8,6 +8,8 @@ import event_store
 MARKER = Path(__file__).resolve().parents[1] / "target/tunnel-probe/planner-version"
 NAMES = {
     "get_edit_policy", "list_edit_queue", "list_edit_changes", "get_note_properties", "list_edit_blocks",
+    "stage_attachment", "get_staged_attachment", "list_staged_attachments",
+    "extend_staged_attachment", "discard_staged_attachment", "list_attachment_changes",
     "check_edit_conflicts", "preview_edits", "apply_edits", "get_edit_status", "cancel_edits",
 }
 

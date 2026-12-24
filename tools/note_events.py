@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import planner
 from event_store import iso, state
 from event_webhook import callback, CallbackError, post, signing_key
-from event_contracts import CATALOG, EDIT, GAP, InvalidFilter, filters
+from event_contracts import CATALOG, EDIT, ATTACHMENT, GAP, InvalidFilter, filters
 from event_sources import baseline
 from event_snapshots import SearchOverflow
 from note_changes import ReaderUnavailable
@@ -57,7 +57,7 @@ def catalog():
     with store() as data:
         if data:
             data["discovered"] = True
-            return [v for k, v in CATALOG.items() if k != EDIT or planner.feed_enabled()]
+            return [v for k, v in CATALOG.items() if k not in (EDIT, ATTACHMENT) or planner.feed_enabled()]
     return []
 
 

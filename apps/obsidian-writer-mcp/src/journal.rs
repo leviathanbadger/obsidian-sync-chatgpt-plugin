@@ -49,7 +49,7 @@ use uuid::Uuid;
 const MAX_PREVIEWS: usize = 256;
 const POLICY_CHANGED: &str =
     "Writer policy changed. Rediscover and preview with a fresh idempotency key";
-fn now() -> Result<u64> {
+pub(crate) fn now() -> Result<u64> {
     Ok(SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "Invalid clock")?

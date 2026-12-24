@@ -133,6 +133,8 @@ pub struct WritePolicy {
     pub exclude_templates: bool,
     #[serde(default)]
     pub allow_patches: bool,
+    #[serde(default)]
+    pub attachment_staging: bool,
     #[serde(default = "default_properties")]
     pub allowed_properties: BTreeSet<String>,
     #[serde(default)]

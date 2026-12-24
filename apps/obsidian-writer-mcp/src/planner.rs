@@ -140,23 +140,34 @@ fn feed_key(key: &[u8]) -> String {
     hex
 }
 
-async fn edit_changes(
+async fn changes(
+    uri: axum::http::Uri,
     axum::extract::State(planner): axum::extract::State<Planner>,
     axum::Json(query): axum::Json<crate::journal::ChangeQuery>,
-) -> Result<axum::Json<crate::journal::ChangePage>, StatusCode> {
+) -> Result<Response, StatusCode> {
     let config = planner
         .0
         .get(&query.vault)
         .ok_or(StatusCode::FORBIDDEN)?
         .clone();
-    tokio::task::spawn_blocking(move || config.change_page(query))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map(axum::Json)
-        .map_err(|error| match error {
-            crate::journal::EXPIRED => StatusCode::CONFLICT,
-            _ => StatusCode::SERVICE_UNAVAILABLE,
-        })
+    tokio::task::spawn_blocking(move || {
+        use axum::response::IntoResponse;
+        if uri.path() == "/attachment-changes" {
+            config
+                .attachment_page(query)
+                .map(|page| axum::Json(page).into_response())
+        } else {
+            config
+                .change_page(query)
+                .map(|page| axum::Json(page).into_response())
+        }
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|error| match error {
+        crate::journal::EXPIRED | crate::staging::EXPIRED => StatusCode::CONFLICT,
+        _ => StatusCode::SERVICE_UNAVAILABLE,
+    })
 }
 
 async fn authorize(request: Request<Body>, next: Next) -> Result<Response, StatusCode> {
@@ -170,7 +181,10 @@ async fn authorize(request: Request<Body>, next: Next) -> Result<Response, Statu
         .headers()
         .get("authorization")
         .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
-    let expected = if request.uri().path() == "/edit-changes" {
+    let expected = if matches!(
+        request.uri().path(),
+        "/edit-changes" | "/attachment-changes"
+    ) {
         feed_key(&key).into_bytes()
     } else {
         key
@@ -199,13 +213,17 @@ fn http_config() -> StreamableHttpServerConfig {
 
 pub async fn serve() -> obsidian_edits::Result<()> {
     let planner = Planner(Arc::new(Config::planners()?));
-    let feed = axum::routing::post(edit_changes).with_state(planner.clone());
+    for config in planner.0.values() {
+        crate::staging::maintain(config.clone());
+    }
+    let feed = axum::routing::post(changes).with_state(planner.clone());
     let http = http_config();
     let _sessions = http.cancellation_token.clone().drop_guard();
     let mcp: StreamableHttpService<Planner, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(planner.clone()), Default::default(), http);
     let app = axum::Router::new()
         .route_service("/mcp", mcp)
+        .route("/attachment-changes", feed.clone())
         .route("/edit-changes", feed)
         .route_layer(axum::middleware::from_fn(authorize))
         .route("/livez", axum::routing::get(|| async { StatusCode::OK }));

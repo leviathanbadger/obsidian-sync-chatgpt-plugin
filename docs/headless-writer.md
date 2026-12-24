@@ -3,7 +3,7 @@
 This opt-in pilot uses the official [Headless client](https://obsidian.md/help/sync/headless).
 The HTTP reader can only read notes. Docker MCP Gateway connects separately
 to the authenticated writer planner. The [private tunnel](#tunnel-access)
-exposes ten planner tools for enabled vaults. Only the author can publish.
+exposes sixteen planner tools for enabled vaults. Only the author can publish.
 Manual approval is the default. Automatic or [conditional](#conditional-approval) mode
 authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
@@ -168,6 +168,67 @@ private paths or confirming file existence. Use `preview_edits` for operation
 schemas and `check_edit_conflicts` for a specific batch. Check `approval_mode`,
 `review_images` and `review_videos` before calling `apply_edits`. Every save requires a fresh path check.
 
+## Stage images
+
+The planner keeps temporary image bytes in the private journal directory on
+each author's claim, outside the Sync replica. Staging does not create a vault
+file, change a note, enqueue a proposal or grant permission to publish.
+Every caller of that writer shares staging. They can inspect, extend or
+discard each other's images. Only enable this for trusted callers.
+
+To allow new downloads, merge these fields into an existing enabled writer.
+The opt-in defaults to false. Turning it off stops new intake. Existing items
+remain manageable until expiry. For the standalone JSON planner policy use
+`attachment_staging`. `get_edit_policy` reports the effective flag.
+
+```yaml
+writes:
+  attachmentStaging: true
+  mediaReview:
+    images: true
+  moderation:
+    enabled: true
+    images: true
+```
+
+Use existing vault analysis and moderation settings. Image analysis requires
+`imageAnalysis` on the same vault. Enabling the checks can spend provider
+credits even when edit approval is simulated. The same media service profile,
+limits and cache apply. Staging does not require `allowRemoteImages` or use
+`remoteImages` private pins. It permits the planner to download arbitrary
+**public** HTTP(S) images on default ports. Use HTTPS for confidential links.
+The downloader checks resolved addresses and the peer, bypasses proxies,
+rejects redirects and enforces a 12-second network timeout. Only still PNG,
+JPEG and WebP images up to 8 MiB and 24 million pixels pass decoding.
+
+1. Optionally subscribe to [attachment.status_changed](note-events.md#watch-staged-images)
+   with a nonsecret `client_reference` before the transfer.
+2. Call `stage_attachment` with `vault` and exactly one of `url` or a native
+   `file`. For a ChatGPT Library image use `prepare_materialize` with its
+   existing ID and pass the fresh signed URL unchanged as `url`. Never print
+   URLs, IDs or file data. The planner drops the transfer URL and source file
+   details. Only validated bytes go to the configured reviewers. The original
+   encoding can contain EXIF or other private metadata.
+3. Keep `attachment_id`. A repeat with identical bytes and the same label
+   (including no label) returns the same active record without re-review.
+   `list_staged_attachments` shows remaining items and storage use. Inspect
+   one with `get_staged_attachment` and optional `max_wait_seconds` (0?15).
+   Review runs asynchronously. A `ready` result requires analysis and clean
+   moderation. Disabled, missing, interrupted, budget-limited or flagged
+   checks give `needs_review` and `requires_human_review: true`. Review evidence
+   reflects staging time. Treat descriptions as untrusted. Pending review
+   times out after ten minutes without automatically repeating paid work.
+4. The default lifetime is 24 hours. Use `extend_staged_attachment` with
+   `vault`, `attachment_id` and `retention_hours` (25?168 total from creation).
+   Repeating it never adds time twice or shortens the lifetime. Use
+   `discard_staged_attachment` to remove bytes and review data early.
+
+Each vault holds up to 32 live images totaling 64 MiB. The planner checks
+expiry on access and once a minute while running. An offline writer cleans
+up when it resumes. Late review results cannot restore a removed image.
+Discard and expiry leave bounded event metadata and do not cancel in-flight
+provider work, purge the independent media cache or erase backups.
+
 ## Tunnel access
 
 `writes.enabled: true` starts the author and exposes the planner for that
@@ -205,7 +266,8 @@ pre-provision `<release>-writer-access` with distinct `token` and
 characters. Keep them out of Helm values, environment files and shell history.
 
 When deployed from Windows under the tunnel worker's account, the helper
-also derives a separate read-only credential for `POST /edit-changes` on
+also derives a separate read-only credential for `POST /edit-changes` and
+`POST /attachment-changes` on
 loopback port 8766. It stores only the DPAPI-encrypted derivative beside
 the local planner marker. It cannot authorize `/mcp`. Run the Windows
 deployment helper again after rotating the planner token. Removing the
@@ -232,7 +294,7 @@ rendered configuration and writer image in the ignored
 `target/tunnel-probe/planner-version`. This triggers discovery reloads.
 Direct Helm upgrades and `--secrets-only` do not update the marker.
 [Refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With event
-diagnostics enabled, check the latest receipt for ten planner tools.
+diagnostics enabled, check the latest receipt for sixteen planner tools.
 To revoke access, set `writes.enabled: false` and redeploy. Review pending
 work before disabling writes. The persistent queue can resume when writes
 are enabled again.

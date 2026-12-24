@@ -195,7 +195,7 @@ pub fn run<'a>(
         .collect())
 }
 
-fn checked(results: io::Result<Vec<Outcome>>, count: usize) -> Vec<Outcome> {
+pub(crate) fn checked(results: io::Result<Vec<Outcome>>, count: usize) -> Vec<Outcome> {
     match results {
         Ok(entries) if entries.len() == count && entries.iter().all(Outcome::valid) => entries,
         Ok(_) => vec![Outcome::warning("invalid_reviewer_response"); count],

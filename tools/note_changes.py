@@ -132,11 +132,12 @@ def read(tool, **arguments):
         conn.close()
 
 
-def edit_page(vault, cursor=None):
+def edit_page(vault, cursor=None, *, attachments=False):
     # Literal loopback target. Never send credentials to a proxy or follow redirects.
     conn = http.client.HTTPConnection("127.0.0.1", 8766, timeout=10)
     try:
-        conn.request("POST", "/edit-changes", json.dumps(dict(vault=vault, cursor=cursor, limit=PAGE)),
+        route = "/attachment-changes" if attachments else "/edit-changes"
+        conn.request("POST", route, json.dumps(dict(vault=vault, cursor=cursor, limit=PAGE)),
                      {"Content-Type": "application/json", "Authorization": "Bearer " + planner.feed_token()})
         response = conn.getresponse()
         if response.status == 409:

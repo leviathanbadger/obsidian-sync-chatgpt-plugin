@@ -6,6 +6,7 @@ mod journal;
 mod media;
 mod planner;
 mod proposal;
+mod staging;
 #[cfg(test)]
 mod tests;
 mod workspace;
@@ -50,6 +51,88 @@ struct ConflictReport {
 
 #[tool_router]
 impl Config {
+    #[tool(
+        description = "Stage a still PNG, JPEG or WebP (8 MiB, 24 MP) privately for 24 hours. Requires get_edit_policy.attachment_staging. Use exactly one native file or direct public HTTP(S) url. For an existing ChatGPT Library image use prepare_materialize and pass its fresh signed URL unchanged in url. Never print URLs or file IDs. No redirects. Sends validated image bytes to configured analysis and moderation providers, potentially billable. Reuses active identical bytes with the same client_reference. Poll get_staged_attachment or subscribe to attachment.status_changed. Missing or flagged checks require human review. No vault write or publication.",
+        annotations(destructive_hint = false, open_world_hint = true)
+    )]
+    async fn stage_attachment(
+        &self,
+        Parameters(query): Parameters<staging::Stage>,
+    ) -> std::result::Result<Json<staging::Staged>, rmcp::ErrorData> {
+        staging::stage(self.clone(), query)
+            .await
+            .map(Json)
+            .map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "Inspect a live staged image by ID including hash, dimensions, expiry and untrusted analysis or warning. Optionally wait up to 15 seconds for review. Ready means both checks passed at staging time, never permission to publish.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    async fn get_staged_attachment(
+        &self,
+        Parameters(query): Parameters<staging::Inspect>,
+    ) -> std::result::Result<Json<staging::Staged>, rmcp::ErrorData> {
+        staging::inspect(self, query)
+            .await
+            .map(Json)
+            .map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "List all live staged images and storage use in this writer vault (32 images, 64 MiB). No vault files or URLs. Use get_staged_attachment for review details.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn list_staged_attachments(
+        &self,
+        Parameters(query): Parameters<staging::Vault>,
+    ) -> std::result::Result<Json<staging::Listing>, rmcp::ErrorData> {
+        self.staged_list(query).map(Json).map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "Extend retention of an active staged image to a total of 25-168 hours from creation. Never shortens retention, resurrects discarded data or reruns review.",
+        annotations(
+            destructive_hint = false,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn extend_staged_attachment(
+        &self,
+        Parameters(query): Parameters<staging::Extend>,
+    ) -> std::result::Result<Json<staging::Summary>, rmcp::ErrorData> {
+        self.extend_stage(query).map(Json).map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "Permanently discard a staged image and its review. Any planner caller can discard shared staging. Does not cancel provider requests already in flight. Keeps lifecycle metadata only. Never deletes vault files.",
+        annotations(
+            destructive_hint = true,
+            idempotent_hint = true,
+            open_world_hint = false
+        )
+    )]
+    fn discard_staged_attachment(
+        &self,
+        Parameters(query): Parameters<staging::Key>,
+    ) -> std::result::Result<Json<staging::Discarded>, rmcp::ErrorData> {
+        self.discard_stage(query).map(Json).map_err(Conflict::error)
+    }
+
+    #[tool(
+        description = "Track private attachment staging, review results, extension, one-hour expiry warnings, expiry and discard. Omit cursor to start now. Poll next_cursor and drain has_more. On expiry reconcile list_staged_attachments and start a fresh baseline. No vault file changes.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn list_attachment_changes(
+        &self,
+        Parameters(query): Parameters<ChangeQuery>,
+    ) -> std::result::Result<Json<staging::Page>, rmcp::ErrorData> {
+        self.attachment_page(query)
+            .map(Json)
+            .map_err(Conflict::error)
+    }
+
     #[tool(
         description = "Track proposal and publication transitions in one writer vault. Omit cursor for a baseline with no history, then pass next_cursor until has_more is false. Persist the last cursor. If expired, reconcile list_edit_queue and known IDs with get_edit_status and start a new baseline. Self-reported client_reference is for correlation only. Historical changes are not authorization to retry a save.",
         annotations(read_only_hint = true, open_world_hint = false)
@@ -406,6 +489,7 @@ async fn main() -> obsidian_edits::Result<()> {
         [cmd, path] if cmd == "serve" => {
             let cfg = Config::load(Path::new(path))?;
             cfg.recover()?;
+            staging::maintain(cfg.clone());
             cfg.serve(stdio())
                 .await
                 .map_err(|_| "Cannot start stdio")?

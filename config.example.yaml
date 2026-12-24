@@ -22,6 +22,7 @@ vaults:
 #     # Optional replacement for the default property list. [] disables metadata edits.
 #     allowedProperties: [tags, aliases, cssclasses, title, status, priority, due]
 #     allowPatches: false
+#     attachmentStaging: false # Public image downloads and configured review, separate from edits
 #     # Paid analysis on submission. Requires the matching provider on this vault.
 #     # Failures require human review even with automatic approvals.
 #     mediaReview: {images: false, videos: false, allowRemoteImages: false}

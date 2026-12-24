@@ -67,7 +67,29 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 12);
+    assert_eq!(list.len(), 18);
+    let stage = list
+        .iter()
+        .find(|t| t["name"] == "stage_attachment")
+        .unwrap();
+    assert_eq!(stage["_meta"]["openai/fileParams"], json!(["file"]));
+    let schema = &stage["inputSchema"];
+    assert_eq!(schema["required"], json!(["vault"]));
+    assert_eq!(schema["properties"]["file"]["type"], "object");
+    assert_eq!(schema["properties"]["url"]["type"], "string");
+    assert!(!schema.to_string().contains("$ref"));
+    assert!(
+        stage["description"]
+            .as_str()
+            .unwrap()
+            .contains("prepare_materialize")
+    );
+    let staged = call(
+        91,
+        "tools/call",
+        json!({"name":"list_staged_attachments","arguments":{"vault":"fixture"}}),
+    );
+    assert_eq!(staged["structuredContent"]["attachments"], json!([]));
     let queue = call(
         99,
         "tools/call",

@@ -236,6 +236,7 @@
                 "type": "array", "uniqueItems": true, "maxItems": 256,
                 "items": { "type": "string", "minLength": 1, "maxLength": 256, "pattern": "^[^*?\\[\\]]+$", "not": { "enum": ["tag","alias","cssclass","<<","constructor","prototype","__proto__"] } }
               },
+              "attachmentStaging": { "type": "boolean" },
               "allowPatches": { "type": "boolean" },
               "verificationWaitSeconds": { "type": "integer", "minimum": 0, "maximum": 120 },
               "headingLevels": { "type": "array", "uniqueItems": true, "maxItems": 6,

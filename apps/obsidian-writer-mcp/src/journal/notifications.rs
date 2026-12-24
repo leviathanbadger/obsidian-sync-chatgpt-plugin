@@ -55,6 +55,23 @@ fn semantic_schema(full: &Arc<JsonObject>) -> Arc<JsonObject> {
 impl Config {
     pub(crate) fn exposed_tools(&self) -> rmcp::handler::server::router::tool::ToolRouter<Self> {
         let mut router = Self::tool_router();
+        if let Some(route) = router.map.get_mut("stage_attachment") {
+            // ChatGPT requires a direct object property, without nullable wrappers or $ref.
+            route.attr.meta = Some(MetaObject(serde_json::Map::from_iter([(
+                "openai/fileParams".into(),
+                serde_json::json!(["file"]),
+            )])));
+            let schema = Arc::make_mut(&mut route.attr.input_schema);
+            schema["properties"]["file"] = serde_json::json!({
+                "type":"object","additionalProperties":false,
+                "description":"Native file. Omit when using url.",
+                "properties":{"download_url":{"type":"string"},"file_id":{"type":"string"},"file_name":{"type":"string"},"mime_type":{"type":"string"}},
+                "required":["download_url","file_id"]
+            });
+            schema["properties"]["url"]["type"] = "string".into();
+            schema["properties"]["url"]["maxLength"] = 16384.into();
+            schema.remove("$defs");
+        }
         for name in ["preview_edits", "check_edit_conflicts"] {
             if let Some(route) = router.map.get_mut(name) {
                 let intro = route.attr.description.as_deref().unwrap_or_default();
@@ -71,6 +88,12 @@ impl Config {
                     "get_edit_policy"
                         | "list_edit_queue"
                         | "list_edit_changes"
+                        | "stage_attachment"
+                        | "get_staged_attachment"
+                        | "list_staged_attachments"
+                        | "extend_staged_attachment"
+                        | "discard_staged_attachment"
+                        | "list_attachment_changes"
                         | "get_note_properties"
                         | "list_blocks"
                         | "preview_edits"
