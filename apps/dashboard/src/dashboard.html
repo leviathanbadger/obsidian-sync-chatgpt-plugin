@@ -1,0 +1,459 @@
+<aside>
+  <a class="brand" href="#overview" aria-label="Pulse overview"
+    ><svg width="33" height="33" viewBox="0 0 32 32" aria-hidden="true">
+      <rect width="32" height="32" rx="9" fill="#6966ff" />
+      <path
+        d="M4 17h6l4-10 4 18 4-11 2 3h4"
+        fill="none"
+        stroke="white"
+        stroke-width="2.4"
+        stroke-linejoin="round"
+        stroke-linecap="round"
+      /></svg
+    >Pulse</a
+  >
+  <nav aria-label="Dashboard">
+    @for(id of pages;track id){ @if($index===0){
+    <h2>Monitoring</h2>
+    } @if(id==='vaults'){
+    <h2>Services</h2>
+    }
+    <a [href]="'#'+id" [attr.aria-current]="view()===id?'page':null"
+      ><i class="bi bi-{{views[id][1]}}"></i>{{views[id][0]}}</a
+    >
+    }
+  </nav>
+  <div class="source">
+    <i class="bi bi-fire"></i>
+    <div>
+      Prometheus<small
+        >{{view()==='writer'?'Metrics source':message()?'Check
+        connection':report()?'Connected':'Connecting…'}}</small
+      >
+    </div>
+    <span class="dot" [class.ok]="!!report()&&!message()"></span>
+  </div>
+</aside>
+<main>
+  <header>
+    <div class="crumb">
+      <i class="bi bi-layout-sidebar"></i>Monitoring
+      <i class="bi bi-chevron-right"></i><b>{{views[view()][0]}}</b>
+    </div>
+    @if(view()!=='writer'){
+    <div class="tools">
+      @if(report()){<span class="stamp">Updated {{clock()}}</span>}
+      <button
+        class="live"
+        type="button"
+        (click)="toggle()"
+        [attr.aria-pressed]="auto()"
+        title="Toggle automatic refresh every 30 seconds"
+      >
+        <span class="dot" [class.ok]="auto()&&!message()"></span>{{auto()?'Auto
+        · 30s':'Paused'}}
+      </button>
+      <button
+        class="btn btn-light refresh"
+        type="button"
+        aria-label="Refresh metrics"
+        title="Refresh metrics"
+        [disabled]="loading()"
+        (click)="refresh()"
+      >
+        <i class="bi bi-arrow-clockwise" [class.spin]="loading()"></i>
+      </button>
+    </div>
+    }
+  </header>
+  <section class="workspace">
+    <div class="heading">
+      <h1>{{view()==='overview'?'System overview':views[view()][0]}}</h1>
+      @if(view()!=='writer'){
+      <div class="btn-group ranges" role="group" aria-label="Time range">
+        @for(p of ranges;track p){<button
+          class="btn"
+          type="button"
+          (click)="choose(p)"
+          [attr.aria-pressed]="period()===p"
+        >
+          {{p}}</button
+        >}
+      </div>
+      }
+    </div>
+    @if(message()){
+    <div class="alert alert-warning" role="alert">
+      {{message()}}
+      <button class="btn btn-sm btn-outline-dark" (click)="refresh()">
+        Retry
+      </button>
+    </div>
+    } @if(view()==='writer'){
+    <article class="placeholder-panel">
+      <i class="bi bi-pencil-square"></i>
+      <h2>Writer metrics unavailable</h2>
+      <p>
+        The writer doesn't export proposal, approval or publication metrics yet.
+        Reader calls cannot show whether a save was verified.
+      </p>
+    </article>
+    }@else if(report();as r){
+    <div class="layout">
+      @if(view()==='overview'){
+      <div class="highlights">
+        @for(k of r.indicators;track k.name){<a class="kpi" [href]="'#'+k.view">
+          <div class="stat-title">
+            <span class="tile" [style.color]="k.line.color"
+              ><i class="bi bi-{{k.icon}}"></i></span
+            >{{k.name}}
+          </div>
+          <div class="stat-value">
+            {{k.value}} @if(k.value!=='—'){<small>{{k.unit}}</small>}
+          </div>
+          <metric-plot
+            [lines]="[k.line]"
+            [mini]="true"
+            [snapshot]="r.snapshot"
+            [title]="k.line.label"
+          /> </a
+        >}
+      </div>
+      } @if(view()==='overview'||view()==='tools'){
+      <article class="wide">
+        <div class="top">
+          <div>
+            <h2>Tool activity</h2>
+            <p>Calls per minute</p>
+          </div>
+          @if(r.total&&r.errors!=null){<span
+            class="pill"
+            [class.warn]="r.errors>0"
+            >{{fmt(100*(1-r.errors/r.total))}}% success</span
+          >}
+        </div>
+        <metric-plot
+          [lines]="r.traffic"
+          [snapshot]="r.snapshot"
+          title="Reader calls per minute by result"
+        />
+      </article>
+      <article class="narrow">
+        <div class="top">
+          <h2>Top tools</h2>
+          @if(view()==='overview'){<a href="#tools"
+            >View all <i class="bi bi-arrow-up-right"></i></a
+          >}
+        </div>
+        @let distribution=r.distribution;
+        <div class="breakdown">
+          <div class="donut" [style.background]="distribution.fill">
+            <div><strong>{{fmt(r.total)}}</strong><small>Calls</small></div>
+          </div>
+          <div class="parts">
+            @for(part of distribution.parts;track part.name){
+            <div>
+              <span class="swatch" [style.background]="part.color"></span
+              ><span [title]="part.name">{{part.name}}</span
+              ><b>{{fmt(part.share)}}%</b>
+            </div>
+            }@empty{
+            <p>{{r.total===0?'No calls in this period':'No call samples'}}</p>
+            }
+          </div>
+        </div>
+      </article>
+      } @if(view()==='overview'){
+      <article class="wide">
+        <div class="top">
+          <h2>Scrape targets</h2>
+          <span class="sub">Last {{period()}}</span>
+        </div>
+        @for(t of r.targets;track $index){
+        <div class="target">
+          <div>
+            <strong>{{t.labels['job']}}</strong
+            ><small>{{t.labels['instance']}}</small>
+          </div>
+          <div class="uptime" aria-label="Historical scrape results">
+            @for(v of t.blocks;track $index){<span
+              [class.green]="v===1"
+              [class.red]="v===0"
+            ></span
+            >}
+          </div>
+          <span class="state" [class.bad]="t.up===0"
+            ><i class="dot" [class.ok]="t.up===1"></i>{{status(t.up)}}</span
+          >
+        </div>
+        }@empty{
+        <p>No targets reported.</p>
+        }
+        <div class="keys">
+          <span>Healthy</span><span>Down</span><span>No sample</span>
+        </div>
+      </article>
+      <article class="narrow">
+        <div class="top"><h2>Service health</h2></div>
+        <a class="health" href="#vaults"
+          ><i class="bi bi-layers"></i>Vault readiness<b
+            >{{r.get('ready').length?fmt(r.vaults.filter(ready).length)+' /
+            '+r.vaults.length:'—'}}</b
+          ></a
+        >
+        <a class="health" href="#redis"
+          ><i class="bi bi-database"></i>Redis
+          <b>{{status(r.health('redis'))}}</b></a
+        >
+        <a class="health" href="#media"
+          ><i class="bi bi-collection-play"></i>Media queue<b
+            >{{fmt(r.one('queued'))}} waiting</b
+          ></a
+        >
+      </article>
+      } @if(view()==='tools'){
+      <article class="wide">
+        <h2>Response time</h2>
+        <p>95th percentile · milliseconds</p>
+        <metric-plot
+          [lines]="[r.line('latency','P95',2)]"
+          [snapshot]="r.snapshot"
+          title="P95 latency"
+        />
+      </article>
+      <article class="narrow">
+        <h2>Calls by scope</h2>
+        @for(s of r.get('scope');track $index){
+        <div class="health">
+          {{scope(s.labels['vault']!)}} <b>{{fmt(latest(s))}}</b>
+        </div>
+        }@empty{
+        <p>No scope data.</p>
+        }
+      </article>
+      <article class="full">
+        <div class="top">
+          <h2>Reader tools</h2>
+          <input
+            type="search"
+            class="form-control form-control-sm"
+            placeholder="Filter tools"
+            aria-label="Filter tools"
+            [value]="filter()"
+            (input)="filter.set($any($event.target).value)"
+          />
+        </div>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Tool</th>
+                <th>Calls</th>
+                <th>Errors</th>
+                <th>Current P95 (ms)</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for(t of filtered();track t.name){
+              <tr>
+                <td>{{t.name}}</td>
+                <td>{{fmt(t.calls)}}</td>
+                <td>{{fmt(t.errors)}}</td>
+                <td>{{fmt(t.ms)}}</td>
+              </tr>
+              }@empty{
+              <tr>
+                <td colspan="4">No matching tools</td>
+              </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </article>
+      } @if(view()==='vaults'){
+      <article class="full">
+        <h2>Indexed pages</h2>
+        <p>
+          Vault numbers follow the reader's sorted vault list and may change
+          over time.
+        </p>
+        <metric-plot
+          [lines]="r.pageLines"
+          [snapshot]="r.snapshot"
+          title="Pages by vault"
+        />
+      </article>
+      <article class="full">
+        <h2>Vault status</h2>
+        <div class="table-responsive">
+          <table class="table">
+            <thead>
+              <tr>
+                <th>Vault</th>
+                <th>Ready</th>
+                <th>Sync</th>
+                <th>Pages</th>
+                <th>Files</th>
+                <th>Index</th>
+                <th>Last scan</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for(v of r.vaults;track $index){
+              <tr>
+                <td [title]="v.instance">{{v.name}}</td>
+                <td>{{status(v.ready)}}</td>
+                <td>{{v.sync}}</td>
+                <td>{{fmt(v.pages)}}</td>
+                <td>{{fmt(v.files)}}</td>
+                <td>{{v.stale===1?'Stale':v.stale===0?'Current':'—'}}</td>
+                <td>{{v.age}}</td>
+              </tr>
+              }@empty{
+              <tr>
+                <td colspan="7">No vault samples</td>
+              </tr>
+              }
+            </tbody>
+          </table>
+        </div>
+      </article>
+      } @if(view()==='media'){
+      <article class="half">
+        <h2>Job throughput</h2>
+        <p>Jobs per minute · finished jobs include failures</p>
+        <metric-plot
+          [lines]="[r.line('completed','Finished',1),r.line('failures','Failed',4)]"
+          [snapshot]="r.snapshot"
+          title="Media jobs per minute"
+        />
+      </article>
+      <article class="half">
+        <h2>Worker load</h2>
+        <p>Concurrent jobs</p>
+        <metric-plot
+          [lines]="[r.line('queued','Queued'),r.line('running','Running',3)]"
+          [snapshot]="r.snapshot"
+          title="Media worker load"
+        />
+      </article>
+      <article class="full">
+        <h2>Media totals · {{period()}}</h2>
+        <div class="summary-grid">
+          @for(item of mediaTotals;track item[0]){
+          <div>{{item[1]}}<b>{{fmt(r.one('total_'+item[0]))}}</b></div>
+          }
+        </div>
+      </article>
+      <article class="half">
+        <h2>Image analysis</h2>
+        <p>Reader activity per minute</p>
+        <metric-plot
+          [lines]="[r.line('image_provider_attempts','Attempts'),r.line('image_provider_errors','Errors',4),r.line('image_cache_hits','Cache hits',1)]"
+          [snapshot]="r.snapshot"
+          title="Reader image analysis"
+        />
+      </article>
+      <article class="half">
+        <h2>Video analysis</h2>
+        <p>Reader activity per minute</p>
+        <metric-plot
+          [lines]="[r.line('video_analysis_provider_attempts','Attempts'),r.line('video_provider_attempts','Metadata',2),r.line('video_analysis_cache_hits','Cache hits',1)]"
+          [snapshot]="r.snapshot"
+          title="Reader video activity"
+        />
+      </article>
+      } @if(view()==='media'||view()==='vaults'){ @for(key of
+      ['images','videos'];track key){
+      <article class="half">
+        <h2>{{key==='images'?'Image embeds':'Distinct videos'}}</h2>
+        <p>Current analysis state across all vaults</p>
+        @for(s of r.states(key);track s.name){
+        <div class="barrow">
+          <span>{{s.name}}</span>
+          <div class="progress">
+            <div
+              class="progress-bar"
+              [attr.data-state]="s.name"
+              [style.width.%]="s.percent"
+            ></div>
+          </div>
+          <b>{{fmt(s.count)}}</b>
+        </div>
+        }@empty{
+        <p>No analysis samples</p>
+        } @if(key==='images'&&view()==='vaults'){
+        <p>Permanent failures · {{fmt(r.one('permanent'))}}</p>
+        }
+      </article>
+      } @if(view()==='media'){
+      <article class="full">
+        <h2>Provider costs</h2>
+        <p>
+          Unavailable until the media service reports provider, model and
+          billable usage. Video token counts alone cannot establish spend.
+        </p>
+      </article>
+      } } @if(view()==='redis'){
+      <article class="full">
+        <h2>Redis status</h2>
+        <div class="summary-grid">
+          <div>Connection<b>{{status(r.health('redis'))}}</b></div>
+          <div>AOF writes<b>{{status(r.health('aof'))}}</b></div>
+          <div>Keys<b>{{fmt(r.one('keys'))}}</b></div>
+          <div>Clients<b>{{fmt(r.one('clients'))}}</b></div>
+          <div>Evictions · {{period()}}<b>{{fmt(r.one('evictions'))}}</b></div>
+        </div>
+      </article>
+      <article class="half">
+        <h2>Memory</h2>
+        <p>
+          MiB used · Limit
+          {{r.one('limit')===0?'unlimited':fmt(r.one('limit'))+' MiB'}}
+        </p>
+        <metric-plot
+          [lines]="[r.line('memory','Allocated',3)]"
+          [snapshot]="r.snapshot"
+          title="Redis memory"
+        />
+      </article>
+      <article class="half">
+        <h2>Key lookups</h2>
+        <p>Lookups per second</p>
+        <metric-plot
+          [lines]="[r.line('hits','Hits',1),r.line('misses','Misses',2)]"
+          [snapshot]="r.snapshot"
+          title="Keyspace hits and misses"
+        />
+      </article>
+      <article class="half">
+        <h2>Command rate</h2>
+        <p>Commands per second</p>
+        <metric-plot
+          [lines]="[r.line('commands','Commands')]"
+          [snapshot]="r.snapshot"
+          title="Commands per second"
+        />
+      </article>
+      <article class="half">
+        <h2>Stored keys</h2>
+        <p>All keys including reservations</p>
+        <metric-plot
+          [lines]="[r.line('keys','Keys',1)]"
+          [snapshot]="r.snapshot"
+          title="Redis keys"
+        />
+      </article>
+      }
+    </div>
+    <footer>
+      Times shown in your local time zone. Counter totals are estimates over the
+      selected period.
+    </footer>
+    }@else if(loading()){
+    <div class="loading" role="status">
+      <span class="spinner-border spinner-border-sm"></span> Loading metrics…
+    </div>
+    }
+  </section>
+</main>

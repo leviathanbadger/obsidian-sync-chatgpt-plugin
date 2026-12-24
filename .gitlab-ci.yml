@@ -25,6 +25,17 @@ workflow:
 
 stages: [verify, smoke]
 
+dashboard:
+  stage: verify
+  image: node:22-bookworm-slim
+  interruptible: true
+  script:
+    - cd apps/dashboard
+    - npm install --global pnpm@10.9.0
+    - pnpm install --frozen-lockfile
+    - pnpm build
+    - pnpm test
+
 .rust:
   stage: verify
   image: rust:1.100.1-slim-bookworm

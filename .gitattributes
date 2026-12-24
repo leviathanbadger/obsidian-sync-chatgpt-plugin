@@ -1,5 +1,6 @@
 * text=auto
 /apps/**/*.rs text eol=lf
+/apps/dashboard/** text eol=lf
 /apps/**/Cargo.toml text eol=lf
 /crates/**/*.rs text eol=lf
 /crates/**/Cargo.toml text eol=lf

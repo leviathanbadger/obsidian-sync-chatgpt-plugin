@@ -1,0 +1,8 @@
+*
+!package.json
+!pnpm-lock.yaml
+!angular.json
+!tsconfig*.json
+!*.ts
+!src/
+!src/**

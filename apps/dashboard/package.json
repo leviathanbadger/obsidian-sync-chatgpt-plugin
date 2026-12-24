@@ -1,0 +1,38 @@
+{
+  "name": "monitoring-dashboard",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.9.0",
+  "scripts": {
+    "build": "tsc --noEmit -p tsconfig.server.json && ng build",
+    "start": "node --experimental-strip-types server.ts",
+    "test": "node --experimental-strip-types --test tests/server.test.mjs",
+    "test:browser": "node --experimental-strip-types tests/browser.mjs"
+  },
+  "dependencies": {
+    "@angular/common": "21.2.28",
+    "@angular/core": "21.2.28",
+    "@angular/platform-browser": "21.2.28",
+    "@fontsource-variable/inter": "^5.2.8",
+    "bootstrap": "^5.3.8",
+    "bootstrap-icons": "^1.13.1",
+    "chart.js": "^4.5.1",
+    "rxjs": "^7.8.2",
+    "tslib": "^2.8.1"
+  },
+  "devDependencies": {
+    "@angular/build": "21.2.34",
+    "@angular/cli": "21.2.34",
+    "@angular/compiler": "21.2.28",
+    "@angular/compiler-cli": "21.2.28",
+    "@types/node": "^22.14.0",
+    "playwright-core": "1.55.0",
+    "prettier": "^3.7.0",
+    "typescript": "~5.9.3"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}
