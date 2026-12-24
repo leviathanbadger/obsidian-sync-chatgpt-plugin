@@ -167,7 +167,7 @@ impl Config {
             history_retention_days: self.approval.history_retention_days,
             refresh_interval_seconds: self.approval.refresh_interval_seconds,
             restrictions: vec![
-                "One existing Markdown destination per batch. No file creation, rename or deletion.",
+                "Up to eight existing Markdown destinations per proposal. Pin one revision per path. Read-only sources cannot be edited. No file creation, rename or deletion.",
                 "Use preview_edits for task, section, block, list and frontmatter operations. Only frontmatter tags are editable.",
                 "Protected regions, code, templates and HTML are off limits. Remote image embeds require allow_remote_images.",
                 "Insert up to eight distinct existing vault PNG, JPEG, GIF or WebP files by exact root or note-relative path, or base64 image data URIs up to 16 KiB. Use ![[path.png]] or ![alt](path.png).",

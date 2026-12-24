@@ -320,6 +320,18 @@ fn tunnel_planner_excludes_recovery_and_superseding_tools() {
 fn patch_discovery_tracks_permissions_and_previews_conditional_decisions() {
     let (_dir, mut cfg) = fixture();
     let advertised = |cfg: &Config, expected: bool| {
+        let policy = cfg
+            .edit_policy(PolicyQuery {
+                vault: cfg.vault.clone(),
+                path: None,
+            })
+            .unwrap();
+        assert!(
+            policy
+                .restrictions
+                .iter()
+                .any(|line| line.contains("eight existing Markdown destinations"))
+        );
         let router = cfg.exposed_tools();
         for tool in ["preview_edits", "check_edit_conflicts"] {
             let tool = router.get(tool).unwrap();

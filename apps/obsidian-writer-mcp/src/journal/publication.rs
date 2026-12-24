@@ -118,10 +118,18 @@ impl Config {
                 )?)?);
             }
         }
-        let mut saved = ready
-            .into_iter()
-            .map(|item| self.save_local(item, sync))
-            .collect::<Result<Vec<_>>>()?;
+        let mut saved = Vec::with_capacity(ready.len());
+        for item in ready {
+            match self.save_local(item, sync) {
+                Ok(record) => saved.push(record),
+                Err(reason) => {
+                    // No upload was attempted. Previously staged proposals
+                    // cannot be left waiting for proofs that will never arrive.
+                    self.abort_staging(&mut saved)?;
+                    return Err(reason);
+                }
+            }
+        }
 
         // Sync uploads the entire replica. Never run it after a staging error
         // or on a changed local file. Recovery must not retry the group.
@@ -132,7 +140,12 @@ impl Config {
                 })
             })
         };
-        if sync && saved.iter().all(matches) && execute(Phase::Publish).is_ok() {
+        if sync && !saved.iter().all(matches) {
+            self.abort_staging(&mut saved)?;
+            return Err("Destination changed before upload. Check the journal");
+        }
+        // Never roll back once the first possible remote mutation has started.
+        if sync && execute(Phase::Publish).is_ok() {
             let since = now()?;
             for record in &mut saved {
                 if matches(record) {
@@ -151,6 +164,21 @@ impl Config {
             eprintln!("Queue reassessment deferred until the next refresh");
         }
         Ok(saved.into_iter().next().map(Record::output))
+    }
+
+    fn abort_staging(&self, saved: &mut [Record]) -> Result<()> {
+        let mut result = Ok(());
+        for record in saved.iter_mut().rev() {
+            record.local_pending = true;
+            record.receipt.status = Status::RecoveryRequired;
+            record.receipt.transfer = None;
+            // Recovery must know it is safe to restore this group if we
+            // crash partway through. Leave unknown bytes for the operator.
+            if let Err(reason) = self.save(record).and_then(|_| self.rollback_local(record)) {
+                result = Err(reason);
+            }
+        }
+        result
     }
 
     fn prepare_save(&self, mut record: Record) -> Result<Option<Prepared>> {

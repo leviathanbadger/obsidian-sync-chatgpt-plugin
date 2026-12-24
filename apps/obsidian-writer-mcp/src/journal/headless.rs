@@ -503,6 +503,39 @@ mod tests {
     }
 
     #[test]
+    fn failure_staging_a_later_proposal_restores_prior_files_without_upload() {
+        let (_base, cfg) = automatic_fixture();
+        let first = submit(&cfg, proposal(&cfg, "List.md", "first"));
+        let second = submit(&cfg, proposal(&cfg, "Other.md", "second"));
+        let original = cfg.revision("List.md").unwrap();
+        let other = cfg.lookup(&second).unwrap();
+        let backup = other.backup(&cfg).unwrap();
+        std::fs::write(&backup, "preserve").unwrap();
+        let mut calls = vec![];
+        assert_eq!(
+            cfg.pump(false, true, |phase| {
+                calls.push(phase);
+                Ok(())
+            }),
+            Err("Check existing backup")
+        );
+        assert_eq!(calls, [Phase::Pull]);
+        assert_eq!(cfg.revision("List.md").unwrap(), original);
+        assert_eq!(std::fs::read_to_string(&backup).unwrap(), "preserve");
+        let r = cfg.status(&first).unwrap();
+        assert_eq!(r.status, Status::OriginalIntact);
+        assert!(r.transfer.is_none());
+        cfg.recover().unwrap();
+        // The unrelated, unrecognized backup still needs operator attention.
+        assert_eq!(
+            cfg.status(&second).unwrap().status,
+            Status::RecoveryRequired
+        );
+        assert_eq!(cfg.status(&first).unwrap().status, Status::OriginalIntact);
+        assert!(cfg.check_pending().is_err());
+    }
+
+    #[test]
     fn failed_or_partially_diverged_upload_never_retries_the_group() {
         for diverged in [false, true] {
             let (_base, cfg) = automatic_fixture();
