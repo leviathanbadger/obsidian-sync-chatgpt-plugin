@@ -48,6 +48,12 @@ fn write(path: &Path, data: &[u8]) -> io::Result<()> {
     f.write_all(data)?;
     f.as_file().sync_all()?;
     f.persist(path)?;
+    sync_queue(path.parent().unwrap())
+}
+
+fn sync_queue(_dir: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    fs::File::open(_dir)?.sync_all()?;
     Ok(())
 }
 
@@ -60,8 +66,11 @@ impl Queue {
             state: Default::default(),
             wake: Condvar::new(),
         };
-        for f in fs::read_dir(&q.dir)? {
-            let path = f?.path();
+        // A crash can leave both sides of a state transition on disk. Process
+        // each ID once, in durable state order, regardless of directory order.
+        let mut entries = BTreeMap::<String, std::collections::BTreeSet<&str>>::new();
+        for entry in fs::read_dir(&q.dir)? {
+            let path = entry?.path();
             let Some(id) = path
                 .file_stem()
                 .and_then(|s| s.to_str())
@@ -69,9 +78,33 @@ impl Queue {
             else {
                 continue;
             };
-            let Some(ext) = path.extension().and_then(|s| s.to_str()) else {
-                continue;
+            let phase = match path.extension().and_then(|s| s.to_str()) {
+                Some("pending") => "pending",
+                Some("running") => "running",
+                Some("done") => "done",
+                _ => continue,
             };
+            entries.entry(id.to_owned()).or_default().insert(phase);
+        }
+        for (id, phases) in entries {
+            let id = id.as_str();
+            let done = phases.contains("done");
+            let running = phases.contains("running");
+            if (done || running) && phases.contains("pending") {
+                fs::remove_file(q.file(id, "pending"))?;
+            }
+            if done && running {
+                fs::remove_file(q.file(id, "running"))?;
+            }
+            let ext = if done {
+                "done"
+            } else if running {
+                "running"
+            } else {
+                "pending"
+            };
+            let path = q.file(id, ext);
+            let mut updated = Instant::now();
             let mut priority = Priority::Normal;
             let mut digest = [0; 32];
             let mut job = Job {
@@ -81,11 +114,16 @@ impl Queue {
             };
             match ext {
                 "done" => {
-                    if path.metadata()?.modified()?.elapsed().unwrap_or_default() >= TTL {
+                    let age = path.metadata()?.modified()?.elapsed().unwrap_or_default();
+                    if age >= TTL {
                         fs::remove_file(path)?;
                         continue;
                     }
+                    updated = updated.checked_sub(age).unwrap_or(updated);
                     job = serde_json::from_slice(&fs::read(&path)?)?;
+                    if job.id != id || job.result.is_none() {
+                        return Err(io::Error::other("Invalid completed job"));
+                    }
                 }
                 "pending" | "running" => {
                     let bytes = fs::read(&path)?;
@@ -94,13 +132,9 @@ impl Queue {
                     priority = std::mem::take(&mut r.priority);
                     digest = Sha256::digest(serde_json::to_vec(&(&rev, op, &r))?).into();
                     if ext == "running" || rev != q.version || !engine::valid(op, &r) {
-                        if !q.file(id, "done").exists() {
-                            job.status = "failed".into();
-                            job.result = Some(Report::error("interrupted"));
-                            write(&q.file(id, "done"), &serde_json::to_vec(&job)?)?;
-                        } else {
-                            job = serde_json::from_slice(&fs::read(q.file(id, "done"))?)?;
-                        }
+                        job.status = "failed".into();
+                        job.result = Some(Report::error("interrupted"));
+                        write(&q.file(id, "done"), &serde_json::to_vec(&job)?)?;
                         fs::remove_file(&path)?;
                     }
                 }
@@ -110,12 +144,13 @@ impl Queue {
                 id.into(),
                 Entry {
                     digest,
-                    updated: Instant::now(),
+                    updated,
                     priority,
                     tx: watch::channel(job).0,
                 },
             );
         }
+        q.cleanup(&mut q.state.lock().unwrap());
         Ok(Arc::new(q))
     }
 
@@ -208,11 +243,13 @@ impl Queue {
             return Some(entry.tx.borrow().clone());
         }
         fs::remove_file(self.file(id, "pending")).ok()?;
+        sync_queue(&self.dir).ok()?;
         let job = Job {
             id: id.into(),
             status: "cancelled".into(),
             result: Some(Report::error("cancelled")),
         };
+        entry.updated = Instant::now();
         entry.tx.send_replace(job.clone());
         Some(job)
     }
@@ -246,6 +283,7 @@ impl Queue {
             let running = self.file(&id, "running");
             let mut run = || -> io::Result<Report> {
                 fs::rename(self.file(&id, "pending"), &running)?;
+                sync_queue(&self.dir)?;
                 let (_, op, r): (String, Operation, Request) =
                     serde_json::from_slice(&fs::read(&running)?)?;
                 Ok(match engines.get_mut(&r.profile) {
@@ -318,6 +356,36 @@ mod tests {
             input: media_client::Input::Text { text: text.into() },
         }
     }
+    #[test]
+    fn restart_keeps_the_most_advanced_state_and_original_expiration() {
+        let dir = tempfile::tempdir().unwrap();
+        let open = || Queue::open(dir.path().into(), "v1".into()).unwrap();
+        let q = open();
+        let rx = q
+            .submit(Operation::Moderate, item("test", Priority::Normal))
+            .unwrap()
+            .unwrap();
+        let id = rx.borrow().id.clone();
+        let done = q.file(&id, "done");
+        let mut job = rx.borrow().clone();
+        job.status = "ready".into();
+        job.result = Some(Report::default());
+        write(&done, &serde_json::to_vec(&job).unwrap()).unwrap();
+        fs::write(q.file(&id, "running"), b"partial").unwrap();
+        let modified = std::time::SystemTime::now() - Duration::from_secs(800);
+        fs::File::options()
+            .write(true)
+            .open(&done)
+            .unwrap()
+            .set_modified(modified)
+            .unwrap();
+        let next = open();
+        assert_eq!(next.get(&id).unwrap().borrow().status, "ready");
+        assert!(!q.file(&id, "pending").exists());
+        assert!(!q.file(&id, "running").exists());
+        assert!(next.state.lock().unwrap().jobs[&id].updated.elapsed() >= Duration::from_secs(790));
+    }
+
     #[test]
     fn promotion_cancellation_and_restart() {
         let dir = tempfile::tempdir().unwrap();
