@@ -90,7 +90,7 @@ pub(crate) fn shareable(url: &Url, private_hosts: &BTreeSet<String>) -> bool {
     }
 }
 
-fn valid_name(name: &str, pinned: bool) -> bool {
+pub(super) fn valid_name(name: &str, pinned: bool) -> bool {
     name.len() <= 253
         && name.split('.').all(|label| {
             (1..=63).contains(&label.len())

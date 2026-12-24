@@ -8,7 +8,7 @@ mod source;
 pub use obsidian_raster::ImageMetadata;
 pub use openai::{Analyzer, Moderator, Settings};
 pub use preview::Preview;
-pub use remote::{RemoteImages, RemoteOrigin, ReviewFetcher};
+pub use remote::{RemoteImages, RemoteOrigin, ReviewFetcher, fetch_attachment};
 pub use source::{Catalog, Picture, Source};
 
 /// Cumulative work for one vault, separate from the current set of embeds.

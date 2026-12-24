@@ -1,4 +1,6 @@
-//! Explicit, per-vault fetches for note embeds. No arbitrary URL tool.
+//! Separate origin policies for vault embeds and explicit public image staging.
+mod staging;
+pub use staging::fetch_attachment;
 mod cache;
 mod policy;
 pub use policy::RemoteOrigin;
@@ -127,10 +129,14 @@ impl ReviewFetcher {
 }
 
 fn verified_download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
+    fetch(url, pin, false)
+}
+
+fn fetch(url: Url, pin: Option<IpAddr>, staging: bool) -> Result<Picture, Failure> {
     let runtime = Handle::try_current().map_err(|_| Failure::Network)?;
     let _quiet = tracing::subscriber::set_default(tracing::subscriber::NoSubscriber::default());
     let picture = runtime.block_on(async {
-        tokio::time::timeout(Duration::from_secs(12), download(url, pin))
+        tokio::time::timeout(Duration::from_secs(12), download(url, pin, staging))
             .await
             .map_err(|_| Failure::Timeout)?
     })?;
@@ -138,7 +144,7 @@ fn verified_download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> 
     Ok(picture)
 }
 
-async fn download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
+async fn download(url: Url, pin: Option<IpAddr>, staging: bool) -> Result<Picture, Failure> {
     let addresses = policy::resolve(&url, pin).await?;
     let host = url.host_str().ok_or(Failure::Denied)?;
     // A fresh client avoids stale pooled sockets and implicit second lookups.
@@ -188,10 +194,13 @@ async fn download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if !matches!(
-        mime.as_str(),
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-    ) {
+    let binary = staging && mime == "application/octet-stream";
+    if !binary
+        && !matches!(
+            mime.as_str(),
+            "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+        )
+    {
         return Err(Failure::Invalid);
     }
     let mut bytes = Vec::new();
@@ -201,5 +210,10 @@ async fn download(url: Url, pin: Option<IpAddr>) -> Result<Picture, Failure> {
         }
         bytes.extend_from_slice(&chunk);
     }
-    Picture::checked(&mime, bytes).ok_or(Failure::Invalid)
+    if binary {
+        Picture::from_bytes(bytes)
+    } else {
+        Picture::checked(&mime, bytes)
+    }
+    .ok_or(Failure::Invalid)
 }
