@@ -172,6 +172,64 @@
   font-size: var(--font-ui-small);
   margin: 4px 0;
 }
+.vc-inbox .vc-requests {
+  transition: opacity 120ms ease;
+}
+.vc-inbox .vc-refreshing {
+  opacity: 0.5;
+}
+.vc-inbox .vc-approve-all {
+  position: relative;
+  overflow: hidden;
+  border-radius: var(--button-radius);
+}
+.vc-inbox .vc-approve-all button:disabled {
+  pointer-events: none;
+  opacity: 0.55;
+}
+.vc-inbox .vc-approve-all button:enabled {
+  background: var(--interactive-accent);
+  color: var(--text-on-accent);
+}
+.vc-inbox .vc-arming::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 0;
+  height: 3px;
+  background: var(--interactive-accent);
+  pointer-events: none;
+  transform-origin: left;
+  animation: vc-arm 3s linear forwards;
+}
+@keyframes vc-arm {
+  from {
+    transform: scaleX(0);
+  }
+  to {
+    transform: scaleX(1);
+  }
+}
+.vc-inbox button.vc-progress:disabled {
+  color: var(--text-accent);
+  opacity: 1;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .vc-inbox .vc-progress::before {
+    content: "";
+    width: 0.8em;
+    height: 0.8em;
+    border: 2px solid currentColor;
+    border-right-color: transparent;
+    border-radius: 50%;
+    margin-right: 6px;
+    animation: vc-spin 900ms linear infinite;
+  }
+}
+@keyframes vc-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
 .vc-inbox .vc-caution,
 .vc-inbox .vc-result {
   padding: 8px 12px;

@@ -327,9 +327,14 @@ async function reviewFixture(t) {
       if (this === el) buttons.clear();
     },
     addClass() {},
+    setAttribute(name, value) {
+      this[name] = value;
+    },
     show() {},
     hide() {},
-    toggleClass() {},
+    toggleClass(name, on) {
+      this[name] = on;
+    },
     setText(value) {
       text.push(value);
     },
@@ -732,4 +737,334 @@ test("A publication racing the click returns to review and never retries approva
   assert.ok(buttons.has("Accept warning and publish"));
   await owner.poll();
   assert.equal(calls, 1);
+});
+
+async function queueFixture(t) {
+  const f = await reviewFixture(t);
+  const { owner, author, receipt, tick, elements } = f;
+  const rows = ["first", "second"].map((proposal_id) => ({
+    ...row,
+    proposal_id,
+  }));
+  const timers = new Map();
+  let blur;
+  window.addEventListener = (name, fn) => {
+    if (name === "blur") blur = fn;
+  };
+  window.removeEventListener = (name, fn) => {
+    if (name === "blur" && fn === blur) blur = undefined;
+  };
+  window.setTimeout = (fn, delay) => {
+    timers.set(fn, delay);
+    return fn;
+  };
+  window.clearTimeout = (fn) => timers.delete(fn);
+  function fire(delay) {
+    assert.deepEqual([...timers.values()], [delay]);
+    const [fn] = timers.keys();
+    timers.delete(fn);
+    fn();
+  }
+  author.list = async () => [...rows];
+  author.inspect = async (proposal_id) => ({
+    path: row.path,
+    media_warning: false,
+    receipt: {
+      ...receipt,
+      proposal_id,
+      screening: { checked: 1, unavailable: false, categories: [] },
+    },
+  });
+  const bulk = () =>
+    elements.findLast(
+      (e) => e.tag === "button" && e.text.startsWith("Approve all"),
+    );
+  function approveAll() {
+    const button = bulk();
+    button.parent.onmouseenter();
+    fire(3000);
+    button.onclick();
+  }
+  owner.open();
+  await tick();
+  return { ...f, rows, timers, fire, blur: () => blur(), bulk, approveAll };
+}
+
+test("A slow approval releases the list immediately and never interrupts the next review", async (t) => {
+  const { author, owner, buttons, elements, tick, rows } =
+    await queueFixture(t);
+  let finish;
+  author.decide = () =>
+    new Promise((resolve) => {
+      finish = resolve;
+    });
+  buttons.get("Review")();
+  await tick();
+  const confirm = buttons.get("Approve and publish");
+  confirm();
+  confirm();
+  assert.ok(elements.findLast((e) => e.text === "Approving…").disabled);
+  assert.ok(buttons.has("Review"));
+  buttons.get("Review")();
+  await tick();
+  const next = buttons.get("Approve and publish");
+  assert.ok(next && next !== confirm);
+  rows.pop();
+  finish({ message: "Published", completed: true });
+  await tick();
+  assert.equal(buttons.get("Approve and publish"), next);
+  assert.equal(owner.busy, false);
+});
+
+test("Individual decisions can queue while publishing and are sent once in order", async (t) => {
+  const { author, buttons, elements, tick, owner, rows } =
+    await queueFixture(t);
+  let finish;
+  const sent = [];
+  author.decide = async (r, decision) => {
+    sent.push([r.proposal_id, decision]);
+    if (sent.length === 1)
+      await new Promise((resolve) => {
+        finish = resolve;
+      });
+    rows.pop();
+    return { message: "Done", completed: true };
+  };
+  for (const label of ["Approve and publish", "Deny"]) {
+    buttons.get("Review")();
+    await tick();
+    buttons.get(label)();
+    await tick();
+  }
+  assert.deepEqual(sent, [["second", "approve"]]);
+  assert.ok(elements.findLast((e) => e.text === "Queued…").disabled);
+  finish();
+  await tick();
+  assert.deepEqual(sent, [
+    ["second", "approve"],
+    ["first", "deny"],
+  ]);
+  assert.equal(owner.dialog, undefined);
+});
+
+test("Refresh leaves cards in place, disables stale clicks and disarms bulk actions", async (t) => {
+  const { author, buttons, elements, bulk, fire, tick, timers, decisions } =
+    await queueFixture(t);
+  const list = () => elements.findLast((e) => e.cls === "vc-requests");
+  const before = list();
+  const button = bulk();
+  button.parent.onmouseenter();
+  fire(3000);
+  assert.equal(button.disabled, false);
+  let fail;
+  author.list = () =>
+    new Promise((_, reject) => {
+      fail = reject;
+    });
+  buttons.get("Refresh")();
+  assert.equal(list(), before);
+  assert.ok(before.inert && before["vc-refreshing"]);
+  assert.equal(before["aria-busy"], "true");
+  assert.ok(button.disabled);
+  assert.equal(timers.size, 0);
+  buttons.get("Review")();
+  fail(new Error("Unavailable"));
+  await tick();
+  assert.ok(list().inert);
+  assert.ok(buttons.has("Review"));
+  assert.deepEqual(decisions, []);
+});
+
+test("Approve all needs uninterrupted hover and an explicit click on the same queue", async (t) => {
+  const { owner, author, rows, timers, fire, blur, bulk, decisions, tick } =
+    await queueFixture(t);
+  const before = bulk();
+  assert.ok(before.disabled);
+  before.onclick();
+  before.parent.onmouseenter();
+  before.parent.onmouseleave();
+  assert.equal(timers.size, 0);
+  before.parent.onmouseenter();
+  fire(3000);
+  blur();
+  assert.ok(before.disabled);
+  before.parent.onmouseenter();
+  fire(3000);
+  before.parent.onmouseleave();
+  assert.ok(before.disabled);
+  before.parent.onmouseenter();
+  fire(3000);
+  const stale = before.onclick;
+  rows.push(
+    { ...row, proposal_id: "warning", media_warning: true },
+    { ...row, proposal_id: "conflict", status: "conflicted" },
+  );
+  await owner.poll();
+  stale();
+  await tick();
+  assert.deepEqual(decisions, []);
+  const button = bulk();
+  assert.equal(button.text, "Approve all (2)");
+  button.parent.onmouseenter();
+  fire(3000);
+  assert.deepEqual(decisions, []);
+  const click = button.onclick;
+  click();
+  click();
+  rows.push({ ...row, proposal_id: "later" });
+  await tick();
+  assert.deepEqual(
+    decisions.map(([r]) => r.proposal_id),
+    ["first", "second"],
+  );
+  assert.ok(owner.dialog);
+  author.list = async () => rows.slice(2);
+  await owner.poll();
+  bulk().parent.onmouseenter();
+  owner.dialog.close();
+  assert.equal(timers.size, 0);
+});
+
+test("Bulk approval stops at a changed version, warning, local mismatch or blocked publication", async (t) => {
+  for (const reason of ["version", "warning", "revision", "recovery", "path"]) {
+    await t.test(reason, async (t) => {
+      const { author, tick, decisions, approveAll, owner } =
+        await queueFixture(t);
+      const inspect = author.inspect;
+      author.inspect = async (id) => {
+        const data = await inspect(id);
+        if (reason === "version") data.receipt.preview_version++;
+        if (reason === "warning") data.media_warning = true;
+        if (reason === "revision")
+          data.receipt.preview.before_revision = "changed";
+        if (reason === "recovery")
+          data.publication_blocker = "recovery_required";
+        if (reason === "path") data.path = "Elsewhere.md";
+        return data;
+      };
+      approveAll();
+      await tick();
+      assert.deepEqual(decisions, []);
+      assert.ok(
+        owner.last.message.includes("Remaining decisions were not sent"),
+      );
+      assert.equal(owner.busy, false);
+    });
+  }
+});
+
+test("Bulk approval waits for verification and stops on unknown outcome without resending", async (t) => {
+  const { author, tick, approveAll, fire, timers, owner } =
+    await queueFixture(t);
+  let pending = true;
+  const inspect = author.inspect;
+  author.inspect = async (id) => ({
+    ...(await inspect(id)),
+    publication_blocker: pending ? "sync_pending" : undefined,
+  });
+  let sent = 0;
+  author.decide = async () => {
+    sent++;
+    throw new Error("Unknown outcome");
+  };
+  approveAll();
+  await tick();
+  assert.equal(sent, 0);
+  pending = false;
+  fire(2000);
+  await tick();
+  assert.equal(sent, 1);
+  assert.equal(timers.size, 0);
+  assert.match(owner.last.message, /Unknown outcome/);
+  assert.ok(owner.dialog);
+});
+
+test("A busy writer can delay inspection without repeating the decision or reopening a closed preview", async (t) => {
+  const { buttons, author, tick, fire, owner } = await queueFixture(t);
+  let finish;
+  let submissions = 0;
+  author.decide = async () => {
+    submissions++;
+    return new Promise((resolve) => {
+      finish = resolve;
+    });
+  };
+  buttons.get("Review")();
+  await tick();
+  buttons.get("Approve and publish")();
+  const inspect = author.inspect;
+  let attempts = 0;
+  author.inspect = async (id) => {
+    attempts++;
+    if (attempts !== 2) throw new Error("Busy");
+    return inspect(id);
+  };
+  buttons.get("Review")();
+  await tick();
+  fire(1500);
+  await tick();
+  assert.ok(buttons.has("Deny"));
+  buttons.get("← All requests")();
+  buttons.get("Review")();
+  await tick();
+  buttons.get("← All requests")();
+  fire(1500);
+  await tick();
+  assert.equal(attempts, 3);
+  assert.ok(buttons.has("Review"));
+  assert.equal(submissions, 1);
+  finish({ completed: true, message: "Published" });
+  await tick();
+  assert.equal(owner.busy, false);
+});
+
+test("Approve all checks every destination and sends the complete reviewed path list", async (t) => {
+  const { owner, rows, tick, author, approveAll, receipt } =
+    await queueFixture(t);
+  const paths = [row.path, "Sibling.md"];
+  rows[0].paths = paths;
+  rows[1].media_warning = true;
+  await owner.poll();
+  const inspect = author.inspect;
+  author.inspect = async (id) => {
+    const data = await inspect(id);
+    data.receipt.additional_files = [
+      { ...receipt, path: paths[1], screening: data.receipt.screening },
+    ];
+    return data;
+  };
+  const sent = [];
+  author.decide = async (r, d, reviewed) => {
+    sent.push([r.proposal_id, d, reviewed]);
+    return { message: "Published", completed: true };
+  };
+  approveAll();
+  await tick();
+  assert.deepEqual(sent, []);
+  assert.match(owner.last.message, /Cannot verify/);
+  const vault = owner.app.vault;
+  const first = vault.getFileByPath(paths[0]);
+  const sibling = { ...first, path: paths[1] };
+  vault.getFileByPath = (path) => (path === paths[0] ? first : sibling);
+  approveAll();
+  await tick();
+  assert.deepEqual(sent, [["first", "approve", paths]]);
+});
+
+test("Disabling approvals while a batch is checking the current preview stops unsent decisions", async (t) => {
+  const { owner, tick, author, approveAll, decisions } = await queueFixture(t);
+  const inspect = author.inspect;
+  let resume;
+  author.inspect = async (id) => {
+    await new Promise((resolve) => {
+      resume = resolve;
+    });
+    return inspect(id);
+  };
+  approveAll();
+  await tick();
+  owner.close();
+  resume();
+  await tick();
+  assert.deepEqual(decisions, []);
 });

@@ -1,7 +1,7 @@
 {
   "id": "vault-companion",
   "name": "Vault Companion",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "minAppVersion": "1.15.1",
   "author": "Vault Companion contributors",
   "description": "Review comments and media from a local MCP reader and approve queued Sync edits on Windows.",

@@ -25,7 +25,7 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
 
 ## Review queued edits on Windows
 
-Vault Companion 0.5.0 includes an optional approval inbox. Upgrade the
+Vault Companion 0.6.0 includes an optional approval inbox. Upgrade the
 [Headless author](../docs/headless-writer.md#configure-one-vault) first.
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
@@ -42,6 +42,21 @@ the planner available to the private tunnel when deployed.
    edits**. The count covers requests awaiting a person and conflicts.
    Automatic submissions that already have approval are excluded. Media
    warnings still require a decision in automatic mode.
+
+   Refresh keeps the current list visible at half opacity. If the refresh
+   fails, those rows stay disabled until the next successful refresh.
+   With multiple requests, deciding one returns you to the list immediately.
+   You can open another review while the first decision finishes. **Approving**,
+   **Denying** and **Queued** rows cannot be submitted again.
+
+   **Approve all** publishes the number of eligible requests shown on the
+   button, even in approval simulation mode. Hover continuously for three
+   seconds, then click. Moving away, losing window focus or refreshing
+   resets the timer. Warnings and conflicts still require individual review.
+   New requests aren't included. The plugin checks the listed version, paths,
+   warnings and local revisions before each approval. Each request publishes
+   separately. If a check fails or a decision is uncertain, the remaining
+   decisions stay unsent. Earlier saves remain in effect.
 3. A single new request opens directly. For multiple requests choose
    **Review**. Check each destination, the version and warnings. **Approval policy**
    shows one reason for manual review. Expand it for all matching rules,
@@ -82,7 +97,8 @@ the planner available to the private tunnel when deployed.
    the last decision when the author confirms the queue is empty. Errors
    and uncertain outcomes keep it open for follow-up.
    Choose **All requests** or close the window to leave an edit pending.
-   Once dispatched, a decision can finish even if you close the window.
+   Closing the window leaves clicked decisions running, including the
+   remaining requests in an approved batch.
 5. If the author reports a change, inspect the latest preview. If a decision
    times out, use **Check last decision** during the current session or
    check `get_edit_status` with the proposal ID. Never resubmit to resolve
