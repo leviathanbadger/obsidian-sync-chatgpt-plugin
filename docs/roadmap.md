@@ -58,7 +58,7 @@ and checkpoints. Avoid feedback loops when agents respond to comments.
 | 1 | `get_vault_stats` | Summarize visible file types, Markdown count, indexed bytes and skipped counts. Label partial scans. Reuse scan counters. |
 | 4 | `get_vault_tree` | Return a paged subtree from a chosen folder with a depth cap and optional extension filter. Keep `list_directory` for a single level. |
 | 5 | `list_templates` | List paths and titles in explicitly configured template folders. Treat source as inert text. Discovery grants no permission to apply a template. |
-| 6 | `list_attachments` and `find_unlinked_mentions` | Show filenames, sizes and referring notes without returning binary data. Separate plain-text mentions of a title or alias from resolved backlinks. |
+| 6 | `find_unlinked_mentions` | [Attachment discovery](../README.md#attachment-discovery) is available. Separate plain-text mentions of a title or alias from resolved backlinks. |
 | 7 | `find_duplicate_notes` | Group matching Markdown revisions within a vault, verify exact equality and return candidate paths. Leave merging or removal to the user. |
 
 ## First useful workflows

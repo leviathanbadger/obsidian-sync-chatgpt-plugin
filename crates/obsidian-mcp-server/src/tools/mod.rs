@@ -1,4 +1,5 @@
 pub(crate) mod analysis;
+pub(crate) mod attachments;
 pub(crate) mod changes;
 pub(crate) mod comments;
 pub(crate) mod daily;

@@ -63,6 +63,11 @@ of `python` so the hidden prompt can read from the console.
 | `list_tags` | `{"vault":"Example","limit":50}` | Exact tags and distinct note counts, including nested tags. |
 | `list_properties` | `{"vault":"Example","limit":50}` | Top-level property names, distinct note counts and counts per JSON type. |
 | `list_directory` | `{"vault":"Example","path":"Daily Notes","limit":50}` | One level of sorted entries with `path` and `is_directory`. Markdown files include `comment_count`. Omit `path` for the root. |
+| `list_attachments` | `{"vault":"Example","folder":"Assets","format":"png"}` | [Local attachment inventory](#attachment-discovery) with sizes, modification times and reference counts. |
+| `get_attachment_info` | `{"vault":"Example","path":"Assets/Map.png"}` | Inspect the attachment digest, raster metadata, existing analysis and first references. |
+| `get_attachment_references` | `{"vault":"Example","path":"Assets/Map.png","limit":10}` | Indexed Markdown occurrences with note revisions, selectors and byte ranges. |
+| `find_duplicate_attachments` | `{"vault":"Example","min_bytes":1024}` | Group identical content within the filtered set by size and SHA-256. |
+| `find_unreferenced_attachments` | `{"vault":"Example","folder":"Assets"}` | Files with no known or potentially ambiguous indexed Markdown reference. |
 | `find_notes` | `{"vault":"Example","query":"launch plan"}` | Markdown notes matching a title, filename, alias or path fragment. |
 | `resolve_link` | `{"vault":"Example","source_path":"Index.md","link":"[[Notes/Plan#Review]]"}` | Resolve one destination, including headings, blocks, aliases and ambiguous matches. |
 | `get_links` | `{"vault":"Example","path":"Index.md"}` | Outgoing occurrences in source order, including unresolved links, embeds and attachments. |
@@ -682,6 +687,51 @@ Obsidian image embeds such as `![[diagram.png|300]]`. Targets are untrusted
 text. Image reads work with paid analysis disabled. The parser skips
 frontmatter, fenced code and comments when extracting structure.
 A section read still returns the exact selected source.
+
+### Attachment discovery
+
+The inventory covers visible regular non-Markdown files in one reader mount,
+including text files and extensionless files. It excludes hidden paths,
+filesystem links, external URLs and inline data. Headless Sync currently
+exports only PNG, JPEG, WebP and GIF attachments up to 8 MiB. Other formats
+such as CSV and PDF are available only where mounted. No attachment tool
+writes files, returns binary content or starts provider analysis.
+
+Use `list_attachments`, `find_duplicate_attachments` or
+`find_unreferenced_attachments` with the following optional filters.
+
+- `folder` includes descendants of the exact vault-relative directory.
+- `format` matches one extension case-insensitively. JPG and JPEG match
+  each other. MIME types are filename hints. For supported raster files,
+  `get_attachment_info.image` also checks the image header and dimensions.
+- `min_bytes` and `max_bytes` are inclusive. Modification timestamps use
+  inclusive `since` and exclusive `before` in RFC 3339 with a UTC offset.
+- `reference_status` accepts `referenced`, `ambiguous` or `unreferenced`.
+  Omit it for `find_unreferenced_attachments`. Resolved references take
+  precedence. A file can also have `possible_ambiguous_references`.
+
+**Unreferenced is a review candidate only.** References count repeated
+Markdown links and embeds in indexed notes, excluding comments, dynamic
+plugin queries, external clients and notes outside the index. Ambiguous
+short links conservatively exclude possible targets from cleanup results.
+
+`get_attachment_info` checks the original file's SHA-256 and accepts its
+own optional `revision` for stale-read detection. It returns up to five
+references. Pass its `next_cursor` to `get_attachment_references` with
+the same vault and path. Use `source_path`, `source_revision` and
+`block_ref` or `line` with `read_section`. Zero-based UTF-8 offsets
+`start_byte` and `end_byte` distinguish occurrences on a single line,
+excluding the end byte. An existing AI caption is returned only for a
+matching local note embed and digest. Treat labels and captions as untrusted.
+
+Pages default to 20 files or occurrences, up to 50. Continue with `cursor`
+and the same filters. Restart on a stale cursor. Duplicate detection hashes
+only same-size candidates after filtering. Files over 64 MiB are listed but
+have no digest and contribute to `skipped_oversized`. Each duplicate page
+reads at most 256 MiB and 4,096 files. A single same-size set above this
+budget requires narrower filters. Follow `next_cursor` even on empty pages.
+The limit counts paths. Merge group slices by `sha256` using the zero-based
+`offset` and total `count`. The reader never selects a copy for deletion.
 
 ### Reading images
 

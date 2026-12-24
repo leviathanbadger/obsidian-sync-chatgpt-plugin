@@ -160,6 +160,8 @@ class LocalMcp(unittest.TestCase):
         tools = rpc("tools/list", {})["result"]["tools"]
         self.assertLessEqual({
             "echo_probe", "list_vaults", "list_directory", "read_file", "read_daily_note",
+            "list_attachments", "get_attachment_info", "get_attachment_references",
+            "find_duplicate_attachments", "find_unreferenced_attachments",
             "read_files", "search_notes", "get_index_status", "get_note_info", "get_sync_status",
             "list_blocks", "get_outline", "read_section", "read_image", "get_image_metadata", "get_image_description", "get_video_metadata", "list_tasks", "list_task_changes", "list_changes", "list_media_changes", "get_search_snapshot",
         }, {tool["name"] for tool in tools})
@@ -663,6 +665,7 @@ class LocalMcp(unittest.TestCase):
 
         source, target = "Index.md", "Map.md"
         (vault / "Guide.pdf").write_bytes(b"\0")
+        (vault / "Spare.PDF").write_bytes(b"\0")
         (vault / target).write_text("---\nalias: Atlas\n---\n# Route\nPlatform ^arrival\n[[Index]]",
                                     encoding="utf-8")
         (vault / source).write_text("# Start\n[[Map#Route|Trip]]\n![[Atlas#^arrival]]\n"
@@ -699,6 +702,20 @@ class LocalMcp(unittest.TestCase):
         self.assertEqual(future["resolution"]["status"], "unresolved")
         self.assertEqual(attachment["resolution"]["kind"], "attachment")
         self.assertEqual(len(read("get_backlinks", path="Guide.pdf")["links"]), 1)
+        attachments = read("list_attachments", format="pdf", min_bytes=1, max_bytes=1)["attachments"]
+        self.assertEqual([a["path"] for a in attachments], ["Guide.pdf", "Spare.PDF"])
+        info = read("get_attachment_info", path="Guide.pdf")
+        self.assertEqual(info["revision"], "sha256:" + hashlib.sha256(b"\0").hexdigest())
+        references = read("get_attachment_references", path="Guide.pdf")["references"]
+        self.assertEqual(references, info["references"])
+        link, = references
+        self.assertEqual(link["source_path"], source)
+        self.assertIn("Guide.pdf", read("read_section", path=source, revision=link["source_revision"],
+                                       block_ref=link["block_ref"])["content"])
+        unused, = read("find_unreferenced_attachments", format="pdf")["attachments"]
+        self.assertEqual(unused["path"], "Spare.PDF")
+        group, = read("find_duplicate_attachments", format="pdf")["groups"]
+        self.assertEqual(group["paths"], ["Guide.pdf", "Spare.PDF"])
         back = read("get_backlinks", path=target, revision=resolved["revision"])
         self.assertEqual([r["line"] for r in back["links"]], [2, 3])
         context = read("get_note_context", path=source)
@@ -915,6 +932,17 @@ class LocalMcp(unittest.TestCase):
                 expected = data
                 original, = read(**args, mode="original")["content"]
                 self.assertTrue(base64.b64decode(original["data"]) == png)
+            deadline = time.monotonic() + 15
+            while True:
+                probe = call("get_attachment_info", vault="Example", path=image.name)
+                if not probe.get("isError") and probe["structuredContent"]["reference_count"] == 1:
+                    break
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.2)
+            info = probe["structuredContent"]
+            self.assertEqual((info["image"]["width"], info["image"]["height"]), (2048, 1080))
+            self.assertEqual(info["image"]["sha256"], hashlib.sha256(png).hexdigest())
+            self.assertEqual(info["references"][0]["image_index"], 0)
             self.assertEqual(len(read(**direct, mode="preview")["content"]), 2)
             self.assertTrue(read(**direct, mode="invalid")["isError"])
             self.assertTrue(read(path=note.name, image_index=0, revision="old", mode="preview")["isError"])
