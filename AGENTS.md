@@ -8,8 +8,8 @@ planned work. Keep working changes in focused local commits.
 ## Runtime boundaries
 
 - The [Helm chart](charts/obsidian-mcp) runs a single reader in namespace
-  `mcp` on Docker Desktop, with Redis in the reader pod and a separate optional
-  writer Deployment. Use `python tools/deploy.py` to upgrade the configured
+  `mcp` on Docker Desktop, with separate Deployments for Redis and the
+  optional writer. Use `python tools/deploy.py` to upgrade the configured
   releases, or `--only obsidian-mcp` for the reader and writer alone.
   Add `--no-forward` when the Windows service owns the forwards.
   Compose remains available for fallback and the isolated Sync proof.

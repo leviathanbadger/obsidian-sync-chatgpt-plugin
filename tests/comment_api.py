@@ -67,12 +67,16 @@ imageAnalysis:
         cleanup.callback(docker, "stop", "-t", "3", api)
         reader = docker("run", "--network", network, "--rm", "-d", "--read-only", "--cap-drop=ALL",
                         "--security-opt=no-new-privileges", "-p", "127.0.0.1::8765",
-                        "-e", "MCP_BIND_IP=0.0.0.0", "-e", "OBSIDIAN_CACHE_SOCKET=/data/cache.sock",
+                        "-e", "MCP_BIND_IP=0.0.0.0", "-e", "OBSIDIAN_CACHE_SOCKET=/data/reader.sock",
                         "--volumes-from", redis + ":ro",
                         "--mount", f"type=bind,source={root / 'config.yaml'},target=/etc/obsidian-mcp/config.yaml,readonly",
                         "--mount", f"type=bind,source={root / 'vaults'},target=/vaults,readonly",
                         "obsidian-mcp:comment-qa")
         cleanup.callback(docker, "stop", "-t", "3", reader)
+        # Start the reader before its Redis endpoint exists. This container
+        # has no restart policy, so an early exit cannot hide the race.
+        time.sleep(1)
+        docker("exec", redis, "ln", "-s", "cache.sock", "/data/reader.sock")
 
         def connect():
             test = LocalMcp()

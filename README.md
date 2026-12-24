@@ -1448,6 +1448,11 @@ on upgrade. Traffic within the cluster is unencrypted. Redis has no vault
 mounts. Only Redis mounts the dedicated `obsidian-mcp-redis` claim. The default
 storage class provisions 2 GiB on the Docker Desktop cluster.
 
+The reader restores change history before opening the MCP listener. If
+Redis is still starting, it makes up to ten retries across all vaults with
+about 28 seconds of backoff plus connection time. Invalid checkpoints stop
+startup immediately. An unavailable store never triggers an empty baseline.
+
 The reader's Redis stores [agent comments](#agent-comments) and bounded
 note, task, property and media change history. A complete scan saves the
 changed paths, revisions, structural counts and comparison fingerprints

@@ -262,7 +262,9 @@ def check(deployment, note):
         assert read("get_video_metadata", path=note.name, video_index=0)["analysis"]["text"] == SUMMARY
         pod, = json.loads(smoke.kube("get", "pods", "-l", f"app.kubernetes.io/instance={release}",
                                     "-o", "json"))["items"]
-        assert all(c["restartCount"] == 0 for c in pod["status"]["containerStatuses"])
+        for container in pod["status"]["containerStatuses"]:
+            last = container.get("lastState", {}).get("terminated", {})
+            assert container["restartCount"] == 0, (container["name"], last.get("exitCode"), last.get("reason"))
         print("YouTube and Gemini rotations released waiting jobs with zero restarts.")
 
 

@@ -46,6 +46,25 @@ pub(super) struct Checkpoint {
     dirty: BTreeSet<String>,
 }
 
+// The reader and Redis start independently. Retry only the read-only restore
+// before starting any watcher, serving a cursor, or publishing a checkpoint.
+// The whole startup shares one backoff budget, even with many vaults.
+fn restore_when_available(
+    mut open: impl FnMut() -> Result<(), CacheError>,
+    delays: &mut impl Iterator<Item = u64>,
+    mut sleep: impl FnMut(std::time::Duration),
+) -> Result<(), CacheError> {
+    loop {
+        match open() {
+            Err(CacheError::Unavailable) => {
+                let ms = delays.next().ok_or(CacheError::Unavailable)?;
+                sleep(std::time::Duration::from_millis(ms));
+            }
+            other => return other,
+        }
+    }
+}
+
 impl Watcher {
     pub(super) fn restore(&mut self, vaults: &MountedVaults) -> io::Result<()> {
         let cache = match ResultCache::configured() {
@@ -53,8 +72,14 @@ impl Watcher {
             Err(CacheError::Disabled) => return Ok(()),
             Err(error) => return Err(io::Error::other(error)),
         };
+        let mut delays = [250, 500, 1000, 2000, 4000, 4000, 4000, 4000, 4000, 4000].into_iter();
         for name in vaults.keys() {
-            self.open_journal(&cache, name).map_err(io::Error::other)?;
+            restore_when_available(
+                || self.open_journal(&cache, name),
+                &mut delays,
+                std::thread::sleep,
+            )
+            .map_err(io::Error::other)?;
         }
         Ok(())
     }
@@ -216,6 +241,37 @@ mod tests {
         watcher::{processing::Outcome, tests::fixture},
     };
     use std::fs;
+
+    #[test]
+    fn startup_waits_for_redis_without_retrying_invalid_journals_or_resetting_the_budget() {
+        let mut delays = [1, 2, 3].into_iter();
+        let mut waited = 0;
+        let mut attempts = [Err(CacheError::Unavailable), Ok(())].into_iter();
+        restore_when_available(
+            || attempts.next().unwrap(),
+            &mut delays,
+            |t| waited += t.as_millis(),
+        )
+        .unwrap();
+        assert_eq!(waited, 1);
+        assert_eq!(
+            restore_when_available(|| Err(CacheError::Invalid), &mut delays, |_| panic!()),
+            Err(CacheError::Invalid)
+        );
+        assert_eq!(
+            restore_when_available(|| Err(CacheError::Busy), &mut delays, |_| panic!()),
+            Err(CacheError::Busy)
+        );
+        assert_eq!(
+            restore_when_available(
+                || Err(CacheError::Unavailable),
+                &mut delays,
+                |t| waited += t.as_millis()
+            ),
+            Err(CacheError::Unavailable)
+        );
+        assert_eq!(waited, 6);
+    }
 
     #[test]
     #[ignore = "tests/redis_cache.py provides a disposable Redis"]
