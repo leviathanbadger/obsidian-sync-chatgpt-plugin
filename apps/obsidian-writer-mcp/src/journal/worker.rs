@@ -29,34 +29,39 @@ impl Config {
             execute(Phase::Pull)?;
         }
         self.reassess_pending()?;
-        if auto
-            && let Some(entry) = self
-                .queued()?
-                .into_iter()
-                .find(|e| e.status == Status::Approved)
-        {
-            let current = self.lookup(&entry.proposal_id)?;
-            if current.receipt.status == Status::Approved {
-                self.publish(current, sync, execute)?;
-            }
+        if auto {
+            self.publish_ready(None, sync, execute)?;
         }
         Ok(true)
     }
 
-    fn tick(&self, refresh: bool) -> Result<bool> {
-        let mut published = None;
+    pub(super) fn verify_published(
+        &self,
+        mut verify: impl FnMut(&str) -> Result<()>,
+    ) -> Result<()> {
+        let mut published = Vec::new();
         {
             let _guard = self.lock()?;
             self.each_record(|r| {
                 if matches!(r.receipt.transfer, Some(Transfer::Published { .. })) {
-                    published = Some(r.receipt.proposal_id);
+                    published.push(r.receipt.proposal_id);
                 }
                 Ok(())
             })?;
         }
-        if let Some(id) = published {
-            self.verify_sync(&id, None)?;
+        // A missing proof must not prevent another note from being verified.
+        // Keep the vault-wide publication gate until every proof succeeds.
+        let mut result = Ok(());
+        for id in published {
+            if let Err(error) = verify(&id) {
+                result = Err(error);
+            }
         }
+        result
+    }
+
+    fn tick(&self, refresh: bool) -> Result<bool> {
+        self.verify_published(|id| self.verify_sync(id, None).map(|_| ()))?;
         self.pump(refresh, self.headless, |phase| {
             headless::run(phase, self.exclude_templates)
         })

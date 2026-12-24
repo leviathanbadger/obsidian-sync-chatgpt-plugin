@@ -5,10 +5,10 @@ import assert from "node:assert/strict";
 const read = path => readFileSync(path,"utf8");
 const policy="/etc/obsidian-mcp/config.yaml";
 const run=(command,...args)=>execFileSync("obsidian-writer-mcp",[command,policy,...args], {encoding:"utf8",stdio:["ignore","pipe","pipe"]}).trim();
-const queue=(name,value)=>execFileSync("obsidian-writer-mcp",["queue",policy],{
+const queue=(name,value,path="Plan.md")=>execFileSync("obsidian-writer-mcp",["queue",policy],{
   env:{...process.env,OBSIDIAN_WRITER_ROLE:"planner"},
   encoding:"utf8",stdio:["pipe","pipe","pipe"],input:JSON.stringify({
-    vault:"Fixture",idempotency_key:name,destination:{path:"Plan.md",revision:run("revision","Plan.md")},
+    vault:"Fixture",idempotency_key:name,destination:{path,revision:run("revision",path)},
     operations:[{op:"set_property",key:"state",value,id:"change"},
       {op:"set_property",key:"approved",value:true,id:"second"}],
   }),
@@ -27,9 +27,11 @@ process.on("exit", () => verifier.kill());
 function observe() {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,1050);
   write("/tmp/pulled",read("/tmp/remote"));
+  write("/tmp/pulled-second",read("/tmp/second"));
 }
 write(policy,"vaults: [Fixture]\nheadless: [Fixture]\nwrites:\n  Fixture:\n    enabled: true\n    verificationWaitSeconds: 0\n    allowedProperties: [state, approved]\n    destinations: ['**/*.md']\n");
 write("/tmp/remote","## Tasks\n");
+write("/tmp/second","## Separate\n");
 write("/credentials/authToken","session1");
 write("/credentials/remoteVaultId","fake-id");
 write("/credentials/encryptionPassword","fake-encryption");
@@ -65,30 +67,39 @@ assert.throws(()=>run("verify-sync",id));
 observe();
 assert.match(run("verify-sync",id),/Verified/);
 // A normal pending proposal survives the mode switch. Only the separately
-// submitted automatic batch may publish. A repeated poll must not upload again.
+// submitted automatic proposals may share the next pull and upload.
 const manual=queue("keep-manual","pending");
 run("refresh");
 const manualPolicy=read(policy);
 write(policy,manualPolicy+"    approval: {mode: automatic, refreshIntervalSeconds: 0}\n");
 const automatic=queue("automatic","auto");
+const second=queue("independent","separate","Second.md");
+const priorCalls=read("/tmp/calls");
 const worker=spawn("obsidian-writer-mcp",["worker",policy],{stdio:"ignore"});
 try {
   for(let i=0;i<100 && !read("/tmp/remote").includes("state: auto");i++){
     await new Promise(resolve=>setTimeout(resolve,100));
   }
   assert.match(read("/tmp/remote"),/state: auto/);
+  assert.match(read("/tmp/second"),/state: separate/);
   observe();
-  const record="/private/journal/request-"+automatic.split(".")[0]+".json";
-  for(let i=0;i<100 && JSON.parse(read(record)).receipt.transfer?.state!=="verified";i++){
+  const transfers=()=>[automatic,second].map(id=>{
+    const record="/private/journal/request-"+id.split(".")[0]+".json";
+    return JSON.parse(read(record)).receipt.transfer?.state;
+  });
+  for(let i=0;i<150 && transfers().some(state=>state!=="verified");i++){
     await new Promise(resolve=>setTimeout(resolve,100));
   }
-  assert.equal(JSON.parse(read(record)).receipt.transfer.state,"verified");
+  assert.deepEqual(transfers(),["verified","verified"]);
+  assert.equal(read("/tmp/calls").slice(priorCalls.length),"mirror-remote\nbidirectional\n");
+  console.log("Two independent approvals used one pull, one upload and two reader proofs");
   assert.equal(read("/tmp/calls").split("bidirectional").length,3);
-  assert.equal(JSON.parse(run("pending")).pending[0].proposal_id,manual);
 } finally {
   worker.kill("SIGTERM");
   await new Promise(resolve=>worker.once("close",resolve));
 }
+// Verification is journaled before the worker releases the vault lock.
+assert.deepEqual(JSON.parse(run("pending")).pending.map(entry=>entry.proposal_id),[manual]);
 write(policy,manualPolicy);
 assert.match(approve(manual,"DENY"),/Denied/);
 const last=queue("failed","three");

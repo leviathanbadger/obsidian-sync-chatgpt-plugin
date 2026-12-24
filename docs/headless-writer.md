@@ -309,9 +309,9 @@ relocation becomes `conflicted`. Cancel it and replan with a fresh key.
 The author checks again before saving.
 
 Submission and publication still serialize with Sync changes to the replica.
-Once an upload is `published`, proposals that don't use the unverified note
-as a source or destination can enter the queue. Publication waits for
-verification even for independent notes.
+Once an upload is `published`, proposals that use none of the unverified
+notes as sources or destinations can enter the queue. The next publication
+waits for independent verification of every outstanding file.
 
 For the three writer states below, the Gateway planner returns an MCP tool
 failure (`isError: true`). Read `structuredContent.error` or parse the same
@@ -629,8 +629,27 @@ ends when the stdio client disconnects. This does not wake a ChatGPT Dot.
 Work requiring a person enters `awaiting_approval`. Unattended work enters `approved`. The
 worker checks for submitted work every five seconds.
 Manual items can be reviewed in any order. Automatic items run oldest first
-and skip conflicted proposals. The author serializes saves and waits for
-independent verification before publishing another batch.
+and skip conflicted proposals.
+
+### Sharing a Sync exchange
+
+After one preflight pull the author can save up to 16 independent approvals
+in the same vault and run one bidirectional Sync. The limit bounds open files,
+in-memory plans and verification work. There is no extra waiting window.
+A human approval can share its exchange with proposals that already qualify
+for automatic publication. Other requests awaiting review still need their
+own decisions.
+
+- Each destination must be distinct, including file identities. Two proposals
+  can read the same source. If either writes a source of the other, the
+  later proposal waits for reassessment. Unrelated work can proceed.
+- Each proposal retains its ID, permission checks, backup, status events and
+  reader proof. A slow proof leaves that file pending while others can reach
+  `verified`. Check each proposal with `get_edit_status`.
+- **Sync does not make a multi-file save atomic.** If staging fails, no
+  upload is attempted. If a write is interrupted or an upload cannot be
+  confirmed, inspect each affected receipt and preserve the replica.
+  The author will not replay those saves automatically.
 
 After a pull or successful publication the author reassesses pending items.
 For example, approve C first while A targets the same note. If the change
@@ -770,8 +789,9 @@ the chosen exact revision. This command checks existing bytes only.
 ## Verification scope
 
 The network-disabled writer fixture exercises manual review and unattended
-publication against simulated Sync, including a pending manual proposal
-during a mode switch, confirmation by a second export, and a failed upload.
+publication against simulated Sync. It checks that two independent approvals
+share one pull and one upload, both files receive separate reader proofs,
+a pending manual proposal stays untouched and failed uploads never replay.
 The stdio test checks proposal status subscriptions. These checks do not
 exercise automatic publication against a real remote.
 

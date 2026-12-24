@@ -203,7 +203,7 @@ Headless publication. The unauthenticated reader has no write tools.
 | W6 | [Edit paragraphs and checkbox lists](#paragraphs-and-task-lists). | Verify block boundaries, native IDs, sibling order, nested tasks and explicit confirmation of deleted prose. |
 | W7 | [Edit properties, tags and aliases](#properties-tags-and-aliases). | Validate typed values, preserve unrelated YAML and the Markdown body, and refuse stale field changes. |
 | W8 | [Conflict reporting, semantic rebase, recovery, undo and offline Sync comparisons](writer-recovery.md). | Recheck identities, approvals and exact revisions. Keep divergent saves blocked. |
-| W9 | [Dedicated Headless author](headless-writer.md). | One preflight and one publication per reviewed batch, independent pull verification and a durable stop on uncertainty. |
+| W9 | [Dedicated Headless author](headless-writer.md). | One pull and upload per group of independent approvals, per-file verification and a durable stop on uncertainty. |
 | Later | Evaluate multi-destination batches. | Require separate capabilities, validation and recovery for each new operation. |
 
 ## Batch contract
@@ -695,12 +695,13 @@ crash-atomic local writes or authenticated multi-user delegation.
    Return the original receipt on retry and reject key reuse with different
    input. Keep note content and credentials out of logs.
 4. Serialize commits per vault. For Headless, run **one preflight Sync per
-   batch**, then recheck every pinned input, permissions and conflict state.
+   [group of independent approvals](headless-writer.md#sharing-a-sync-exchange)**,
+   then recheck every pinned input, permissions and conflict state.
    Save a private recovery copy. Require a conditional replacement of the
    existing file that fails if it disappeared or changed. Ordinary rename
    can recreate a deleted file. If the executor cannot enforce the guard,
    stay preview-only. On desktop check the revision inside `Vault.process()`.
-5. Verify the saved bytes and tree. Run **one post-save Sync per batch**
+5. Verify the saved bytes and tree. Run **one post-save Sync per group**
    on Headless and check for divergent revisions or conflict copies. Local
    serialization cannot lock other devices. On conflict, preserve recovery
    data, pause further writes and require reconciliation. Never retry a

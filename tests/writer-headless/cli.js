@@ -37,6 +37,7 @@ switch (args[0]) {
     fs.appendFileSync("/tmp/calls",mode+"\n");
     if (mode==="mirror-remote") {
       write("Plan.md",read("/tmp/remote"));
+      if (!helm) write("Second.md",read("/tmp/second"));
       if (read("/private/configs")) {
         fs.mkdirSync(".obsidian/plugins/templater-obsidian",{recursive:true});
         write(".obsidian/plugins/templater-obsidian/data.json",JSON.stringify({
@@ -47,6 +48,7 @@ switch (args[0]) {
       assert.equal(mode,"bidirectional");
       if (fs.existsSync("/tmp/fail")) process.exit(1);
       write("/tmp/remote",read("Plan.md"));
+      if (!helm) write("/tmp/second",read("Second.md"));
     }
     console.log("Fully synced");
     break;

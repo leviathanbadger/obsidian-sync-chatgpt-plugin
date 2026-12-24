@@ -8,10 +8,11 @@ createServer(async (request, response) => {
     for await (const chunk of request) body += chunk;
     const sign = prefix => createHmac("sha256", "b".repeat(64)).update(prefix + body).digest("base64");
     const { vault, path, revision, since } = JSON.parse(body);
+    const pulled = path === "Plan.md" ? "/tmp/pulled" : "/tmp/pulled-second";
     if (request.headers["x-verification"] === sign("request:") &&
-        vault === "Fixture" && path === "Plan.md" &&
-        statSync("/tmp/pulled").mtimeMs >= (since + 1) * 1000 &&
-        revision === "sha256:" + createHash("sha256").update(readFileSync("/tmp/pulled")).digest("hex")) {
+        vault === "Fixture" && ["Plan.md","Second.md"].includes(path) &&
+        statSync(pulled).mtimeMs >= (since + 1) * 1000 &&
+        revision === "sha256:" + createHash("sha256").update(readFileSync(pulled)).digest("hex")) {
       response.end(sign("confirmed:"));
       return;
     }

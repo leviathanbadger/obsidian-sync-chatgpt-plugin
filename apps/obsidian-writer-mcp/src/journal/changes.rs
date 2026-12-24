@@ -271,11 +271,13 @@ impl Config {
         let mut updates = vec![];
         for (id, &(old, expires)) in &h.watching {
             if matches!(old, State::Publishing | State::Saving) {
+                // A group can hold many guards across multiple journal writes.
+                // Only read a full proposal if its publisher is no longer active.
+                if self.publication_active(id)? {
+                    continue;
+                }
                 let record = self.stored_record(key(id)?)?;
                 let state = if record.receipt.transfer.is_some() {
-                    if self.publication_active(id)? {
-                        continue;
-                    }
                     State::Uncertain
                 } else {
                     // Only probe the writer lock. Never wait on it under changes.lock.

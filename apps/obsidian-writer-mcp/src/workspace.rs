@@ -83,7 +83,7 @@ pub struct Config {
     pub allowed_properties: BTreeSet<String>,
 }
 
-#[derive(PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct Identity(u64, u64);
 
 /// An optimistic read of each input. Selector resolution and rendering must

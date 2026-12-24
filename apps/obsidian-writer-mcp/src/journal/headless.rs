@@ -252,6 +252,213 @@ mod tests {
         .unwrap()
     }
 
+    fn submit(cfg: &Config, request: Request) -> String {
+        let id = cfg.preview(request).unwrap().proposal_id;
+        cfg.submit(&id).unwrap();
+        id
+    }
+
+    fn automatic_fixture() -> (tempfile::TempDir, Config) {
+        let (base, mut cfg) = fixture();
+        cfg.approval.mode = obsidian_vaults::write_policy::ApprovalMode::Automatic;
+        cfg.destinations.insert("Source.md".into());
+        cfg.destinations.insert("Other.md".into());
+        std::fs::write(cfg.root.join("Other.md"), "Other\\n").unwrap();
+        (base, cfg)
+    }
+
+    #[test]
+    fn independent_destinations_share_sync_and_verify_even_when_one_proof_is_missing() {
+        let (_base, cfg) = automatic_fixture();
+        let first = submit(&cfg, request(&cfg));
+        let mut other = proposal(&cfg, "Other.md", "other");
+        other.sources = request(&cfg).sources;
+        let second = submit(&cfg, other);
+        let mut calls = vec![];
+        cfg.pump(false, true, |phase| {
+            calls.push(phase);
+            if phase == Phase::Publish {
+                for id in [&first, &second] {
+                    assert!(matches!(
+                        cfg.status(id)?.transfer,
+                        Some(Transfer::Publishing { .. })
+                    ));
+                    let record = cfg.lookup(id)?;
+                    let (before, after) = cfg.versions(&record)?;
+                    assert_ne!(before, after);
+                    assert_eq!(cfg.checked_destination(&record)?.0, after);
+                }
+            }
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(calls, [Phase::Pull, Phase::Publish]);
+        let published = cfg.status(&first).unwrap().transfer;
+        assert!(matches!(published, Some(Transfer::Published { .. })));
+        assert_eq!(cfg.status(&second).unwrap().transfer, published);
+
+        let mut observed = vec![];
+        assert!(
+            cfg.verify_published(|id| {
+                cfg.verify_with(id, None, |_, path, revision| {
+                    observed.push(path.to_owned());
+                    assert_eq!(cfg.revision(path)?, revision);
+                    if id == first {
+                        Err("Not yet visible")
+                    } else {
+                        Ok(())
+                    }
+                })
+                .map(|_| ())
+            })
+            .is_err()
+        );
+        assert_eq!(observed.len(), 2);
+        assert!(matches!(
+            cfg.status(&second).unwrap().transfer,
+            Some(Transfer::Verified { .. })
+        ));
+        assert_eq!(cfg.status(&first).unwrap().transfer, published);
+        assert!(cfg.pump(true, true, |_| panic!()).is_err());
+        cfg.verify_published(|id| {
+            assert_eq!(id, first);
+            cfg.verify_with(id, None, |_, _, _| Ok(())).map(|_| ())
+        })
+        .unwrap();
+        assert!(!cfg.pump(false, true, |_| panic!()).unwrap());
+    }
+
+    #[test]
+    fn source_dependencies_in_either_order_wait_but_unrelated_work_can_join() {
+        for source_first in [false, true] {
+            let (_base, cfg) = automatic_fixture();
+            let mut requests = [request(&cfg), proposal(&cfg, "Source.md", "source")];
+            if source_first {
+                requests.reverse();
+            }
+            let [first, deferred] = requests.map(|request| submit(&cfg, request));
+            let other = submit(&cfg, proposal(&cfg, "Other.md", "other"));
+            cfg.pump(false, true, |_| Ok(())).unwrap();
+            for id in [&first, &other] {
+                assert!(matches!(
+                    cfg.status(id).unwrap().transfer,
+                    Some(Transfer::Published { .. })
+                ));
+            }
+            assert!(cfg.status(&deferred).unwrap().transfer.is_none());
+            assert!(
+                !cfg.state
+                    .join(format!("before-{}.bak", key(&deferred).unwrap()))
+                    .exists()
+            );
+        }
+    }
+
+    #[test]
+    fn explicitly_reviewed_save_can_include_automatic_work_but_no_other_manual_requests() {
+        let (_base, mut cfg) = automatic_fixture();
+        cfg.approval.mode = obsidian_vaults::write_policy::ApprovalMode::Manual;
+        let manual = submit(&cfg, proposal(&cfg, "List.md", "manual"));
+        let waiting = submit(&cfg, proposal(&cfg, "Other.md", "waiting"));
+        cfg.approval.mode = obsidian_vaults::write_policy::ApprovalMode::Automatic;
+        let auto = submit(&cfg, proposal(&cfg, "Source.md", "ready"));
+        let mut calls = vec![];
+        let result = cfg
+            .review_inner(
+                &manual,
+                |_, _| Ok(true),
+                true,
+                |phase| {
+                    calls.push(phase);
+                    Ok(())
+                },
+            )
+            .unwrap();
+        assert_eq!(result.proposal_id, manual);
+        assert_eq!(calls, [Phase::Pull, Phase::Publish]);
+        assert!(matches!(result.transfer, Some(Transfer::Published { .. })));
+        assert_eq!(cfg.status(&auto).unwrap().transfer, result.transfer);
+        assert_eq!(
+            cfg.status(&waiting).unwrap().status,
+            Status::AwaitingApproval
+        );
+        assert_eq!(
+            std::fs::read_to_string(cfg.root.join("Other.md")).unwrap(),
+            "Other\\n"
+        );
+    }
+
+    #[test]
+    fn unavailable_second_guard_stops_before_either_local_save() {
+        let (_base, cfg) = automatic_fixture();
+        let first = submit(&cfg, proposal(&cfg, "List.md", "first"));
+        let second = submit(&cfg, proposal(&cfg, "Other.md", "second"));
+        let guard = cfg.lock_file(&publication_lock(&second).unwrap()).unwrap();
+        let mut calls = vec![];
+        assert_eq!(
+            cfg.pump(false, true, |phase| {
+                calls.push(phase);
+                Ok(())
+            }),
+            Err("Writer busy")
+        );
+        assert_eq!(calls, [Phase::Pull]);
+        drop(guard);
+        for id in [&first, &second] {
+            let r = cfg.lookup(id).unwrap();
+            assert_eq!(r.receipt.status, Status::Approved);
+            assert_eq!(
+                r.batch.destination.revision,
+                cfg.revision(&r.batch.destination.path).unwrap()
+            );
+            assert!(
+                !cfg.state
+                    .join(format!("before-{}.bak", key(id).unwrap()))
+                    .exists()
+            );
+        }
+    }
+
+    #[test]
+    fn failed_or_partially_diverged_upload_never_retries_the_group() {
+        for diverged in [false, true] {
+            let (_base, cfg) = automatic_fixture();
+            let first = submit(&cfg, proposal(&cfg, "List.md", "first"));
+            let second = submit(&cfg, proposal(&cfg, "Other.md", "second"));
+            cfg.pump(false, true, |phase| {
+                if phase == Phase::Publish {
+                    if !diverged {
+                        return Err("Lost connection");
+                    }
+                    std::fs::write(cfg.root.join("Other.md"), "Changed during Sync").unwrap();
+                }
+                Ok(())
+            })
+            .unwrap();
+            assert!(matches!(
+                cfg.status(&second).unwrap().transfer,
+                Some(Transfer::Uncertain { .. })
+            ));
+            if diverged {
+                assert!(matches!(
+                    cfg.status(&first).unwrap().transfer,
+                    Some(Transfer::Published { .. })
+                ));
+            } else {
+                assert!(matches!(
+                    cfg.status(&first).unwrap().transfer,
+                    Some(Transfer::Uncertain { .. })
+                ));
+            }
+            assert_eq!(
+                cfg.check_pending(),
+                Err("Reconcile uncertain Headless Sync first")
+            );
+            assert!(cfg.recover().unwrap().is_empty());
+            assert!(cfg.pump(true, true, |_| panic!()).is_err());
+        }
+    }
+
     #[test]
     fn independent_submission_during_verification_cannot_publish_early() {
         let (_base, mut cfg) = fixture();

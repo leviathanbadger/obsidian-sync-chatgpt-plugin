@@ -11,6 +11,7 @@ mod queue;
 pub(crate) use notifications::Watches;
 #[cfg(test)]
 mod media_tests;
+mod publication;
 #[cfg(test)]
 mod queue_tests;
 mod worker;
@@ -34,7 +35,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{Seek, Write},
+    io::Write,
     path::PathBuf,
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -612,6 +613,7 @@ impl Config {
     // identities too, so aliases of the same file cannot bypass the gate.
     fn check_blocker(&self, candidate: Option<&Record>) -> Submission<()> {
         let mut blocker = None;
+        let mut waiting = None;
         self.each_record(|record| {
             let receipt = record.receipt;
             let path = &record.batch.destination.path;
@@ -632,14 +634,24 @@ impl Config {
                     }) {
                         return Ok(());
                     }
-                    "Resolve pending Headless Sync first"
+                    // Keep looking: another member of this upload may need
+                    // operator recovery, which takes priority over retry advice.
+                    waiting = Some(receipt.proposal_id);
+                    return Ok(());
                 }
                 _ => return Ok(()),
             };
             blocker = Some(receipt.proposal_id);
             Err(reason)
         })
-        .map_err(|reason| SubmissionError { reason, blocker })
+        .map_err(|reason| SubmissionError { reason, blocker })?;
+        if waiting.is_some() {
+            return Err(SubmissionError {
+                reason: "Resolve pending Headless Sync first",
+                blocker: waiting,
+            });
+        }
+        Ok(())
     }
 
     pub fn review(
@@ -714,7 +726,8 @@ impl Config {
         {
             return Err("Inputs changed. Inspect the updated proposal before approving");
         }
-        self.publish(current, sync, execute)
+        self.publish_ready(Some(current), sync, execute)?
+            .ok_or("Reviewed proposal unavailable")
     }
 
     fn preflight(&self, record: &Record) -> Result<crate::workspace::Plan> {
@@ -738,105 +751,5 @@ impl Config {
             self.check_screening(&record.receipt, &plan)?;
         }
         Ok(plan)
-    }
-
-    // Caller holds the journal lock through preflight and publication.
-    fn publish(
-        &self,
-        mut record: Record,
-        sync: bool,
-        mut execute: impl FnMut(Phase) -> Result<()>,
-    ) -> Result<Receipt> {
-        if !media::complete(&record.receipt.media_review)
-            || (record.receipt.status == Status::Approved
-                && media::warned(&record.receipt.media_review))
-        {
-            return Err("Media requires human review");
-        }
-        let plan = match self.preflight(&record) {
-            Ok(plan) => plan,
-            Err(reason) => {
-                // A withdrawn grant or swapped image may invalidate the
-                // preview even when the Markdown revision hasn't changed.
-                // Do not keep retrying it ahead of the other approvals.
-                record.receipt.status = Status::Conflicted;
-                record.receipt.conflicts = vec![Conflict::new(None, reason)];
-                record.receipt.preview_version += 1;
-                self.save(&record)?;
-                return Err(reason);
-            }
-        };
-        if record.receipt.status == Status::Approved {
-            self.evaluate(&mut record, Some(&plan), false);
-            if record.receipt.status != Status::Approved {
-                self.save(&record)?;
-                return Ok(record.receipt);
-            }
-        }
-        let id = &record.receipt.proposal_id;
-        let path = &record.batch.destination.path;
-        let mut file = self.locked_destination(path, &plan.identities[path])?;
-        if read(&file)? != plan.before || record.receipt.expired(now()?) {
-            return Err("Stale or expired approval");
-        }
-        let publication = sync
-            .then(|| self.lock_file(&headless::publication_lock(id)?))
-            .transpose()?;
-        let backup = self.state.join(format!("before-{}.bak", key(id)?));
-        let mut original = NamedTempFile::new_in(&self.state).map_err(|_| "Cannot back up")?;
-        original
-            .write_all(plan.before.as_bytes())
-            .and_then(|_| original.as_file().sync_all())
-            .map_err(|_| "Cannot back up")?;
-        original
-            .persist_noclobber(backup)
-            .map_err(|_| "Check existing backup")?;
-        record.receipt.status = Status::RecoveryRequired;
-        if sync {
-            record.receipt.transfer = Some(Transfer::Uncertain { since: now()? });
-        }
-        self.save(&record)?;
-        // Keep the checked handle throughout. No rename, create or path reopen
-        // for writing. An interrupted in-place write leaves a durable backup.
-        file.rewind()
-            .and_then(|_| file.write_all(plan.after.as_bytes()))
-            .and_then(|_| file.set_len(plan.after.len() as u64))
-            .and_then(|_| file.sync_all())
-            .and_then(|_| file.rewind())
-            .map_err(|_| "Save interrupted. Check backup")?;
-        if read(&file)? != plan.after {
-            return Err("Verification failed. Check backup");
-        }
-        drop(file);
-        if self.checked_destination(&record)?.0 != plan.after {
-            return Err("Destination changed. Check backup");
-        }
-        record.receipt.status = Status::SavedLocally;
-        self.save(&record)?;
-        // Missing evidence only disables future cleanup. It cannot undo a
-        // successful save or prevent its one authorized Sync publication.
-        if self.remember_frontmatter(path, &plan).is_err() {
-            eprintln!("Could not update frontmatter ownership in the private journal");
-        }
-        if sync {
-            // The durable uncertain state blocks automatic retries, including
-            // after a crash between remote acceptance and journaling.
-            if execute(Phase::Publish).is_ok()
-                && self
-                    .checked_destination(&record)
-                    .is_ok_and(|(text, _)| text == plan.after)
-            {
-                record.receipt.transfer = Some(Transfer::Published { since: now()? });
-                self.save(&record)?;
-            }
-        }
-        drop(publication);
-        // A follow-up refresh failure must not turn a completed save into a retry.
-        if (!sync || matches!(record.receipt.transfer, Some(Transfer::Published { .. })))
-            && self.reassess_pending().is_err()
-        {
-            eprintln!("Queue reassessment deferred until the next refresh");
-        }
-        Ok(record.receipt)
     }
 }
