@@ -13,8 +13,7 @@ fn unreachable_cache_never_runs_a_calculation() {
 #[test]
 #[ignore = "Run with python -B tests/redis_cache.py against its disposable Redis"]
 fn redis_full_cache() {
-    let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
-    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    let cache = ResultCache::test_instance();
     let key = CacheKey::new("Example", "model", "v1", b"synthetic image");
     let miss = CacheKey::new("Example", "model", "v3", b"new");
     assert_eq!(
@@ -35,8 +34,7 @@ fn redis_full_cache() {
 #[test]
 #[ignore = "Run with python -B tests/redis_cache.py against its disposable Redis"]
 fn redis_reservations_and_results() {
-    let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
-    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    let cache = ResultCache::test_instance();
     assert!(cache.healthy());
     {
         use budget::{Call, Limits, Meter, Rates};
@@ -75,7 +73,7 @@ fn redis_reservations_and_results() {
     assert_eq!(cache.spend_daily(&budget, 3, 840, None), Ok(None));
     // Reopen the cache as a replacement reader would.
     drop(cache);
-    let cache = ResultCache(Client::open(format!("redis://127.0.0.1:{port}")).unwrap());
+    let cache = ResultCache::test_instance();
     let reserve = |seconds| cache.spend_daily(&budget, 3, seconds, Some(900)).unwrap();
     assert!(matches!(reserve(61), Some(DailyLimit::Units(_))));
     assert_eq!(reserve(10), None);

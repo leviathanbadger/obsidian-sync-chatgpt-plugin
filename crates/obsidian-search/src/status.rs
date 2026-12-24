@@ -11,13 +11,17 @@ pub enum DescriptionStatus {
     /// Missing, unsupported, excluded, or beyond the per-note limit.
     Skipped,
     Pending,
+    /// The worker will retry this failure.
     Failed,
+    /// No further requests for this unchanged image job.
+    FailedPermanently,
 }
 
 #[derive(Default)]
 pub struct ImageProgress {
     pub pending: usize,
     pub failed: usize,
+    pub failed_permanently: usize,
     pub skipped: usize,
     pub last_error: Option<String>,
     pub next_retry: Option<SystemTime>,

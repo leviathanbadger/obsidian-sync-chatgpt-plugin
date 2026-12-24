@@ -33,8 +33,10 @@ struct ImageAnalysis {
     pending: usize,
     /// Unresolved, unsupported or disabled.
     skipped: usize,
-    /// Attempts awaiting retry.
+    /// All outstanding failures, including terminal ones.
     failed: usize,
+    /// Subset of failed with no scheduled retry.
+    failed_permanently: usize,
     /// Sanitized reason for the most recent outstanding failure.
     last_error: Option<String>,
     /// Earliest scheduled retry in UTC.
@@ -71,6 +73,7 @@ impl SyncStatus {
                 pending: progress.pending,
                 skipped: progress.skipped,
                 failed: progress.failed,
+                failed_permanently: progress.failed_permanently,
                 last_error: progress.last_error,
                 next_retry_at: progress.next_retry.map(timestamp).transpose()?,
             },

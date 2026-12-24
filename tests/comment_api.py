@@ -161,7 +161,7 @@ imageAnalysis:
         first = read("get_comment", **media_key, max_wait_seconds=10)["media"]
         assert all(i["reason"] == "image_not_found_or_inaccessible" and not i["retryable"] for i in first["analysis"])
         second = read("get_comment", **media_key, analysis_offset=first["next_analysis_offset"])["media"]
-        assert [i["status"] for i in second["analysis"]] == ["ready", "failed", "ready"], second
+        assert [i["status"] for i in second["analysis"]] == ["ready", "failed_permanently", "ready"], second
         assert second["analysis"][1]["reason"] == "invalid_image" and not second["analysis"][1]["retryable"]
         hit, = read("search_notes", phrase="quartz", include_comments=True, include_analysis=True)["results"]
         assert hit["comment_count"] == hit["comments"]["total"] == 5
@@ -235,6 +235,28 @@ imageAnalysis:
         assert {e["kind"] for e in changes} >= {"renamed", "orphaned"}
         assert all(e["new_path"] == "Moved.md" for e in changes if e["kind"] == "renamed")
         assert all(e["old_path"] == "Moved.md" for e in changes if e["kind"] == "orphaned")
+
+        # A new attachment stamp reopens a terminal failure without editing the note.
+        attachment = vault / "repair.png"
+        attachment.write_bytes(b"invalid")
+        (vault / "Repair.md").write_text("![](repair.png)", encoding="utf8")
+
+        def rejected():
+            status = read("get_sync_status")["image_analysis"]
+            return status["references"] == status["failed_permanently"] == 1
+
+        eventually(rejected)
+        progress = read("get_sync_status")["image_analysis"]
+        assert progress["failed"] == 1 and progress["next_retry_at"] is None, progress
+
+        def description():
+            return read("get_image_description", path="Repair.md", image_index=0)
+
+        broken = description()
+        assert broken["status"] == "failed_permanently" and not broken["retryable"], broken
+        attachment.write_bytes(png)
+        eventually(lambda: description()["status"] == "ready")
+        assert read("get_sync_status")["image_analysis"]["failed"] == 0
         print("Comment replay, outage, errors, snapshots, provenance, media, move and restart checks passed.")
 
 

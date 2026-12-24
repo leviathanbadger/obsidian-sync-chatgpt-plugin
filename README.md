@@ -1065,12 +1065,25 @@ One worker processes images independently of Sync readiness. The
 [Chat Completions client](crates/obsidian-images/src/openai/client.rs)
 uses `async-openai` with a 45-second timeout and a 128 KiB response limit.
 The worker controls retries, so the SDK makes at most one attempt per cache miss.
-`get_sync_status.image_analysis` reports enabled, references, completed,
-pending, skipped, failed, last_error and next_retry_at. Counts are per
-embed. Missing or ambiguous links and disabled vaults count as skipped.
-If Redis is unavailable or busy before a request, the worker retries in
-15 seconds. Other failures retry after 15 minutes. Editing prose keeps
-captions and retry times for unchanged images at the same embed index.
+`get_sync_status.image_analysis` counts each embed. Missing or ambiguous
+links and disabled vaults count as skipped. The `failed` count includes
+`failed_permanently`, the subset with no scheduled retry. Only retryable
+failures contribute to `next_retry_at`.
+
+Invalid image data and provider rejections (HTTP 400, 413, 415 or 422)
+stop the job. `get_image_description` and bundled analysis report
+`failed_permanently` and `retryable: false` with a sanitized reason.
+Editing prose or reordering the same rejected image within a note keeps
+that result without another failure event. Change the URL, replace the
+inline data or update the local attachment to trigger a fresh check.
+If a remote endpoint is repaired at the same URL, the running reader
+doesn't probe it again. A fresh reader index can retry once the media
+service's 24-hour rejection cache expires.
+
+The worker retries a busy or unavailable cache, unavailable media service
+or full queue after 15 seconds. Other retryable failures wait 15 minutes.
+Editing prose keeps captions and retry times for unchanged images at the
+same embed index.
 A shared authentication or rate-limit failure pauses new API calls while
 cache hits remain available. A changed key releases these waits early.
 

@@ -35,7 +35,7 @@ pub struct Entry {
     pub is_directory: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 pub struct FileStamp {
     pub modified: SystemTime,
     size: u64,

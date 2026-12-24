@@ -184,6 +184,76 @@ fn serve_json(
 const REMOTE: &str = "https://example.org/image.png";
 
 #[test]
+fn rejection_keys_follow_request_options_even_when_captions_are_shared() {
+    let a = ProfileAnalysis::new("A", settings(), false);
+    let mut changed = settings();
+    changed.model = "other".into();
+    let b = ProfileAnalysis::new("A", changed, false);
+    let c = ProfileAnalysis::new("B", settings(), false);
+    let input = REMOTE.as_bytes();
+    assert!(a.keys.key(input) == b.keys.key(input));
+    assert!(a.rejections.key(input) != a.keys.key(input));
+    assert!(a.rejections.key(input) != b.rejections.key(input));
+    assert!(a.rejections.key(input) != c.rejections.key(input));
+}
+
+#[tokio::test]
+#[ignore = "Run with python -B tests/redis_cache.py against its disposable Redis"]
+async fn redis_remembers_image_rejections_without_replaying_paid_calls() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("key");
+    fs::write(&path, "fixture").unwrap();
+    const FIXED: &str = "https://example.org/fixed.png";
+    let server = thread::spawn(move || {
+        serve(&listener, "fixture", REMOTE, 400, "private URL in response");
+        serve(&listener, "fixture", FIXED, 503, "offline");
+        serve(&listener, "fixture", FIXED, 200, &success().to_string());
+    });
+    tokio::task::spawn_blocking(move || {
+        let analyzer = || Analyzer {
+            settings: BTreeMap::from([(
+                "Fixture".into(),
+                ProfileAnalysis::new("Fixture", settings(), false),
+            )]),
+            meter: None,
+            cache: ResultCache::test_instance(),
+            key_file: ApiKeyFile::new(path.clone(), 4096),
+            client: ChatClient::loopback(port),
+            paused: None,
+        };
+        let mut activity = Activity::default();
+        for _ in 0..2 {
+            let result = analyzer().describe_url("Fixture", REMOTE, &mut activity);
+            assert_eq!(result.unwrap_err(), "http_400");
+        }
+        assert_eq!(activity.provider_attempts, 1);
+        assert_eq!(activity.cache_hits, 1);
+        assert_eq!(
+            analyzer()
+                .describe_url("Fixture", FIXED, &mut activity)
+                .unwrap_err(),
+            "http_503"
+        );
+        for _ in 0..2 {
+            assert_eq!(
+                analyzer()
+                    .describe_url("Fixture", FIXED, &mut activity)
+                    .unwrap(),
+                "A train"
+            );
+        }
+        assert_eq!(activity.provider_attempts, 3);
+        assert_eq!(activity.provider_errors, 2);
+        assert_eq!(activity.cache_hits, 2);
+    })
+    .await
+    .unwrap();
+    server.join().unwrap();
+}
+
+#[test]
 fn provider_and_cached_captions_share_one_byte_limit() {
     assert!(valid_caption(&"é".repeat(8192)));
     assert!(!valid_caption(&"é".repeat(8193)));
@@ -266,6 +336,32 @@ async fn errors_expose_only_known_codes_without_redirects_or_retries() {
             failure(status, "private".into()).await,
             format!("http_{status}")
         );
+    }
+}
+
+#[test]
+fn only_rejected_inputs_suppress_future_attempts() {
+    for reason in [
+        "invalid_image",
+        "http_400",
+        "http_413",
+        "http_415",
+        "http_422",
+    ] {
+        assert!(Analyzer::rejected_input(reason), "{reason}");
+    }
+    for reason in [
+        "http_401",
+        "http_403",
+        "http_429",
+        "http_503",
+        "timeout",
+        "transport",
+        "insufficient_quota",
+        "cache_unavailable_or_busy",
+        "invalid_response",
+    ] {
+        assert!(!Analyzer::rejected_input(reason), "{reason}");
     }
 }
 

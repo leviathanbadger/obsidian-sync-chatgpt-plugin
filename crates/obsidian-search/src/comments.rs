@@ -118,6 +118,7 @@ impl Media {
             Image::Pending => MediaStatus::Pending,
             Image::Ready => MediaStatus::Ready,
             Image::Failed => MediaStatus::Failed,
+            Image::FailedPermanently => MediaStatus::FailedPermanently,
             Image::NotIndexed => MediaStatus::NotIndexed,
             Image::Disabled => MediaStatus::Disabled,
             Image::Skipped => MediaStatus::Skipped,

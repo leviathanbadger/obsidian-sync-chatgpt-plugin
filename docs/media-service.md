@@ -152,6 +152,13 @@ curl -fsS -H 'Content-Type: application/json' "$api/v1/videos/metadata" \
   under the same configuration. Already-dispatched jobs with unknown outcome
   return `interrupted`. Running work can finish during graceful shutdown.
   Use one writer of the job directory. Do not scale this Deployment horizontally.
+- For image descriptions, Redis remembers provider input rejections (HTTP
+  400, 413, 415 and 422) for 24 hours. The cache stores only a status code
+  under a key derived from the profile, effective request settings and
+  image bytes or URL. A hit avoids another paid attempt and returns the
+  failure to the caller. Credentials, rate limits, network failures and
+  server errors never populate this cache. Expiry alone does not restart
+  a reader job that already ended.
 
 ## Upgrade an existing Obsidian installation
 

@@ -35,11 +35,16 @@ def main():
                 raise TimeoutError("Temporary Redis failed to start")
             time.sleep(0.2)
 
-        def run_test(name):
-            subprocess.run(["cargo", "test", "--locked", "-p", "obsidian-cache", name, "--", "--ignored"],
+        def run_test(name, package="obsidian-cache"):
+            subprocess.run(["cargo", "test", "--locked", "-p", package, name, "--", "--ignored"],
                            env={**os.environ, "TEST_REDIS_PORT": port}, cwd=deploy.ROOT, check=True)
 
         run_test("redis_reservations_and_results")
+        run_test("redis_remembers_image_rejections", "obsidian-images")
+        keys = docker("exec", container, "redis-cli", "--scan", "--pattern", "obsidian:result:v1:*")
+        rejection, = [key for key in keys.splitlines()
+                      if docker("exec", container, "redis-cli", "GET", key) == "ready:http_400"]
+        assert 86300 <= int(docker("exec", container, "redis-cli", "TTL", rejection)) <= 86400
         response = docker("exec", container, "redis-cli", "CONFIG", "SET", "maxmemory", "1")
         assert response == "OK"
         run_test("redis_full_cache")

@@ -129,6 +129,25 @@ impl ChatCompletions {
 struct ProfileAnalysis {
     chat: ChatCompletions,
     keys: KeyPrefix,
+    rejections: KeyPrefix,
+}
+
+impl ProfileAnalysis {
+    fn new(name: &str, chat: ChatCompletions, invalidate_on_change: bool) -> Self {
+        let keys = chat.cache_prefix(name, invalidate_on_change);
+        // Rejections always depend on the effective request, even if the
+        // operator elects to reuse successful captions across model changes.
+        let rejections = KeyPrefix::new(&[
+            b"image-rejection:v1",
+            name.as_bytes(),
+            json!(chat.request(String::new())).to_string().as_bytes(),
+        ]);
+        Self {
+            chat,
+            keys,
+            rejections,
+        }
+    }
 }
 
 pub struct Analyzer {
@@ -145,6 +164,15 @@ fn valid_caption(text: &str) -> bool {
 }
 
 impl Analyzer {
+    /// These responses reject the input itself. A missing key, rate limit,
+    /// service outage or transport error must never poison an image key.
+    pub fn rejected_input(reason: &str) -> bool {
+        matches!(
+            reason,
+            "invalid_image" | "http_400" | "http_413" | "http_415" | "http_422"
+        )
+    }
+
     pub fn credential_failure(reason: &str) -> bool {
         matches!(
             reason,
@@ -176,8 +204,8 @@ impl Analyzer {
             if !chat.valid() {
                 return Err("Invalid OpenAI image analysis settings");
             }
-            let keys = chat.cache_prefix(&name, invalidate_on_change);
-            prepared.insert(name, ProfileAnalysis { chat, keys });
+            let profile = ProfileAnalysis::new(&name, chat, invalidate_on_change);
+            prepared.insert(name, profile);
         }
         let cache =
             ResultCache::configured().map_err(|_| "Image analysis requires a Redis socket")?;
@@ -229,13 +257,33 @@ impl Analyzer {
         url: impl FnOnce() -> String,
         activity: &mut Activity,
     ) -> Result<String, String> {
-        let ProfileAnalysis { chat, keys } = self.settings.get(name).ok_or("disabled")?;
+        let ProfileAnalysis {
+            chat,
+            keys,
+            rejections,
+        } = self.settings.get(name).ok_or("disabled")?;
         let key = keys.key(input);
         let mut cache_hit = true;
         let mut failure = None;
         self.cache
             .get_or_compute(&key, || {
                 cache_hit = false;
+                // Check under the caption lease, before consuming any budget.
+                // A rejection can never be read as a caption.
+                let rejected = rejections.key(input);
+                match self.cache.get(&rejected) {
+                    Ok(Some(code)) if Self::rejected_input(&code) => {
+                        activity.cache_hits += 1;
+                        failure = Some(code);
+                        return None;
+                    }
+                    Ok(None) => {}
+                    Ok(Some(_)) => return None,
+                    Err(_) => {
+                        failure = Some("cache_unavailable_or_busy".into());
+                        return None;
+                    }
+                }
                 // The shared key may be rate limited across profiles.
                 // Cache hits remain available during the cooldown.
                 if let Some((until, reason)) = &self.paused
@@ -266,6 +314,15 @@ impl Analyzer {
                         Some(text)
                     }
                     Err(reason) => {
+                        if Self::rejected_input(&reason) {
+                            // Preserve the provider disposition even if Redis
+                            // becomes unavailable after the failed request.
+                            let _ = self.cache.get_or_compute_with_ttl(
+                                &rejected,
+                                std::num::NonZeroU64::new(86400),
+                                || Some(reason.clone()),
+                            );
+                        }
                         if Self::credential_failure(&reason) {
                             self.key_file.watch();
                             self.paused =

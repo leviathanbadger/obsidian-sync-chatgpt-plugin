@@ -78,6 +78,13 @@ pub enum DailyLimit {
 }
 
 impl ResultCache {
+    /// Only for tests/redis_cache.py's disposable loopback instance.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn test_instance() -> Self {
+        let port: u16 = std::env::var("TEST_REDIS_PORT").unwrap().parse().unwrap();
+        Self(Client::open(format!("redis://127.0.0.1:{port}")).unwrap())
+    }
+
     /// No fallback to a network listener or an unguarded paid computation.
     pub fn configured() -> Result<Self, CacheError> {
         let path = std::env::var("OBSIDIAN_CACHE_SOCKET").map_err(|_| CacheError::Disabled)?;

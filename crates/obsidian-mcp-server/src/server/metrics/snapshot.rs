@@ -176,6 +176,11 @@ impl Samples<'_> {
             metric.set(count as i64);
             registry.register(Box::new(metric))?;
         }
+        s.gauge(
+            "image_analysis_failed_permanently",
+            "Subset of failed image embeds with no scheduled retry.",
+            images.failed_permanently as i64,
+        )?;
         if let Some(time) = images.next_retry {
             s.gauge(
                 "image_next_retry_timestamp_seconds",
@@ -186,7 +191,7 @@ impl Samples<'_> {
         let work = index.image_activity;
         s.counter(
             "image_cache_hits_total",
-            "Valid image descriptions reused from cache.",
+            "Image descriptions and input rejections reused from cache.",
             work.cache_hits,
         )?;
         s.counter(

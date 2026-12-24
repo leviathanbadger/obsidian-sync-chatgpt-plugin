@@ -119,7 +119,7 @@ fn failure_reason(code: &str) -> &'static str {
         "http_401" | "http_403" => "provider_access_denied",
         "http_429" | "rate_limit_exceeded" => "provider_rate_limited",
         "insufficient_quota" | "credit_balance_exhausted" => "provider_quota_exhausted",
-        "http_400" => "provider_rejected_image",
+        "http_400" | "http_413" | "http_415" | "http_422" => "provider_rejected_image",
         "cache_unavailable_or_busy" => "cache_unavailable_or_busy",
         "cache_publish_failed" => "cache_publish_failed",
         "invalid_cached_caption" => "invalid_cached_caption",
@@ -205,7 +205,11 @@ impl State {
             }
             Some(job) => match &job.failure {
                 Some((_, code)) => report(
-                    DescriptionStatus::Failed,
+                    if job.next.is_some() {
+                        DescriptionStatus::Failed
+                    } else {
+                        DescriptionStatus::FailedPermanently
+                    },
                     None,
                     Some(failure_reason(code)),
                     job.next.is_some(),
@@ -252,7 +256,8 @@ impl Queue {
                 self.order.remove(&(old, id.clone()));
                 let job = Arc::make_mut(job);
                 job.next = Some(now);
-                job.failure = None;
+                // Keep the current failure visible until a real outcome arrives.
+                // Periodic credential probes must not emit duplicate transitions.
                 self.order.insert((now, id.clone()));
             }
         }
@@ -301,6 +306,8 @@ impl Queue {
                 if job.next.is_some() {
                     let retry = *when + retry_delay(error);
                     progress.next_retry = Some(progress.next_retry.map_or(retry, |r| r.min(retry)));
+                } else {
+                    progress.failed_permanently += 1;
                 }
             }
         }
@@ -341,6 +348,16 @@ impl Queue {
             *old = files;
             let catalog = Catalog::new(old);
             self.skipped.retain(|(file, _), _| file.vault != name);
+            // Inserting an earlier embed changes indices, not the rejected
+            // input. Keep terminal outcomes for this note across reordering.
+            let rejected = self
+                .jobs
+                .iter()
+                .filter(|((file, _), job)| {
+                    file.vault == name && job.failure.is_some() && job.next.is_none()
+                })
+                .map(|((file, _), job)| ((file.path.as_str(), &job.source), job))
+                .collect::<HashMap<_, _>>();
             let mut jobs = BTreeMap::new();
             let mut stale = Vec::new();
             for (file, doc) in &index.docs {
@@ -379,6 +396,10 @@ impl Queue {
                         stale.push(id.clone())
                     }
                     if let Some(source) = source {
+                        if let Some(job) = rejected.get(&(file.path.as_str(), &source)) {
+                            jobs.insert(id, Arc::clone(job));
+                            continue;
+                        }
                         jobs.insert(
                             id,
                             Arc::new(Job {
@@ -444,8 +465,7 @@ impl Queue {
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
         let next = if let Some((_, reason)) = &failure {
-            // An inline payload is immutable until the comment or note changes.
-            (!(reason == "invalid_image" && matches!(job.source, Source::Data(_))))
+            (!obsidian_images::Analyzer::rejected_input(reason))
                 .then(|| Instant::now() + retry_delay(reason))
         } else if matches!(job.source, Source::Local(..)) {
             Some(Instant::now() + Duration::from_secs(300))
@@ -502,6 +522,100 @@ mod tests {
     use super::*;
     use obsidian_vaults::{Vaults, content_revision};
     use std::fs;
+
+    #[test]
+    fn rejected_image_survives_reordering_without_provider_alerts_or_retries() {
+        use crate::comments::MediaStatus;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("One");
+        fs::create_dir_all(root.join(".obsidian")).unwrap();
+        let path = root.join("Note.md");
+        let text = "![](https://example.org/missing.png)";
+        fs::write(&path, text).unwrap();
+        let vaults = Vaults::new(vec!["One".into()])
+            .unwrap()
+            .mount(tmp.path())
+            .unwrap();
+        let state = Arc::new(RwLock::new(State::default()));
+        let mut watcher = Watcher::new(state.clone());
+        state
+            .write()
+            .unwrap()
+            .images
+            .enabled
+            .insert("One".into(), (Files::new(), 4));
+        watcher.refresh(&vaults);
+        let file = FileId {
+            vault: "One".into(),
+            path: "Note.md".into(),
+        };
+        let baseline = state
+            .read()
+            .unwrap()
+            .processing
+            .page("One", None, 1)
+            .unwrap()
+            .next_cursor;
+        let finish = |reason: &str| {
+            let mut lock = state.write().unwrap();
+            let State {
+                images,
+                index,
+                status,
+                processing,
+                ..
+            } = &mut *lock;
+            let (id, job) = images.take().unwrap();
+            images.finish(
+                processing,
+                index,
+                status.get_mut("One").unwrap(),
+                id,
+                &job,
+                (Err(reason.into()), None),
+            );
+        };
+        finish("http_400");
+        let edited = format!("More prose\n![](missing.png)\n{text}");
+        for (revision, i) in [(text, 0), (edited.as_str(), 1)] {
+            fs::write(&path, revision).unwrap();
+            watcher.refresh(&vaults);
+            let mut lock = state.write().unwrap();
+            lock.images.resume_after_rotation();
+            assert!(lock.images.take().is_none());
+            let report = lock
+                .image_description(&file, &content_revision(revision), i)
+                .unwrap();
+            assert_eq!(report.status, DescriptionStatus::FailedPermanently);
+            assert_eq!(report.reason, Some("provider_rejected_image"));
+            assert!(!report.retryable);
+            let progress = lock.images.progress("One", &lock.status["One"]);
+            assert_eq!((progress.failed, progress.failed_permanently), (1, 1));
+            assert!(progress.next_retry.is_none());
+            let mut blocks = ProviderBlocks::default();
+            lock.images.blocks("One", &mut blocks);
+            assert!(blocks.openai.is_empty());
+            let events = lock.processing.page("One", Some(&baseline), 50).unwrap();
+            assert_eq!(events.changes.len(), 1);
+            assert_eq!(events.changes[0].status, MediaStatus::FailedPermanently);
+        }
+        let fixed = edited.replace("missing.png)", "replacement.png)");
+        fs::write(&path, &fixed).unwrap();
+        watcher.refresh(&vaults);
+        finish("http_503");
+        let lock = state.read().unwrap();
+        let report = lock
+            .image_description(&file, &content_revision(&fixed), 1)
+            .unwrap();
+        assert_eq!(report.status, DescriptionStatus::Failed);
+        assert!(report.retryable);
+        assert!(
+            lock.images
+                .progress("One", &lock.status["One"])
+                .next_retry
+                .is_some()
+        );
+    }
 
     #[test]
     fn only_pre_request_cache_failures_get_a_short_retry() {
@@ -677,7 +791,23 @@ mod tests {
             assert_eq!(lock.images.progress("One", &lock.status["One"]).failed, 1);
             assert!(lock.images.take().is_none());
             lock.images.resume_after_rotation();
-            assert_eq!(lock.images.take().unwrap().0, id);
+            let (retry, job) = lock.images.take().unwrap();
+            assert_eq!(retry, id);
+            let State {
+                images,
+                processing,
+                index,
+                status,
+                ..
+            } = &mut *lock;
+            images.finish(
+                processing,
+                index,
+                status.get_mut("One").unwrap(),
+                retry,
+                &job,
+                (Err("http_429".into()), None),
+            );
             assert!(lock.images.take().is_none());
         }
         fs::remove_file(root.join("art.png")).unwrap();

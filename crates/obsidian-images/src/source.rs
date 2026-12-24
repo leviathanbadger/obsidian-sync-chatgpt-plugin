@@ -107,7 +107,7 @@ impl Picture {
     }
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Hash)]
 pub enum Source {
     Local(String, FileStamp),
     Data(std::sync::Arc<str>),
