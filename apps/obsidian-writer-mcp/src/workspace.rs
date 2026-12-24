@@ -87,6 +87,7 @@ pub struct Config {
 pub struct Identity(u64, u64);
 
 pub struct Plan {
+    pub writer_frontmatter: bool,
     pub review: crate::media::Manifest,
     pub before: String,
     pub after: String,
@@ -405,17 +406,23 @@ impl Config {
         }
         identities.insert(path.clone(), identity);
         let mut images = crate::images::Verifier::default();
-        let (preview, after) =
-            batch.plan_with_media(&before, &inputs, &self.heading_levels, |target| {
-                images.check(self, path, target)
-            })?;
+        let writer_frontmatter =
+            self.owns_frontmatter(path, &identities[path], &batch.destination.revision);
+        let plan = batch.plan_for_writer(
+            &before,
+            &inputs,
+            &self.heading_levels,
+            writer_frontmatter,
+            |target| images.check(self, path, target),
+        )?;
         Ok(Plan {
+            writer_frontmatter: plan.writer_frontmatter,
             before,
-            after,
+            after: plan.after,
             identities,
             image_digests: images.digests,
             review: images.review,
-            preview,
+            preview: plan.preview,
         })
     }
 

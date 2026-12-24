@@ -35,6 +35,14 @@ pub fn valid_id(name: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+/// Only the caller's private journal can establish ownership across saves.
+/// This flag is never a field of the client-supplied request or batch.
+pub struct PlannedEdit {
+    pub preview: Preview,
+    pub after: String,
+    pub writer_frontmatter: bool,
+}
+
 impl Batch {
     pub fn validate(&self) -> Result<()> {
         if !valid_id(&self.idempotency_key)
@@ -84,12 +92,13 @@ impl Batch {
         sources: &BTreeMap<String, String>,
         levels: &[u8],
     ) -> Result<(Preview, String)> {
-        self.plan_inner::<GROUP>(before, sources, levels, |item| match item {
+        self.plan_inner::<GROUP>(before, sources, levels, false, |item| match item {
             Media::Youtube {
                 embedded: false, ..
             } => Ok(()),
             _ => Err("An embed validator is required"),
         })
+        .map(|plan| (plan.preview, plan.after))
     }
 
     /// As with plan(), the caller supplies policy-checked notes. Additionally
@@ -101,8 +110,21 @@ impl Batch {
         levels: &[u8],
         validate: impl FnMut(&Media) -> Result<()>,
     ) -> Result<(Preview, String)> {
+        self.plan_for_writer(before, sources, levels, false, validate)
+            .map(|plan| (plan.preview, plan.after))
+    }
+
+    /// Set writer_frontmatter only for an exact identity and revision match.
+    pub fn plan_for_writer(
+        &self,
+        before: &str,
+        sources: &BTreeMap<String, String>,
+        levels: &[u8],
+        writer_frontmatter: bool,
+        validate: impl FnMut(&Media) -> Result<()>,
+    ) -> Result<PlannedEdit> {
         self.validate()?;
-        self.plan_inner::<true>(before, sources, levels, validate)
+        self.plan_inner::<true>(before, sources, levels, writer_frontmatter, validate)
     }
 
     fn plan_inner<const GROUP: bool>(
@@ -110,8 +132,9 @@ impl Batch {
         before: &str,
         sources: &BTreeMap<String, String>,
         levels: &[u8],
+        writer_frontmatter: bool,
         mut validate: impl FnMut(&Media) -> Result<()>,
-    ) -> Result<(Preview, String)> {
+    ) -> Result<PlannedEdit> {
         if self.destination.revision != content_revision(before) {
             return Err("Stale destination revision");
         }
@@ -124,6 +147,8 @@ impl Batch {
             inputs.insert(name.clone(), Input::parse(text)?);
         }
         let mut current = Input::parse(before)?;
+        // body_start may include a UTF-8 BOM even without a YAML header.
+        let owns_header = current.note.body_start <= 3 || writer_frontmatter;
         let images = media::Changes::capture(&current, true);
         let regions = guard::Regions::capture(&current, &mut validate)?;
         let mut targets = Targets {
@@ -225,6 +250,10 @@ impl Batch {
                 }
             }
         }
+        // Finish metadata cleanup once, after both grouped and serial edits.
+        if owns_header {
+            metadata::remove_empty_header(&mut current)?;
+        }
         regions.verify(&current)?;
         images.verify(media::Changes::capture(&current, true), validate)?;
         if current.doc.owners(&current.note)? != current.owners {
@@ -279,8 +308,9 @@ impl Batch {
         if removed.len() + inserted.len() > 128 * 1024 {
             return Err("Preview exceeds 128 KiB");
         }
-        Ok((
-            Preview {
+        Ok(PlannedEdit {
+            writer_frontmatter: owns_header && current.note.body_start > 3,
+            preview: Preview {
                 before_revision: self.destination.revision.clone(),
                 after_revision: content_revision(&after),
                 outcomes,
@@ -289,6 +319,6 @@ impl Batch {
                 inserted: inserted.into(),
             },
             after,
-        ))
+        })
     }
 }

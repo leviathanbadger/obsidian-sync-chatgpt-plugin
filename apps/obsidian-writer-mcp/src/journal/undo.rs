@@ -22,6 +22,8 @@ impl Config {
         )?;
         let diff = &saved.receipt.preview;
         Ok(Plan {
+            // The exact inverse can restore a user-written YAML header.
+            writer_frontmatter: false,
             before: current,
             after: original,
             image_digests: images.digests,

@@ -1,6 +1,7 @@
 //! Persist proposals independently. Only the author can serialize a save and Sync publication.
 mod approval;
 mod desktop;
+mod frontmatter;
 mod notifications;
 use crate::media;
 mod queue;
@@ -735,6 +736,11 @@ impl Config {
         }
         record.receipt.status = Status::SavedLocally;
         self.save(&record)?;
+        // Missing evidence only disables future cleanup. It cannot undo a
+        // successful save or prevent its one authorized Sync publication.
+        if self.remember_frontmatter(path, &plan).is_err() {
+            eprintln!("Could not update frontmatter ownership in the private journal");
+        }
         if sync {
             // The durable uncertain state blocks automatic retries, including
             // after a crash between remote acceptance and journaling.

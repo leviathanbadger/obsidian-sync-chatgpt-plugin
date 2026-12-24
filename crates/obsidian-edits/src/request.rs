@@ -150,7 +150,7 @@ pub enum Edit {
         key: String,
         value: serde_json::Value,
     },
-    /// Remove a top-level YAML property. Missing keys are unchanged.
+    /// Remove a top-level YAML property. Missing keys are unchanged. Removing the last field also clears bare delimiters when the writer can verify it created the header.
     RemoveProperty { id: String, key: String },
     /// Rename a top-level YAML key without overwriting another property.
     RenameProperty {

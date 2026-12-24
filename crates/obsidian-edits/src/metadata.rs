@@ -352,3 +352,29 @@ pub(crate) fn apply(input: &Input, action: &Action) -> Result<(Input, Option<usi
     let owners = doc.owners(&note)?;
     Ok((Input { doc, note, owners }, None))
 }
+
+// Never discard comments, extra lines or alternative delimiters. Removing
+// the header must not expose a second YAML block or change the body.
+pub(crate) fn remove_empty_header(input: &mut Input) -> Result<()> {
+    if input.note.body_start <= 3
+        || !input.note.frontmatter.properties.is_empty()
+        || input.note.frontmatter.invalid_yaml
+        || !matches!(input.doc.rows.as_slice(), [a, b, ..] if a.text == "---" && b.text == "---")
+    {
+        return Ok(());
+    }
+    let original = input.doc.render();
+    for row in input.doc.rows.drain(..2) {
+        input.owners.remove(&row.id);
+    }
+    let text = input.doc.render();
+    let note = Structure::parse(&text);
+    if note.body_start > 3
+        || note.frontmatter.invalid_yaml
+        || text[note.body_start..] != original[input.note.body_start..]
+    {
+        return Err("Removing empty frontmatter would reinterpret the note body");
+    }
+    input.note = note;
+    Ok(())
+}

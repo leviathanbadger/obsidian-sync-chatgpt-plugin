@@ -124,6 +124,118 @@ fn duplicate_additions_or_absent_removals_preserve_the_original_bytes() {
     assert_eq!(cfg.preview(r).unwrap().status, Status::Unchanged);
 }
 
+fn fields(cfg: &Config, key: &str, operations: Value) -> Request {
+    serde_json::from_value(json!({"vault":"sample","idempotency_key":key,
+        "destination":{"path":"List.md","revision":cfg.revision("List.md").unwrap()},
+        "operations":operations}))
+    .unwrap()
+}
+
+#[test]
+fn removing_last_writer_property_restores_exact_body_across_restarts() {
+    for original in [
+        "Body",
+        "\u{feff}## Heading\r\n\r\n- [ ] Task\r\n",
+        "",
+        "Intro\n```\nprotected\n```\n",
+    ] {
+        let (base, cfg) = fixture();
+        fs::write(cfg.root.join("List.md"), original).unwrap();
+        let set = fields(
+            &cfg,
+            "add",
+            json!([{"id":"set","op":"set_property","key":"status","value":"open"}]),
+        );
+        let added = approved(&cfg, set);
+        assert!(Structure::parse(&added).body_start > 3);
+        let cfg = Config::load(&base.path().join("policy.json")).unwrap();
+        let remove = fields(
+            &cfg,
+            "remove",
+            json!([{"id":"rm","op":"remove_property","key":"status"}]),
+        );
+        assert_eq!(approved(&cfg, remove), original);
+    }
+}
+
+#[test]
+fn writer_frontmatter_survives_intermediate_saves_until_it_is_empty() {
+    let (_base, cfg) = fixture();
+    let original = fs::read_to_string(cfg.root.join("List.md")).unwrap();
+    for (op, key) in [
+        ("set_property", "a"),
+        ("set_property", "b"),
+        ("remove_property", "a"),
+        ("remove_property", "b"),
+    ] {
+        let mut edit = json!({"id":"edit","op":op,"key":key});
+        if op == "set_property" {
+            edit["value"] = json!(true);
+        }
+        let r = fields(&cfg, &format!("{op}-{key}"), json!([edit]));
+        let text = approved(&cfg, r);
+        if op == "remove_property" && key == "b" {
+            assert_eq!(text, original);
+        } else {
+            assert!(text.starts_with("---\n"));
+        }
+    }
+}
+
+#[test]
+fn set_and_remove_in_one_batch_preserves_existing_header_or_absence() {
+    for original in ["Body\n", "---\n---\nBody\n"] {
+        let (_base, cfg) = fixture();
+        let request = plan(
+            &cfg,
+            original,
+            json!([
+                {"id":"add","op":"set_property","key":"status","value":"open"},
+                {"id":"delete","op":"remove_property","key":"status"}
+            ]),
+        );
+        assert_eq!(cfg.preview(request).unwrap().status, Status::Unchanged);
+    }
+}
+
+#[test]
+fn no_cleanup_for_existing_yaml_or_changed_or_replaced_notes() {
+    for scenario in ["existing", "external", "replace", "preview"] {
+        let (_base, cfg) = fixture();
+        let path = cfg.root.join("List.md");
+        let set = plan(
+            &cfg,
+            if scenario == "existing" {
+                "---\n---\nBody\n"
+            } else {
+                "Body\n"
+            },
+            json!([{"id":"set","op":"set_property","key":"status","value":"open"}]),
+        );
+        if scenario == "preview" {
+            cfg.preview(set).unwrap();
+            fs::write(&path, "---\nstatus: open\n---\nBody\n").unwrap();
+        } else {
+            let added = approved(&cfg, set);
+            if scenario == "external" {
+                fs::write(&path, added.replace("Body", "Changed")).unwrap();
+            } else if scenario == "replace" {
+                fs::rename(&path, cfg.root.join("Backup.md")).unwrap();
+                fs::write(&path, added).unwrap();
+            }
+        }
+        let remove = fields(
+            &cfg,
+            "rm",
+            json!([{"id":"rm","op":"remove_property","key":"status"}]),
+        );
+        assert!(
+            approved(&cfg, remove).starts_with("---\n---\n"),
+            "{scenario}"
+        );
+    }
+}
+
 #[test]
 fn removing_final_property_preserves_comment_only_frontmatter() {
     let (_base, cfg) = fixture();

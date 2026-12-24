@@ -284,7 +284,8 @@ operation leaves no usable reference.
 | Same relative `position` | `insert_block`, `move_block` | Sibling paragraph or list |
 | Same relative `position` | `create_task`, `copy_task`, `move_task`, `update_task` | Sibling task |
 
-Section operations return the section, including a reused heading.
+`ensure_section`, `update_section` and `move_section` return the section,
+including a reused heading. Section removals return no placement reference.
 Creating, copying, moving or updating a task returns that task. Inserting,
 moving or updating a block returns that paragraph or list. `split_list`
 returns the second list and `merge_lists` the combined list. A list result
@@ -292,7 +293,7 @@ does not select its first checkbox. Deletions, property edits and patches
 provide no usable placement reference. Root, first and last take no selector.
 
 **All other targets require an original block.** This includes task and
-block updates, moves and removals, both list operations and paragraph
+block updates, moves and removals, both section removals, both list operations and paragraph
 patches. `copy_task.target` belongs to the original source note. The
 `before` field of `split_list` and the `second` and `separator` fields of
 `merge_lists` also use original blocks. These fields pin the rows used for
@@ -373,6 +374,15 @@ returned revision with `preview_edits`. Metadata edits work with
 | `rename_tag` | `tag`, `new_tag` | Rename an exact tag in this note only. Subtags are independent. |
 | `add_alias`, `remove_alias` | `alias` | Add a unique note alias or remove matching aliases. Matching is case sensitive. |
 | `rename_alias` | `alias`, `new_alias` | Rename an alias in this note. Links elsewhere stay unchanged. |
+
+When the writer creates frontmatter, removing the last property also
+removes the bare `---` delimiters. This works within a batch and across
+writer saves. A private journal stamp ties the last saved revision to
+the vault, path and file identity. The writer adds no bookkeeping to the
+note. Existing headers, comments and extra lines are preserved. A changed
+revision, file replacement, missing stamp or exact undo leaves ownership
+unconfirmed, so the writer keeps the delimiters. Pre-upgrade saves have
+no stamp. An empty list or a null value is still a property.
 
 Example operations for one preview and one approval follow.
 
