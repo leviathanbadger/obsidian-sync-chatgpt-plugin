@@ -99,7 +99,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Diagnose a batch without queueing or reserving a key. Reports policy violations by operation ID and checks permitted edits together for conflicts. Fix property_denied and patch_disabled before preview, even with best_effort. A null operation_id indicates a batch-wide problem that may limit diagnosis. A writer_busy error means no check ran. Retry after retry_after_seconds. See get_edit_policy.operation_guide for fields per op.",
+        description = "Dry run without reserving a key. Checks permitted edits together. Fix property_denied and patch_disabled even with best_effort. A null operation_id means a batch issue. On writer_busy no check ran. Wait retry_after_seconds. Gateway errors appear in structuredContent.error and JSON text. See get_edit_policy.operation_guide for fields per op.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn check_edit_conflicts(
@@ -145,7 +145,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Submit once. Check get_edit_policy first. Configured review may send images, video IDs, descriptions and new or changed text lines to providers before queueing. A custom classifier and media analysis may cost money. Conditional mode can publish automatically. Check approval_history and screening. Failures require human approval even in automatic mode. Automatic mode otherwise authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. For writer_busy or sync_pending wait retry_after_seconds, check get_edit_status and retry only the same unsubmitted preview. Never retry an uncertain save.",
+        description = "Submit once. Check get_edit_policy first. Configured review may send images, video IDs, descriptions and new or changed text lines to providers before queueing. A custom classifier and media analysis may cost money. Conditional mode can publish automatically. Check approval_history and screening. Failures require human approval even in automatic mode. Automatic mode otherwise authorizes unattended publication including safe relocation. Manual mode requires separate human approval. Queued or approved does not mean saved. Check get_edit_status. For writer_busy or sync_pending wait retry_after_seconds, check get_edit_status and retry only the same unsubmitted preview once clear. Never submit blocking_proposal_id or retry an uncertain save. Stop on recovery_required. Gateway error fields are under structuredContent.error or in the JSON text.",
         annotations(
             destructive_hint = true,
             idempotent_hint = true,

@@ -269,8 +269,26 @@ upload is `published`, proposals that don't use the unverified note as
 a source or destination can enter the queue. Publication waits for
 verification even for independent notes.
 
-Inspect the MCP error's `data.code` and `data.retryable`. A busy check
-returns a tool error, so no operation conflicts were diagnosed.
+For the three writer states below, the Gateway planner returns an MCP tool
+failure (`isError: true`). Read `structuredContent.error` or parse the same
+JSON from the first text block. Docker Gateway drops JSON-RPC error data,
+so the planner includes the original number as `rpc_code` in the payload.
+Direct stdio clients still receive the number in `error.code` and the
+details in `error.data`. A busy check diagnosed no operation conflicts.
+
+```json
+{
+  "error": {
+    "code": "writer_busy",
+    "rpc_code": -32041,
+    "retryable": true,
+    "retry_after_seconds": 2,
+    "operation_id": null,
+    "reason": "Writer busy",
+    "next_step": "Wait and retry the same request. For apply_edits check get_edit_status first and retry only a preview"
+  }
+}
+```
 
 | Code | JSON-RPC | Next step |
 | --- | --- | --- |

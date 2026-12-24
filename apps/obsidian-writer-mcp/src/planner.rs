@@ -1,6 +1,8 @@
 //! Authenticated loopback transport for Docker Gateway. Resolve an exact
 //! vault on every request, including proposal lookups. No author methods.
 mod schema;
+#[cfg(test)]
+mod tests;
 
 use super::Config;
 use axum::{
@@ -98,7 +100,21 @@ impl ServerHandler for Planner {
         })
         .await
         .map_err(|_| ErrorData::internal_error("Planner unavailable", None))?
+        .or_else(gateway_error)
     }
+}
+
+// Docker Gateway drops JSON-RPC error.data. Preserve writer state failures in
+// both MCP result formats without changing stdio or protocol-level errors.
+fn gateway_error(mut error: ErrorData) -> Result<CallToolResponse, ErrorData> {
+    if !matches!(error.code.0, -32043..=-32041) {
+        return Err(error);
+    }
+    let Some(serde_json::Value::Object(fields)) = &mut error.data else {
+        return Err(error);
+    };
+    fields.insert("rpc_code".into(), error.code.0.into());
+    Ok(CallToolResult::structured_error(serde_json::json!({"error": fields})).into())
 }
 
 impl Config {
@@ -127,13 +143,17 @@ async fn authorize(request: Request<Body>, next: Next) -> Result<Response, Statu
     Ok(next.run(request).await)
 }
 
-pub async fn serve() -> obsidian_edits::Result<()> {
-    let planner = Planner(Arc::new(Config::planners()?));
-    let http = StreamableHttpServerConfig::default()
+fn http_config() -> StreamableHttpServerConfig {
+    StreamableHttpServerConfig::default()
         .with_legacy_session_mode(false)
         .with_json_response(true)
         .with_max_request_body_bytes(512 * 1024)
-        .enforce_origin_validation();
+        .enforce_origin_validation()
+}
+
+pub async fn serve() -> obsidian_edits::Result<()> {
+    let planner = Planner(Arc::new(Config::planners()?));
+    let http = http_config();
     let _sessions = http.cancellation_token.clone().drop_guard();
     let mcp: StreamableHttpService<Planner, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(planner.clone()), Default::default(), http);
