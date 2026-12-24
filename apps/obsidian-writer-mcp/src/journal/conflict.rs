@@ -29,7 +29,11 @@ impl Conflict {
         let (code, next) = match reason {
             "Overlapping edits or relocated anchor" => (
                 "overlap",
-                "Separate conflicting operations or reference a prior result",
+                "Combine changes to the same target or separate conflicting operations",
+            ),
+            _ if reason.contains("operation_ref") => (
+                "invalid_operation_ref",
+                "Check get_edit_policy.operation_guide. Use the final values on creation or select an original block from writer discovery",
             ),
             "Property changed since discovery. Refresh get_note_properties" => (
                 "property_changed",

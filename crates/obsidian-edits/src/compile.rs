@@ -1,5 +1,5 @@
-//! Resolve all semantic addresses against the same input snapshots, before
-//! applying any operation. The journal stores only the resulting pinned plan.
+//! Resolve original blocks against the same input snapshots. Preserve prior
+//! result IDs for supported placements and section edits during application.
 use crate::blocks::{Action, Anchor, Bound, Gap, Site};
 use crate::{
     Batch, Operation, Policy, Position, Result, SectionPosition,
@@ -17,6 +17,50 @@ struct Compiler<'a> {
     id: String,
 }
 type Address = (Option<usize>, Option<String>);
+
+// These selectors participate in overlap, identity and permission checks
+// against original rows. Only placement and section selectors are late-bound.
+fn check_original_selectors(edit: &Edit) -> Result<()> {
+    use Edit::*;
+    match edit {
+        UpdateBlock { target, .. } if target.operation_ref.is_some() => Err(
+            "update_block.target requires an original paragraph. For a new paragraph put the final text in insert_block.block.text instead of using operation_ref",
+        ),
+        UpdateTask { target, .. } if target.operation_ref.is_some() => Err(
+            "update_task.target requires an original task. For a new task set text, marker and position on create_task instead of using operation_ref",
+        ),
+        CopyTask { target, .. } if target.operation_ref.is_some() => Err(
+            "copy_task.target cannot use operation_ref. Select a task from the pinned source note",
+        ),
+        SplitList { before, .. } if before.operation_ref.is_some() => {
+            Err("split_list.before cannot use operation_ref. Select an original direct task")
+        }
+        MergeLists {
+            second, separator, ..
+        } if second.operation_ref.is_some()
+            || separator
+                .as_ref()
+                .is_some_and(|s| s.operation_ref.is_some()) =>
+        {
+            Err(
+                "merge_lists.second and separator cannot use operation_ref. Select original blocks and confirm separator deletion with content_hash",
+            )
+        }
+        MoveBlock { target, .. }
+        | RemoveBlock { target, .. }
+        | SplitList { target, .. }
+        | MergeLists { target, .. }
+        | MoveTask { target, .. }
+        | RemoveTask { target, .. }
+        | Patch {
+            target: Some(target),
+            ..
+        } if target.operation_ref.is_some() => Err(
+            "Only update_section and move_section accept target.operation_ref. Select an original block for this operation",
+        ),
+        _ => Ok(()),
+    }
+}
 
 // Both explicit and completion-triggered deletions need an exact subtree
 // confirmation. Resolver::resolve checks the hash on both sides of a rebase.
@@ -318,6 +362,7 @@ impl<'a> Compiler<'a> {
     }
 
     fn compile(&mut self, edit: Edit) -> Result<Operation> {
+        check_original_selectors(&edit)?;
         use Edit::*;
         let block = |id, action| Operation::Block {
             id,

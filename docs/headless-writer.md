@@ -233,7 +233,8 @@ even if the client hides input descriptions. Every operation needs `op`
 and a unique `id`. A question mark marks an optional field. For example,
 `copy_task(destination, source, target, position?)` requires three more
 fields and accepts an optional placement. The question mark is omitted
-from the JSON field name.
+from the JSON field name. The [operation reference table](limited-writes.md#operation-references)
+lists which selectors can use an earlier result in a batch.
 
 1. Check `get_edit_policy`, then use `list_edit_blocks` or `get_note_properties`
    on the writer replica for revision and conflict detection. The reader's

@@ -29,6 +29,73 @@ fn prepare(cfg: &Config, text: &str) -> BlockPage {
 }
 
 #[test]
+fn updates_of_new_paragraphs_and_tasks_explain_the_original_target_requirement() {
+    for (create, update, hint) in [
+        (
+            json!({"op":"insert_block","id":"a","destination":{"kind":"root"},"position":{"kind":"first"},
+                "block":{"kind":"paragraph","text":"Example"}}),
+            "update_block",
+            "insert_block.block.text",
+        ),
+        (
+            json!({"op":"create_task","id":"a","destination":{"kind":"root"},"text":"Example"}),
+            "update_task",
+            "create_task",
+        ),
+    ] {
+        let (_base, cfg) = fixture();
+        let page = prepare(&cfg, "");
+        let request = batch(
+            &page,
+            json!([create, {
+                "op":update,"id":"b","target":{"operation_ref":"a"},"text":"Revised example"
+            }]),
+        );
+        let conflicts = cfg.conflicts(request.clone());
+        assert_eq!(conflicts.len(), 1);
+        let conflict = &conflicts[0];
+        assert_eq!(conflict.operation_id.as_deref(), Some("b"));
+        assert_eq!(conflict.code, "invalid_operation_ref");
+        assert!(conflict.reason.contains(update) && conflict.reason.contains(hint));
+        assert!(matches!(cfg.preview(request.clone()), Err(reason) if reason == conflict.reason));
+
+        let mut partial = request;
+        partial.failure_policy = obsidian_edits::Policy::BestEffort;
+        let preview = cfg.preview(partial).unwrap().preview;
+        assert_eq!(preview.outcomes[0].status, "planned");
+        assert_eq!(preview.outcomes[1].status, "skipped");
+        assert!(preview.inserted.contains("Example"));
+        assert!(!preview.inserted.contains("Revised"));
+    }
+}
+
+#[test]
+fn earlier_results_support_section_targets_parent_tasks_and_sibling_placement() {
+    let (_base, cfg) = fixture();
+    let page = prepare(&cfg, "");
+    let request = batch(
+        &page,
+        json!([
+            {"op":"ensure_section","id":"section","title":"Plans","destination":{"kind":"root"}},
+            {"op":"update_section","id":"rename","title":"Tasks","target":{"operation_ref":"section"}},
+            {"op":"ensure_section","id":"child","title":"Home","destination":{"kind":"section","operation_ref":"rename"}},
+            {"op":"create_task","id":"parent","text":"Dinner","destination":{"kind":"section","operation_ref":"child"}},
+            {"op":"create_task","id":"first","text":"Bring dessert","destination":{"kind":"task","operation_ref":"parent"}},
+            {"op":"create_task","id":"second","text":"Share","destination":{"kind":"task","operation_ref":"parent"},
+             "position":{"kind":"after","operation_ref":"first"}}
+        ]),
+    );
+    let preview = cfg.preview(request).unwrap().preview;
+    assert_eq!(preview.outcomes.len(), 6);
+    assert!(preview.inserted.starts_with("## Tasks\n### Home"));
+    assert!(
+        preview
+            .inserted
+            .contains("- [ ] Dinner\n\t- [ ] Bring dessert\n\t- [ ] Share")
+    );
+}
+
+#[test]
 fn rebase_last_list_across_unrelated_paragraphs_and_growing_list() {
     let (base, cfg) = fixture();
     let p = prepare(&cfg, PLAN);

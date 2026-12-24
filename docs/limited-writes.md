@@ -241,9 +241,8 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   `last`, `before` or `after`. For relative positions put the sibling selector
   directly inside `position`. Write operations reject legacy line selectors
   except for the raw patch fallback.
-- Use `operation_ref` alone for a prior result as a parent, sibling anchor,
-  list destination or section target. Existing task targets must come from the original note.
-  For `copy_task` the target belongs to the named source.
+- Use [operation references](#operation-references) for earlier results in
+  supported placement fields and section targets.
 - `conflict_policy` defaults to `rebase_safe`. At preview only, the writer
   resolves the original occurrence against the current revision. It checks
   heading and parent identity, unique matches in both versions and ordered
@@ -267,6 +266,57 @@ the parent checkbox as its parent. Prose separates lists under one heading.
   references but cannot populate the offline writer's cache. Expired,
   evicted or missing originals block relocation. Replacing the underlying
   file can invalidate the snapshot too.
+
+#### Operation references
+
+`operation_ref` is the ID of an earlier successful operation in the same
+batch. It must be the only selector in its object. Keep the `kind` discriminator
+on a destination or position. A result must still exist, have the expected
+kind and belong to the right parent for sibling placement. A skipped
+operation leaves no usable reference.
+
+| Selector accepting `operation_ref` | Operations accepting it | Required result |
+| --- | --- | --- |
+| `target` | `update_section`, `move_section` only | Section |
+| `destination` with `kind: "section"` | `ensure_section`, `move_section`, `insert_block`, `move_block`, `create_task`, `copy_task`, `move_task` | Section |
+| `destination` with `kind: "task"` or `"list"` | `create_task`, `copy_task`, `move_task` | Parent task or specific list, respectively |
+| `position` with `kind: "before"` or `"after"` | `ensure_section`, `move_section` | Sibling section |
+| Same relative `position` | `insert_block`, `move_block` | Sibling paragraph or list |
+| Same relative `position` | `create_task`, `copy_task`, `move_task`, `update_task` | Sibling task |
+
+Section operations return the section, including a reused heading.
+Creating, copying, moving or updating a task returns that task. Inserting,
+moving or updating a block returns that paragraph or list. `split_list`
+returns the second list and `merge_lists` the combined list. A list result
+does not select its first checkbox. Deletions, property edits and patches
+provide no usable placement reference. Root, first and last take no selector.
+
+**All other targets require an original block.** This includes task and
+block updates, moves and removals, both list operations and paragraph
+patches. `copy_task.target` belongs to the original source note. The
+`before` field of `split_list` and the `second` and `separator` fields of
+`merge_lists` also use original blocks. These fields pin the rows used for
+overlap checks, change detection and deletion confirmation. Use `block_ref`,
+`block_id` or a unique `content_hash`. Include the hash for deletions.
+For a stale input, refresh discovery before using a section result as a
+`move_section` target or as the destination section of a task operation.
+
+Set a new paragraph's final text on `insert_block` and a new task's final
+text, marker and placement on `create_task`. For example, this single
+batch inserts the revised paragraph and creates a parent with a child.
+
+```json
+[
+  {"op":"insert_block","id":"intro","destination":{"kind":"root"},"position":{"kind":"first"},"block":{"kind":"paragraph","text":"Revised example"}},
+  {"op":"create_task","id":"parent","destination":{"kind":"root"},"text":"Family dinner"},
+  {"op":"create_task","id":"child","destination":{"kind":"task","operation_ref":"parent"},"text":"Bring dessert"}
+]
+```
+
+If a later change really needs the saved result, verify the first save
+and discover the new revision and block before preparing a second batch.
+With `best_effort`, an unsupported follow-up may be skipped while its
+creation survives. Check all outcomes before submitting.
 
 This W2 preview copies two task trees in priority order and moves
 an existing task to the front of its own list. The revisions are placeholders.

@@ -32,7 +32,10 @@ fn signature(variant: &Value) -> String {
 pub(super) fn guide(schema: &JsonObject) -> Vec<String> {
     let mut lines = vec![
         "Each operation is a flat object with op, unique id and the fields below. ? marks optional fields. Omit unrelated fields.".into(),
-        "Use a selector for target, before, second and separator. Choose block_ref, block_id or content_hash. Add content_hash to pin a subtree. Use operation_ref alone for an earlier result where supported.".into(),
+        "Select original blocks by block_ref, block_id or unique content_hash. Add content_hash to pin a subtree. copy_task.target selects an original task in its named source.".into(),
+        "Use operation_ref as the only selector for a successful earlier result in this batch. Only update_section and move_section accept target.operation_ref. All other targets, split_list.before and merge_lists.second and separator require original blocks.".into(),
+        "Section operations return a section. create_task, copy_task, move_task and update_task return a task. insert_block, update_block and move_block return a paragraph or list. split_list returns the second list and merge_lists the combined list.".into(),
+        "Use section results as section destinations or heading siblings. Use task results as parent tasks or task siblings. Use paragraph/list results as block siblings and list results as list destinations. Root, first and last take no selector.".into(),
         r#"For destination use {"kind":"root"} or kind section, list or task with selector fields alongside kind. Use root or section for headings and blocks. copy_task.source is a sources alias."#.into(),
         r#"For position use {"kind":"first"} or {"kind":"last"}, or kind before or after with sibling selector fields alongside kind."#.into(),
         r#"For block use {"kind":"paragraph","text":"Example"} or {"kind":"list","tasks":[{"text":"Example","marker":" "}]}. Use one character per checkbox marker."#.into(),
@@ -54,9 +57,8 @@ pub(super) fn for_gateway(schema: &mut JsonObject) {
     schema.remove("$defs");
 }
 
-// All variants of a given tag use the same type for a shared field. Only
-// their requiredness and documentation vary. Keep shared required fields
-// on the object, and document the others in the generated signatures.
+// Keep shared required fields on the object and document the others in
+// the generated signatures. Section targets allow one extra selector.
 fn tagged(variants: &[Value], tag: &str, defs: &Value) -> Value {
     let mut fields = JsonObject::new();
     let mut names = Vec::new();
@@ -64,7 +66,9 @@ fn tagged(variants: &[Value], tag: &str, defs: &Value) -> Value {
         let properties = variant["properties"].as_object().unwrap();
         names.push(properties[tag]["const"].clone());
         for (key, value) in properties {
-            if key != tag {
+            if key == "target" && properties[tag]["const"] == "update_section" {
+                fields.insert(key.clone(), field(value, defs));
+            } else if key != tag {
                 fields
                     .entry(key.clone())
                     .or_insert_with(|| field(value, defs));
@@ -149,6 +153,9 @@ mod tests {
             let help = policy.operation_guide.join("\n");
             assert_eq!(help.contains("patch("), patches);
             assert!(help.contains("create_task(destination, text, marker?, position?)"));
+            assert!(
+                help.contains("Only update_section and move_section accept target.operation_ref")
+            );
             let router = cfg.exposed_tools();
             for name in ["preview_edits", "check_edit_conflicts"] {
                 let route = router.get(name).unwrap();
@@ -170,6 +177,18 @@ mod tests {
                 for v in operations(strict) {
                     assert!(ops.contains(&v["properties"]["op"]["const"]));
                     assert!(help.contains(&signature(v)));
+                    let op = v["properties"]["op"]["const"].as_str().unwrap();
+                    for name in ["target", "before", "second", "separator"] {
+                        if let Some(selector) = v["properties"].get(name) {
+                            assert_eq!(
+                                field(selector, &strict["$defs"])["properties"]
+                                    .get("operation_ref")
+                                    .is_some(),
+                                name == "target" && matches!(op, "update_section" | "move_section"),
+                                "{op}.{name}"
+                            );
+                        }
+                    }
                     for key in v["properties"].as_object().unwrap().keys() {
                         assert!(fields.get(key).is_some(), "{key}");
                     }
@@ -178,6 +197,13 @@ mod tests {
                     fields["target"]["properties"]["block_ref"]["type"],
                     "string"
                 );
+                assert_eq!(
+                    fields["target"]["properties"]["operation_ref"]["type"],
+                    "string"
+                );
+                for key in ["before", "second", "separator"] {
+                    assert!(fields[key]["properties"].get("operation_ref").is_none());
+                }
                 assert_eq!(
                     fields["destination"]["properties"]["kind"]["enum"],
                     json!(["root", "section", "list", "task"])

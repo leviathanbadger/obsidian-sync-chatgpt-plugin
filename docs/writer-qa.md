@@ -169,7 +169,12 @@ with up to 64 operations and eight read-only source notes in the same vault.
 Use its `{path, revision}` at the top level. Give each operation a unique
 `id`. Select an existing block by `block_ref`, a unique native `block_id`,
 or an unambiguous `content_hash`. A reference plus hash pins the whole
-subtree. Use `operation_ref` for an earlier result in the same batch.
+subtree. Use `operation_ref` for earlier results in matching destinations,
+before/after positions and the targets of `update_section` and `move_section`.
+Other targets and the split/merge fields `before`, `second` and `separator`
+need original blocks. Check that `insert_block` then `update_block` and
+`create_task` then `update_task` with `target.operation_ref` explain this
+restriction. Put the final text directly on the creation operation instead.
 The inner `destination` selects a root, section, list or parent task.
 For a copy, `source` names a key in `sources` and `target` belongs to that
 source. Substitute actual writer references and revisions in this example.

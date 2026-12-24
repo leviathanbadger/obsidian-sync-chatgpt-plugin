@@ -51,15 +51,45 @@ pub enum ConflictPolicy {
 
 /// Select one original block by block_ref, native block_id or unique content_hash.
 /// A content_hash alongside an ID or reference also requires an unchanged subtree.
-/// operation_ref alone names an earlier operation result for parents, sibling
-/// anchors, new list destinations and section targets. Task targets must exist in the pinned note.
+/// Use operation_ref alone for earlier results in destinations, sibling
+/// positions or the target of update_section and move_section.
 #[derive(Clone, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Selector {
     pub block_ref: Option<String>,
     pub block_id: Option<String>,
     pub content_hash: Option<String>,
+    /// Earlier result ID only. As a target, valid exclusively for update_section and move_section.
     pub operation_ref: Option<String>,
+}
+
+// Keep one wire decoder so best_effort can report an invalid reference on
+// its operation instead of failing deserialization of the entire request.
+struct OriginalSelector;
+
+impl JsonSchema for OriginalSelector {
+    fn inline_schema() -> bool {
+        true
+    }
+
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "OriginalSelector".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let mut schema = Selector::json_schema(generator);
+        schema
+            .get_mut("properties")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove("operation_ref");
+        schema.insert(
+            "description".into(),
+            "Select a block in the pinned input by block_ref, block_id or unique content_hash. Add content_hash to confirm a subtree.".into(),
+        );
+        schema
+    }
 }
 
 /// Root or section for a heading. Tasks can also select an existing list
@@ -160,33 +190,45 @@ pub enum Edit {
         destination: Destination,
         position: Option<Placement>,
     },
-    /// Replace one plain paragraph. Its inline native ID is preserved.
+    /// Replace an original paragraph, preserving its inline native ID.
+    /// For a new paragraph set the final text on insert_block.
     UpdateBlock {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
         text: String,
     },
     /// Move an entire paragraph or top-level task list and all descendants to the root or a section.
     MoveBlock {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
         destination: Destination,
         position: Option<Placement>,
     },
     /// Delete one paragraph or full task list. Requires target.content_hash.
-    RemoveBlock { id: String, target: Selector },
+    RemoveBlock {
+        id: String,
+        #[schemars(with = "OriginalSelector")]
+        target: Selector,
+    },
     /// Split a top-level task list before a direct member. Optional text becomes a separating paragraph. Otherwise the second list uses another bullet. Returns the second list.
     SplitList {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
+        #[schemars(with = "OriginalSelector")]
         before: Selector,
         text: Option<String>,
     },
     /// Merge adjacent top-level task lists into the first list's bullet style. Only whitespace may separate them unless separator explicitly identifies and confirms the intervening paragraph with its content_hash.
     MergeLists {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
+        #[schemars(with = "OriginalSelector")]
         second: Selector,
+        #[schemars(with = "Option<OriginalSelector>")]
         separator: Option<Selector>,
     },
     /// Insert in the specified list, section, root or parent task. Defaults to last.
@@ -204,19 +246,21 @@ pub enum Edit {
         /// Key in sources, not a file path.
         source: String,
         /// Select a task in the source note. Copying its parent also copies all subtasks.
-        #[schemars(schema_with = "Selector::json_schema")]
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
         /// Placement in the receiving note. Use a list for a specific group or a task for a new child.
         #[schemars(schema_with = "Destination::json_schema")]
         destination: Destination,
         position: Option<Placement>,
     },
-    /// Replace the first-line body, change marker with expected_marker, or reorder within the list.
+    /// Update an original task's first-line body, change marker with expected_marker, or reorder within the list.
+    /// For new tasks set final text, marker and position on create_task.
     /// Completing (x or X) a task with 🏁 delete or [onCompletion:: delete] removes it.
     /// Include target.content_hash as for remove_task. Move or remove subtasks first.
     /// Do not add delete on completion to an already completed task.
     UpdateTask {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
         text: Option<String>,
         marker: Option<char>,
@@ -226,12 +270,17 @@ pub enum Edit {
     /// Move the complete unchanged subtree.
     MoveTask {
         id: String,
+        #[schemars(with = "OriginalSelector")]
         target: Selector,
         destination: Destination,
         position: Option<Placement>,
     },
     /// Confirm deletion of the entire subtree by including target.content_hash.
-    RemoveTask { id: String, target: Selector },
+    RemoveTask {
+        id: String,
+        #[schemars(with = "OriginalSelector")]
+        target: Selector,
+    },
     /// Reuse a unique direct child or create one. Position affects creation only.
     EnsureSection {
         id: String,
@@ -258,6 +307,7 @@ pub enum Edit {
     /// within one paragraph, or start_line for a raw cross-block patch.
     Patch {
         id: String,
+        #[schemars(with = "Option<OriginalSelector>")]
         target: Option<Selector>,
         line_offset: Option<usize>,
         start_line: Option<usize>,
