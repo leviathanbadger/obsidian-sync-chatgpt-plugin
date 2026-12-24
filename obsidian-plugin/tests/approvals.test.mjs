@@ -282,7 +282,8 @@ test("Context requires exact local bytes, valid boundaries, both revisions and a
 
 async function reviewFixture(t) {
   const buttons = new Map(),
-    text = [];
+    text = [],
+    elements = [];
   const el = {
     empty() {
       if (this === el) buttons.clear();
@@ -300,6 +301,13 @@ async function reviewFixture(t) {
     createEl(tag, options = {}) {
       text.push(options.text);
       const child = Object.create(this);
+      Object.assign(child, {
+        parent: this,
+        tag,
+        cls: options.cls,
+        text: options.text,
+      });
+      elements.push(child);
       if (tag === "button") buttons.set(options.text, () => child.onclick());
       return child;
     },
@@ -386,6 +394,7 @@ async function reviewFixture(t) {
     tick,
     buttons,
     text,
+    elements,
     decisions,
     setLocal: (value) => {
       local = value;
@@ -393,6 +402,73 @@ async function reviewFixture(t) {
     original: local,
   };
 }
+
+test("The collapsed policy shows one current manual rule and keeps warnings outside", async (t) => {
+  const { owner, receipt, tick, elements } = await reviewFixture(t);
+  receipt.approval_history[0].reasons = ["Rule 1 earlier (Manual)"];
+  receipt.approval_history[1].reasons = [
+    "Rule 1 general (Automatic)",
+    "Rule 2 patch (Manual)",
+    "Rule 3 deletion (Manual)",
+  ];
+  receipt.preview.outcomes = [
+    { id: "first", status: "planned", line: 10 },
+    { id: "second", status: "skipped", reason: "Conflict" },
+  ];
+  owner.open();
+  await tick();
+  const panel = elements.find((e) => e.cls === "vc-policy");
+  assert.equal(panel.tag, "details");
+  assert.ok(!panel.open);
+  const summary = elements.filter(
+    (e) => e.parent === panel && e.tag === "summary",
+  );
+  assert.deepEqual(
+    summary.map((e) => e.text),
+    ["Approval policy · Rule 2 patch (Manual)"],
+  );
+  const body = elements.filter((e) => e.parent === panel).map((e) => e.text);
+  for (const rule of receipt.approval_history[1].reasons)
+    assert.ok(body.includes(rule));
+  assert.ok(body.includes("Moderation checks completed: 1"));
+  assert.ok(body.includes("first · planned · line 10"));
+  for (const message of [
+    "Flagged: custom",
+    "Moderation incomplete",
+    "second · skipped",
+  ])
+    assert.ok(
+      elements.some(
+        (e) => e.parent === panel.parent && e.text?.startsWith(message),
+      ),
+    );
+});
+
+test("Policy summaries distinguish manual defaults, screening and simulation", async (t) => {
+  const { owner, receipt, tick, elements, buttons } = await reviewFixture(t);
+  const latest = receipt.approval_history.at(-1);
+  for (const [reason, auto, expected] of [
+    ["copy copy_task default Manual", false, "copy copy_task default Manual"],
+    ["Moderation flagged content", false, "Moderation flagged content"],
+    ["Rule 4 edit (Automatic)", true, "Simulation requires review"],
+  ]) {
+    latest.reasons = ["Rule 1 general (Automatic)", reason];
+    latest.would_auto_approve = auto;
+    if (!owner.dialog) owner.open();
+    else {
+      buttons.get("← All requests")();
+      await tick();
+      buttons.get("Review")();
+    }
+    await tick();
+    assert.equal(
+      elements.findLast(
+        (e) => e.tag === "summary" && e.parent.cls === "vc-policy",
+      ).text,
+      "Approval policy · " + expected,
+    );
+  }
+});
 
 test("A single review opens directly, shows inert context, and publishes only once from the reviewed version", async (t) => {
   const {

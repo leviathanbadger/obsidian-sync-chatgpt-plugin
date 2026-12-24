@@ -110,6 +110,45 @@ function warn(el: HTMLElement, text: string) {
 function meta(el: HTMLElement, text: string) {
   el.createDiv({ cls: "vc-meta", text: visible(text) });
 }
+
+type Assessment = NonNullable<Detail["receipt"]["approval_history"]>[number];
+
+function reviewReason(latest: Assessment) {
+  if (latest.would_auto_approve)
+    return latest.simulation
+      ? "Simulation requires review"
+      : "Automatic approval";
+  // The writer sorts reasons alphabetically, including rules that allowed
+  // the operation. Only the latest assessment explains this review.
+  return (
+    latest.reasons.find((r) => /^Rule \d+ .* \(Manual\)$/.test(r)) ??
+    latest.reasons.find((r) => r.endsWith(" default Manual")) ??
+    latest.reasons.find(
+      (r) =>
+        !r.endsWith(" (Automatic)") &&
+        !r.endsWith(" default Automatic") &&
+        r !== "Vault mode automatic",
+    ) ??
+    "Human review required"
+  );
+}
+
+function assessment(el: HTMLElement, d: Assessment) {
+  meta(
+    el,
+    "Preview " +
+      d.preview_version +
+      " · " +
+      d.mode +
+      (d.simulation ? " (simulation)" : "") +
+      " · " +
+      (d.would_auto_approve
+        ? "Would approve automatically"
+        : "Human review required"),
+  );
+  for (const reason of d.reasons) meta(el, reason);
+}
+
 function notes(el: HTMLElement, detail: Detail, context: Context) {
   const r = detail.receipt;
   const p = r.preview;
@@ -129,11 +168,26 @@ function notes(el: HTMLElement, detail: Detail, context: Context) {
       el,
       "The inputs have changed. Dismiss this conflict or leave it pending for replanning.",
     );
-  if (r.resolution.rebased) {
+  if (r.resolution.rebased)
     warn(el, "Rebased onto a newer revision. Check the new locations.");
+  const decisions = r.approval_history ?? [];
+  const latest = decisions.at(-1);
+  const policy = latest ? el.createEl("details", { cls: "vc-policy" }) : el;
+  if (latest) {
+    policy.createEl("summary", {
+      text: "Approval policy · " + visible(reviewReason(latest)),
+    });
+    assessment(policy, latest);
+    if (decisions.length > 1) {
+      const earlier = policy.createEl("details");
+      earlier.createEl("summary", { text: "Earlier assessments" });
+      for (const d of decisions.slice(0, -1)) assessment(earlier, d);
+    }
+  }
+  if (r.resolution.rebased) {
     for (const loc of r.resolution.locations)
       meta(
-        el,
+        policy,
         loc.operation +
           " · line " +
           loc.original_line +
@@ -141,32 +195,9 @@ function notes(el: HTMLElement, detail: Detail, context: Context) {
           loc.resolved_line,
       );
   }
-  const decisions = r.approval_history ?? [];
-  if (decisions.length) {
-    el.createEl("h4", { text: "Approval policy" });
-    const earlier = decisions.length > 1 ? el.createEl("details") : null;
-    earlier?.createEl("summary", { text: "Earlier assessments" });
-    for (const d of decisions) {
-      const target =
-        d === decisions[decisions.length - 1] ? el : (earlier ?? el);
-      meta(
-        target,
-        "Preview " +
-          d.preview_version +
-          " \u00b7 " +
-          d.mode +
-          (d.simulation ? " (simulation)" : "") +
-          " \u00b7 " +
-          (d.would_auto_approve
-            ? "Would approve automatically"
-            : "Human review required"),
-      );
-      for (const reason of d.reasons) meta(target, reason);
-    }
-  }
   if (r.screening) {
     const s = r.screening;
-    if (s.checked) meta(el, "Moderation checks completed: " + s.checked);
+    if (s.checked) meta(policy, "Moderation checks completed: " + s.checked);
     if (s.categories.length) warn(el, "Flagged: " + s.categories.join(", "));
     if (s.unavailable)
       warn(el, "Moderation incomplete. Inspect the content before approving.");
@@ -188,7 +219,8 @@ function notes(el: HTMLElement, detail: Detail, context: Context) {
     ]
       .filter(Boolean)
       .join(" · ");
-    (item.status === "skipped" ? warn : meta)(el, text);
+    if (item.status === "skipped") warn(el, text);
+    else meta(policy, text);
   }
   if (context) showDiff(el, context);
   else {

@@ -242,3 +242,10 @@
   cursor: pointer;
   margin: 14px 0;
 }
+.vc-inbox .vc-policy > summary {
+  margin: 8px 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  list-style-position: inside;
+}

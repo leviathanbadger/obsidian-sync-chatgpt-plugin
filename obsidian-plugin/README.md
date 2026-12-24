@@ -43,8 +43,10 @@ the planner available to the private tunnel when deployed.
    Automatic submissions that already have approval are excluded. Media
    warnings still require a decision in automatic mode.
 3. A single new request opens directly. For multiple requests choose
-   **Review**. Check the destination, version, operation results, policy
-   assessments and warnings. The preview shows line numbers before and
+   **Review**. Check the destination, version and warnings. **Approval policy**
+   shows one reason for manual review. Expand it for all matching rules,
+   earlier assessments, moderation counts and operation results. Warnings
+   and skipped operations stay visible. The preview shows line numbers before and
    after the change, with up to five unchanged lines on each side. Use
    **Show more context** to expand a gap. Links, images, Markdown and plugin
    code stay inert. Expand the proposal details for exact escaped text,
