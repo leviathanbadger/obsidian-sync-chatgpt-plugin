@@ -16,7 +16,10 @@ fn signature(variant: &Value) -> String {
     let mut fields = Vec::new();
     let mut optional = Vec::new();
     for name in variant["properties"].as_object().unwrap().keys() {
-        if matches!(name.as_str(), "op" | "id" | "path" | "revision") {
+        if matches!(
+            name.as_str(),
+            "op" | "id" | "path" | "revision" | "atomic_group"
+        ) {
             continue;
         }
         if required.iter().any(|v| v == name) {
@@ -32,6 +35,7 @@ fn signature(variant: &Value) -> String {
 pub(super) fn guide(schema: &JsonObject) -> Vec<String> {
     let mut lines = vec![
         "Each operation has op, globally unique id, optional path and revision, and the fields below. ? marks optional fields. Omit path to use destination. Otherwise specify path on every operation and pin each file with revision once.".into(),
+        "Optional atomic_group on any operation uses the same syntax as id. Under best_effort, one skipped member skips the entire group across notes. Unchanged counts as success. The default all_or_nothing still requires every operation.".into(),
         "Select original blocks by block_ref, block_id or unique content_hash. Add content_hash to pin a subtree. copy_task.target selects an original task in its named source.".into(),
         "Use operation_ref as the only selector for a successful earlier result in this file. Only update_section and move_section accept target.operation_ref. All other targets, split_list.before and merge_lists.second and separator require original blocks.".into(),
         "ensure_section, update_section and move_section return a section. Removals return no target. create_task, copy_task, move_task and update_task return a task. insert_block, update_block and move_block return a paragraph or list. split_list returns the second list and merge_lists the combined list.".into(),
@@ -169,6 +173,7 @@ mod tests {
                 })
                 .unwrap();
             let help = policy.operation_guide.join("\n");
+            assert!(help.contains("atomic_group"));
             assert_eq!(help.contains("patch("), patches);
             assert!(help.contains("create_task(destination, text, marker?, position?)"));
             assert!(
@@ -196,6 +201,8 @@ mod tests {
                 assert_eq!(item["type"], "object");
                 assert_eq!(item["required"], json!(["op", "id"]));
                 let fields = &item["properties"];
+                assert_eq!(fields["atomic_group"]["type"], "string");
+                assert!(gateway["properties"].get("atomic_groups").is_none());
                 let ops = fields["op"]["enum"].as_array().unwrap();
                 assert_eq!(ops.len(), operations(strict).len());
                 assert_eq!(ops.contains(&json!("patch")), patches);

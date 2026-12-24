@@ -122,21 +122,42 @@ impl Config {
     pub(super) fn reassess(&self, record: &mut Record) -> Result<bool> {
         let submitting = record.receipt.status == Status::Preview;
         // Resolve every file before replacing any part of the approved diff.
-        let updates = record
-            .files()
-            .map(|file| self.relocation(file, submitting))
-            .collect::<Result<Vec<_>>>()?;
-        if updates.iter().all(Option::is_none) {
+        let mut changed = BTreeSet::new();
+        let mut grouped = BTreeSet::new();
+        for (slot, file) in record.files().enumerate() {
+            if self.needs_relocation(file)? {
+                changed.insert(slot);
+            }
+            if !file.receipt.resolution.atomic_groups.is_empty() {
+                grouped.insert(slot);
+            }
+        }
+        if changed.is_empty() {
             return Ok(false);
         }
-        for (i, update) in updates.into_iter().enumerate() {
-            if let Some((batch, resolution, plan)) = update {
-                let file = record.file_mut(i);
-                file.batch = batch;
-                file.receipt.resolution = resolution;
-                file.receipt.conflicts = Conflict::skipped(&plan.preview);
-                file.receipt.preview = plan.preview;
-            }
+        // A skip in one file can suppress peers in otherwise unchanged files.
+        if !changed.is_disjoint(&grouped) {
+            changed.extend(grouped);
+        }
+        let affected = record
+            .files()
+            .enumerate()
+            .filter_map(|(slot, file)| changed.contains(&slot).then_some(file))
+            .collect::<Vec<_>>();
+        let requests = affected
+            .iter()
+            .map(|file| file.request.as_ref().ok_or("Cannot relocate an undo"))
+            .collect::<Result<Vec<_>>>()?;
+        let updates = self.compile_files(requests)?;
+        for (file, (batch, _, plan)) in affected.into_iter().zip(&updates) {
+            self.check_relocation(file, submitting, batch, plan)?;
+        }
+        for (slot, (batch, resolution, plan)) in changed.into_iter().zip(updates) {
+            let file = record.file_mut(slot);
+            file.batch = batch;
+            file.receipt.resolution = resolution;
+            file.receipt.conflicts = Conflict::skipped(&plan.preview);
+            file.receipt.preview = plan.preview;
         }
         if record
             .files()
@@ -154,11 +175,7 @@ impl Config {
         Ok(true)
     }
 
-    fn relocation(
-        &self,
-        record: &Record,
-        submitting: bool,
-    ) -> Result<Option<(Batch, Resolution, crate::workspace::Plan)>> {
+    fn needs_relocation(&self, record: &Record) -> Result<bool> {
         let mut changed = false;
         for note in record
             .batch
@@ -172,18 +189,26 @@ impl Config {
             }
             changed |= content_revision(&text) != note.revision;
         }
-        if !changed {
-            return Ok(None);
+        if changed {
+            let request = record.request.as_ref().ok_or("Cannot relocate an undo")?;
+            if request.conflict_policy != ConflictPolicy::RebaseSafe {
+                return Err("Strict or preview-only revision changed");
+            }
         }
-        let request = record.request.as_ref().ok_or("Cannot relocate an undo")?;
-        if request.conflict_policy != ConflictPolicy::RebaseSafe {
-            return Err("Strict or preview-only revision changed");
-        }
-        let (batch, resolution, plan) = self.compile(request.clone())?;
+        Ok(changed)
+    }
+
+    fn check_relocation(
+        &self,
+        record: &Record,
+        submitting: bool,
+        batch: &Batch,
+        plan: &crate::workspace::Plan,
+    ) -> Result<()> {
         // A first submission screens the relocated diff before evaluating policy.
         // Queued work must still match the screening that already took place.
         if !submitting {
-            self.check_screening(&record.receipt, &plan)?;
+            self.check_screening(&record.receipt, plan)?;
         }
         if !media::matches(&plan.review, &record.receipt.media_review) {
             return Err("Review targets changed. Replan the batch");
@@ -215,7 +240,7 @@ impl Config {
         {
             return Err("Effective operation changed. Replan the batch");
         }
-        Ok(Some((batch, resolution, plan)))
+        Ok(())
     }
 
     pub(super) fn demote_automatic(&self) -> Result<()> {

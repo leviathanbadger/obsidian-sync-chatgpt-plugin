@@ -390,8 +390,10 @@ impl Config {
         let mut records = Vec::new();
         let mut plans = Vec::new();
         let mut limits = media::Limits::default();
-        for (slot, request) in requests.into_iter().enumerate() {
-            let (batch, resolution, plan) = self.compile(request.clone())?;
+        let compiled = self.compile_files(&requests)?;
+        for (slot, (request, (batch, resolution, plan))) in
+            requests.into_iter().zip(compiled).enumerate()
+        {
             limits.include(&plan)?;
             if original.is_some_and(|old| {
                 old.files().nth(slot).is_none_or(|f| {

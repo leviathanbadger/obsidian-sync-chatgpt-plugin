@@ -104,7 +104,7 @@ impl Config {
         self.discover(query).map(Json).map_err(Conflict::error)
     }
     #[tool(
-        description = "Preview only. Prefer task and section operations. See get_edit_policy.operation_guide. Fresh idempotency_key except on retry. Use destination or path per operation. Pin each revision. Check preview, additional_files and approval_preview. One decision for up to eight notes. Sync may deliver separately. apply_edits may rebase or conflict.",
+        description = "Preview only. Prefer task and section operations. See get_edit_policy.operation_guide. Fresh idempotency_key except on retry. Use destination or path per operation. Pin each revision. Set atomic_group on linked operations to keep them together under best_effort, even across notes. Check preview, additional_files and approval_preview. One decision for up to eight notes. Sync may deliver separately. apply_edits may rebase or conflict.",
         annotations(destructive_hint = false, open_world_hint = false)
     )]
     fn preview_edits(
@@ -119,7 +119,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Provisional dry run during Sync. No key reserved. Inputs may change before preview or submission. Checks permitted edits together. Fix property_denied and patch_disabled even with best_effort. A null operation_id means a batch issue. See get_edit_policy.operation_guide for fields per op.",
+        description = "Provisional dry run during Sync. No key reserved. Inputs may change before preview or submission. Checks permitted edits together, including atomic_group dependencies across notes. Fix property_denied and patch_disabled even with best_effort. A null operation_id means a batch issue. See get_edit_policy.operation_guide for fields per op.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn check_edit_conflicts(

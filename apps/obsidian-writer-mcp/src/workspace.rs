@@ -14,6 +14,7 @@ use std::{
     fs::File,
     io::Read,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 pub(crate) const PROPERTY_DENIED: &str =
@@ -88,9 +89,10 @@ pub struct Identity(u64, u64);
 
 /// An optimistic read of each input. Selector resolution and rendering must
 /// agree on these exact bytes, even if Sync replaces a note between steps.
+#[derive(Clone)]
 pub(crate) struct Inputs {
     pub before: String,
-    pub sources: BTreeMap<String, String>,
+    pub sources: Arc<BTreeMap<String, String>>,
     pub identities: BTreeMap<String, Identity>,
 }
 
@@ -423,7 +425,7 @@ impl Config {
         identities.insert(destination.path.clone(), identity);
         Ok(Inputs {
             before,
-            sources: inputs,
+            sources: Arc::new(inputs),
             identities,
         })
     }

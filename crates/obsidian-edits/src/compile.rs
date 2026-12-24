@@ -101,6 +101,13 @@ impl Request {
                 "Invalid client_reference. Use 1-80 ASCII letters, digits, dots, underscores or hyphens",
             );
         }
+        if self
+            .atomic_groups
+            .iter()
+            .any(|(id, group)| !valid_id(group) || !self.operations.iter().any(|op| op.id() == id))
+        {
+            return Err("Invalid atomic_group or member operation ID");
+        }
         if !valid_id(&self.idempotency_key)
             || !(1..=64).contains(&self.operations.len())
             || self.sources.len() > 8
@@ -138,6 +145,7 @@ impl Request {
         };
         let mut resolution = Resolution {
             conflict_policy: self.conflict_policy,
+            atomic_groups: self.atomic_groups,
             ..Default::default()
         };
         let mut pin =

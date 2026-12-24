@@ -205,3 +205,239 @@ fn crash_before_upload_rolls_back_only_identifiable_bytes() {
         }
     }
 }
+
+#[test]
+fn group_names_are_validated_and_part_of_the_idempotency_digest() {
+    let (_base, cfg) = pair();
+    let mut input = batch(&cfg);
+    for invalid in [
+        json!(""),
+        json!("a b"),
+        json!("a".repeat(81)),
+        json!(null),
+        json!(1),
+    ] {
+        input["operations"][0]["atomic_group"] = invalid;
+        assert!(ProposalInput(input.clone()).split().is_err());
+    }
+    let mut spoof = batch(&cfg);
+    spoof["atomic_groups"] = json!({"a":"b"});
+    assert!(ProposalInput(spoof).split().is_err());
+
+    input["operations"][0]["atomic_group"] = json!("sync.A_1-2");
+    input["operations"][2]["atomic_group"] = json!("sync.A_1-2");
+    let id = plan(&cfg, input.clone()).unwrap().proposal_id;
+    let replay = plan(&cfg, input.clone()).unwrap();
+    assert_eq!(id, replay.proposal_id);
+    assert_eq!(replay.resolution.atomic_groups["a"], "sync.A_1-2");
+    assert_eq!(
+        replay.additional_files[0].resolution.atomic_groups["c"],
+        "sync.A_1-2"
+    );
+    input["operations"][2]["atomic_group"] = json!("different");
+    assert!(matches!(plan(&cfg, input), Err(e) if e.contains("Idempotency")));
+}
+
+fn partial_batch(cfg: &Config) -> Value {
+    let mut input = batch(cfg);
+    input["failure_policy"] = json!("best_effort");
+    input["operations"][0]["atomic_group"] = json!("pair");
+    input["operations"][2] = json!({"op":"update_block","id":"missing","target":{"block_id":"absent"},
+        "text":"Revised","path":"Source.md","atomic_group":"pair"});
+    input
+}
+
+#[test]
+fn failed_group_spans_notes_and_independent_edit_survives_save() {
+    let (_base, cfg) = pair();
+    let mut input = partial_batch(&cfg);
+    let errors = cfg
+        .proposal_conflicts(ProposalInput(input.clone()).split().unwrap())
+        .unwrap();
+    assert_eq!(errors.len(), 2);
+    assert_eq!(errors[0].path.as_deref(), Some("List.md"));
+    assert_eq!(errors[0].code, "atomic_group_skipped");
+    assert!(errors[0].reason.contains("pair") && errors[0].reason.contains("missing"));
+    assert_eq!(errors[1].operation_id.as_deref(), Some("missing"));
+    assert_ne!(errors[1].code, "atomic_group_skipped");
+
+    input["failure_policy"] = json!("all_or_nothing");
+    assert!(plan(&cfg, input.clone()).is_err());
+    input["failure_policy"] = json!("best_effort");
+    let first = cfg.revision("List.md").unwrap();
+    let r = plan(&cfg, input).unwrap();
+    assert_eq!(r.preview.before_revision, r.preview.after_revision);
+    assert_eq!(r.preview.outcomes[0].status, "skipped");
+    assert_eq!(r.additional_files[0].preview.outcomes[0].status, "planned");
+    assert_eq!(r.additional_files[0].preview.outcomes[1].status, "skipped");
+    let mut broken = cfg.lookup(&r.proposal_id).unwrap();
+    broken.receipt.preview.outcomes[0].status = "planned".into();
+    assert_eq!(
+        broken.validate_files(),
+        Err("Inconsistent atomic group decision")
+    );
+    let id = cfg
+        .rebase(&r.proposal_id, "retry".into())
+        .unwrap()
+        .proposal_id;
+    cfg.submit(&id).unwrap();
+    assert_eq!(
+        cfg.review(&id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    assert_eq!(cfg.revision("List.md").unwrap(), first);
+    assert!(
+        fs::read_to_string(cfg.root.join("Source.md"))
+            .unwrap()
+            .contains("done")
+    );
+}
+
+#[test]
+fn rollback_replans_dependent_groups_even_for_nonadjacent_operations() {
+    let (_base, cfg) = pair();
+    let mut input = batch(&cfg);
+    input["failure_policy"] = json!("best_effort");
+    input["operations"] = json!([
+        {"op":"ensure_section","id":"parent","title":"Added","destination":{"kind":"root"},"atomic_group":"one"},
+        {"op":"create_task","id":"child","text":"New","destination":{"kind":"section","operation_ref":"parent"},"atomic_group":"two"},
+        {"op":"add_tag","id":"keep","tag":"independent"},
+        {"op":"add_tag","id":"peer","tag":"rolledback","atomic_group":"two"},
+        {"op":"insert_block","id":"bad","destination":{"kind":"root"},"position":{"kind":"after","operation_ref":"unknown"},
+            "block":{"kind":"paragraph","text":"Text"},"atomic_group":"one"}
+    ]);
+    let r = plan(&cfg, input.clone()).unwrap();
+    let statuses = r
+        .preview
+        .outcomes
+        .iter()
+        .map(|o| o.status.as_str())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        statuses,
+        ["skipped", "skipped", "planned", "skipped", "skipped"]
+    );
+    assert!(
+        r.preview.outcomes[3]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("child")
+    );
+    assert!(r.preview.inserted.contains("independent"));
+    for text in ["Added", "New", "rolledback", "Text"] {
+        assert!(!r.preview.inserted.contains(text), "{text}");
+    }
+    let errors = cfg
+        .proposal_conflicts(ProposalInput(input).split().unwrap())
+        .unwrap();
+    assert_eq!(errors.len(), 4);
+    assert_eq!(
+        errors
+            .iter()
+            .filter(|e| e.code == "atomic_group_skipped")
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn grouped_denial_still_blocks_preview_and_reports_other_issues() {
+    let (_base, cfg) = pair();
+    let mut input = partial_batch(&cfg);
+    input["operations"][1]["key"] = json!("forbidden");
+    input["operations"][1]["atomic_group"] = json!("pair");
+    let errors = cfg
+        .proposal_conflicts(ProposalInput(input.clone()).split().unwrap())
+        .unwrap();
+    assert_eq!(errors.len(), 3);
+    assert_eq!(errors[1].code, "property_denied");
+    assert!(matches!(
+        plan(&cfg, input),
+        Err(crate::workspace::PROPERTY_DENIED)
+    ));
+}
+
+#[test]
+fn regroup_after_relocation_keeps_the_approved_subset() {
+    let (_base, cfg) = pair();
+    let input = partial_batch(&cfg);
+    let id = plan(&cfg, input).unwrap().proposal_id;
+    let pending = cfg.submit(&id).unwrap();
+    let refreshed = "Intro\n\n## Tasks\n- [ ] Temp\n";
+    cfg.pump(true, true, |phase| {
+        assert_eq!(phase, Phase::Pull);
+        fs::write(cfg.root.join("List.md"), refreshed).unwrap();
+        Ok(())
+    })
+    .unwrap();
+    let current = cfg.status(&id).unwrap();
+    assert_eq!(current.status, Status::AwaitingApproval);
+    assert!(current.preview_version > pending.preview_version);
+    assert_eq!(current.preview.outcomes[0].status, "skipped");
+    cfg.review(&id, |_, _| true).unwrap();
+    assert_eq!(
+        fs::read_to_string(cfg.root.join("List.md")).unwrap(),
+        refreshed
+    );
+}
+
+#[test]
+fn unchanged_members_succeed_and_an_entirely_skipped_proposal_needs_no_save() {
+    let (_base, cfg) = pair();
+    let mut input = partial_batch(&cfg);
+    input["operations"][1]["atomic_group"] = json!("pair");
+    let none = plan(&cfg, input.clone()).unwrap();
+    assert_eq!(none.status, Status::Unchanged);
+    assert!(
+        none.additional_files[0]
+            .preview
+            .outcomes
+            .iter()
+            .all(|o| o.status == "skipped")
+    );
+    input["idempotency_key"] = json!("second");
+    input["operations"][2] = json!({"op":"remove_property","key":"absent","id":"noop","path":"Source.md","atomic_group":"pair"});
+    let r = plan(&cfg, input).unwrap();
+    assert_eq!(r.preview.outcomes[0].status, "planned");
+    assert_eq!(r.additional_files[0].preview.outcomes[0].status, "planned");
+    assert_eq!(
+        r.additional_files[0].preview.outcomes[1].status,
+        "unchanged"
+    );
+    cfg.submit(&r.proposal_id).unwrap();
+    assert_eq!(
+        cfg.review(&r.proposal_id, |_, _| true).unwrap().status,
+        Status::SavedLocally
+    );
+    assert_eq!(cfg.revision("List.md").unwrap(), r.preview.after_revision);
+    assert_eq!(
+        cfg.revision("Source.md").unwrap(),
+        r.additional_files[0].preview.after_revision
+    );
+}
+
+#[test]
+fn losing_a_member_during_review_cannot_silently_shrink_the_submission() {
+    let (_base, cfg) = pair();
+    let mut input = batch(&cfg);
+    input["failure_policy"] = json!("best_effort");
+    input["operations"][0]["atomic_group"] = json!("pair");
+    input["operations"][1]["atomic_group"] = json!("pair");
+    let id = plan(&cfg, input).unwrap().proposal_id;
+    cfg.submit(&id).unwrap();
+    let original = cfg.revision("List.md").unwrap();
+    cfg.pump(true, true, |phase| {
+        assert_eq!(phase, Phase::Pull);
+        fs::write(
+            cfg.root.join("Source.md"),
+            "---\nstate: different\n---\n- [x] One\n\t- [ ] Two\n",
+        )
+        .unwrap();
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(cfg.status(&id).unwrap().status, Status::Conflicted);
+    assert!(cfg.review(&id, |_, _| true).is_err());
+    assert_eq!(cfg.revision("List.md").unwrap(), original);
+}

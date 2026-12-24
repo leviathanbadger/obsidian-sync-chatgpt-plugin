@@ -111,6 +111,7 @@ impl Record {
             return Err("Invalid file group");
         }
         let mut destinations = std::collections::BTreeSet::new();
+        let mut group_skips = BTreeMap::new();
         for (i, f) in self.files().enumerate() {
             if i != f.slot
                 || i != 0 && !f.additional.is_empty()
@@ -119,6 +120,29 @@ impl Record {
                 || f.receipt.proposal_id != self.receipt.proposal_id
             {
                 return Err("Invalid proposal file identity");
+            }
+            // Check the decision across the entire journal, independently of
+            // the per-file preflight that reproduces each saved diff.
+            if let Some(request) = &f.request {
+                if request.atomic_groups != f.receipt.resolution.atomic_groups {
+                    return Err("Atomic group membership changed");
+                }
+                for (id, group) in &request.atomic_groups {
+                    let outcome = f
+                        .receipt
+                        .preview
+                        .outcomes
+                        .iter()
+                        .find(|o| &o.id == id)
+                        .ok_or("Missing atomic group outcome")?;
+                    let skipped = outcome.status == "skipped";
+                    if group_skips
+                        .insert(group, skipped)
+                        .is_some_and(|old| old != skipped)
+                    {
+                        return Err("Inconsistent atomic group decision");
+                    }
+                }
             }
             let identity = f
                 .identities

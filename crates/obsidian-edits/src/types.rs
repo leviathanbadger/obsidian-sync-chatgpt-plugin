@@ -261,6 +261,15 @@ impl Operation {
         }
     }
 
+    /// Preserve section cleanup dependencies even when the entire group is skipped.
+    pub fn skip(&mut self, reason: String) {
+        *self = Self::Skipped {
+            id: self.id().to_owned(),
+            destination_ref: self.destination_ref().map(str::to_owned),
+            reason,
+        };
+    }
+
     pub fn id(&self) -> &str {
         match self {
             Self::Metadata { id, .. }

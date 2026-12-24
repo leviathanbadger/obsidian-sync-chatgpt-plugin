@@ -124,6 +124,10 @@ impl Conflict {
                 "patch_disabled",
                 "Remove this patch or replace it with a permitted semantic edit",
             ),
+            _ if reason.starts_with("Atomic group ") => (
+                "atomic_group_skipped",
+                "Fix the failed group member and preview all operations together",
+            ),
             "Overlapping edits or relocated anchor" => (
                 "overlap",
                 "Combine changes to the same target or separate conflicting operations",
@@ -201,16 +205,68 @@ impl Conflict {
 impl Config {
     pub(crate) fn proposal_conflicts(&self, files: Vec<Request>) -> Result<Vec<Conflict>> {
         let multi = files.len() > 1;
-        let mut result = vec![];
-        let mut limits = media::Limits::default();
-        for file in files {
-            let path = multi.then(|| file.destination.path.clone());
-            for mut conflict in self.file_conflicts(file, &mut limits)? {
-                conflict.path = path.clone();
-                result.push(conflict);
+        let mut issues = Vec::new();
+        let mut drafts = Vec::new();
+        let mut failed = BTreeMap::new();
+        let mut order = BTreeMap::new();
+        for mut request in files {
+            let path = multi.then(|| request.destination.path.clone());
+            let mut report = |id, reason| {
+                let mut issue = Conflict::new(id, reason);
+                issue.path = path.clone();
+                issues.push(issue);
+            };
+            // Check the original bounds and grants before isolating denied edits.
+            if let Err(reason) = request
+                .validate()
+                .and_then(|_| self.check_destination(&request))
+            {
+                report(None, reason);
+                continue;
+            }
+            request.operations.retain(|edit| {
+                order.insert(edit.id().to_owned(), order.len());
+                if let Err(reason) = self.check_edit_permission(edit) {
+                    report(Some(edit.id().to_owned()), reason);
+                    if let Some(group) = request.atomic_groups.remove(edit.id()) {
+                        failed.entry(group).or_insert_with(|| edit.id().to_owned());
+                    }
+                    return false;
+                }
+                true
+            });
+            if !request.operations.is_empty() {
+                // Diagnose independently even for an all-or-nothing request.
+                request.failure_policy = Policy::BestEffort;
+                match self.draft(request, false) {
+                    Ok(draft) => drafts.push(draft),
+                    Err(reason) => report(None, reason),
+                }
             }
         }
-        Ok(result)
+        if let Err(reason) = self.resolve_groups(&mut drafts, failed) {
+            issues.push(Conflict::new(None, reason));
+        }
+        let mut limits = media::Limits::default();
+        for draft in drafts {
+            let mut skipped = Conflict::skipped(&draft.plan.preview);
+            if let Err(reason) = limits.include(&draft.plan) {
+                skipped.push(Conflict::new(None, reason));
+            }
+            for mut issue in skipped {
+                issue.path = multi.then(|| draft.batch.destination.path.clone());
+                issues.push(issue);
+            }
+        }
+        issues.sort_by_key(|issue| {
+            issue
+                .operation_id
+                .as_ref()
+                .and_then(|id| order.get(id))
+                .copied()
+                .unwrap_or(usize::MAX)
+        });
+        Ok(issues)
     }
 
     /// Dry-run the same compiler with best-effort isolation, without issuing
@@ -218,52 +274,5 @@ impl Config {
     #[cfg(test)]
     pub fn conflicts(&self, request: Request) -> Result<Vec<Conflict>> {
         self.proposal_conflicts(vec![request])
-    }
-
-    fn file_conflicts(
-        &self,
-        mut request: Request,
-        limits: &mut media::Limits,
-    ) -> Result<Vec<Conflict>> {
-        // Validate the original size, IDs and destination before filtering.
-        if let Err(reason) = request
-            .validate()
-            .and_then(|_| self.check_destination(&request))
-        {
-            return Ok(vec![Conflict::new(None, reason)]);
-        }
-        let mut issues = Vec::new();
-        let mut order = BTreeMap::new();
-        request.operations.retain(|edit| {
-            order.insert(edit.id().to_owned(), order.len());
-            if let Err(reason) = self.check_edit_permission(edit) {
-                issues.push(Conflict::new(Some(edit.id().to_owned()), reason));
-                return false;
-            }
-            true
-        });
-        if request.operations.is_empty() {
-            return Ok(issues);
-        }
-
-        // Plan permitted edits together so anchors and overlaps still interact.
-        // A batch-wide failure must not erase the policy findings.
-        request.failure_policy = Policy::BestEffort;
-        match self.compile_inputs(request, false) {
-            Ok((_, _, plan)) => {
-                if let Err(reason) = limits.include(&plan) {
-                    issues.push(Conflict::new(None, reason));
-                }
-                let skipped = Conflict::skipped(&plan.preview);
-                if issues.is_empty() {
-                    return Ok(skipped);
-                }
-                issues.extend(skipped);
-                issues
-                    .sort_by_key(|issue| issue.operation_id.as_ref().and_then(|id| order.get(id)));
-            }
-            Err(reason) => issues.push(Conflict::new(None, reason)),
-        }
-        Ok(issues)
     }
 }

@@ -42,6 +42,11 @@ pub struct Request {
     /// Only with review_videos may you embed ![](https://youtu.be/VIDEO_ID) with no other parameters.
     #[schemars(length(min = 1, max = 64))]
     pub operations: Vec<Edit>,
+    // The proposal router extracts per-operation labels before splitting by note.
+    // Preserve them in the private journal and idempotency digest.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[schemars(skip)]
+    pub atomic_groups: BTreeMap<String, String>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Serialize, Deserialize, JsonSchema, Debug)]
@@ -416,6 +421,9 @@ pub struct Resolution {
     pub conflict_policy: ConflictPolicy,
     pub revisions: Vec<Revision>,
     pub locations: Vec<Location>,
+    /// Operation ID to proposal-wide atomic_group, for this destination.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub atomic_groups: BTreeMap<String, String>,
 }
 
 #[derive(Serialize, Deserialize, JsonSchema, Debug)]

@@ -1,7 +1,7 @@
 //! The original snapshot is required to distinguish a moved reference from
 //! a different occurrence at the old coordinates. Snapshot eviction shares
 //! the planning lock with preview creation, independently of publication.
-use crate::workspace::{Config, Identity, Plan};
+use crate::workspace::{Config, Identity, Inputs};
 use obsidian_edits::{
     Batch, Note, Result,
     request::{ConflictPolicy, Request, Resolution},
@@ -194,15 +194,6 @@ impl Config {
         Ok(InputPair { original, current })
     }
 
-    pub fn compile(&self, request: Request) -> Result<(Batch, Resolution, Plan)> {
-        self.check_destination(&request)?;
-        // A real preview must reject even edits that best-effort would skip.
-        for edit in &request.operations {
-            self.check_edit_permission(edit)?;
-        }
-        self.compile_inputs(request, true)
-    }
-
     pub(crate) fn check_destination(&self, request: &Request) -> Result<()> {
         self.check_workspace()?;
         if request.vault != self.vault || !self.access(&request.destination.path)?.destination {
@@ -211,12 +202,16 @@ impl Config {
         Ok(())
     }
 
-    pub(crate) fn compile_inputs(
+    pub(crate) fn resolve_inputs(
         &self,
         request: Request,
         persist: bool,
-    ) -> Result<(Batch, Resolution, Plan)> {
+    ) -> Result<(Batch, Resolution, Inputs)> {
         request.validate()?;
+        self.check_destination(&request)?;
+        for edit in &request.operations {
+            self.check_edit_permission(edit)?;
+        }
         let inputs = self.capture(&request.destination, &request.sources)?;
         let pair = |note: &Note, text: &str| {
             self.pair(
@@ -233,7 +228,6 @@ impl Config {
             sources.insert(alias.clone(), pair(note, &inputs.sources[alias])?);
         }
         let (batch, resolution) = request.compile(&dest, &sources)?;
-        let plan = self.plan_captured(&batch, inputs)?;
-        Ok((batch, resolution, plan))
+        Ok((batch, resolution, inputs))
     }
 }

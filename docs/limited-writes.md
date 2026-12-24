@@ -353,7 +353,8 @@ batch inserts the revised paragraph and creates a parent with a child.
 If a later change really needs the saved result, verify the first save
 and discover the new revision and block before preparing a second batch.
 With `best_effort`, an unsupported follow-up may be skipped while its
-creation survives. Check all outcomes before submitting.
+creation survives. Give both operations the same [`atomic_group`](#atomic-groups)
+if they must succeed together. Check all outcomes before submitting.
 
 This W2 preview copies two task trees in priority order and moves
 an existing task to the front of its own list. The revisions are placeholders.
@@ -707,6 +708,44 @@ Each destination must pass preflight before the first local write.
 `best_effort` changes the planned subset only. A failure while saving
 that subset stops the upload and triggers [local recovery](writer-recovery.md#interrupted-saves).
 Obsidian Sync can deliver individual files at different times.
+
+### Atomic groups
+
+Under `best_effort`, put the same optional `atomic_group` on operations
+that depend on one another. A group can span notes, and its members can be
+interleaved with unrelated edits. Labels are case-sensitive and local to
+the proposal. Use 1-80 ASCII letters, digits, dots, underscores or hyphens.
+
+For example, this proposal creates a task and tags a second note together.
+If either operation fails, the independent `reviewed` tag can still be saved.
+
+```json
+{
+  "vault": "example",
+  "idempotency_key": "example-pair",
+  "failure_policy": "best_effort",
+  "destination": {"path": "Today.md", "revision": "TODAY_REV"},
+  "operations": [
+    {"id": "task", "op": "create_task", "atomic_group": "follow-up",
+     "destination": {"kind": "root"}, "text": "Review the draft"},
+    {"id": "mark", "op": "add_tag", "tag": "reviewed"},
+    {"id": "link", "op": "add_tag", "atomic_group": "follow-up",
+     "path": "Draft.md", "revision": "DRAFT_REV", "tag": "scheduled"}
+  ]
+}
+```
+
+An `unchanged` result counts as success. A skipped member keeps its own
+diagnostic. Its peers report `atomic_group_skipped` with the group and
+failing operation ID. Each file's `resolution.atomic_groups` maps operation
+IDs to labels when present. Skipping a producer can also skip dependent
+operations and their groups. Execution order and the same-note restriction
+on `operation_ref` still apply.
+
+The default `all_or_nothing` already covers the entire proposal. Neither
+mode relaxes permissions or final validation. If relocation changes which
+operations can run, the writer requires a fresh preview. Grouping gives
+no additional delivery guarantees across devices.
 
 ## Requirements for live approval, synchronization and recovery
 
