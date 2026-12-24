@@ -7,6 +7,8 @@ use obsidian_markdown::{Lines, Structure, catalog::Kind};
 use std::collections::{BTreeMap, BTreeSet};
 
 pub(super) struct Layout {
+    // Zero-based start of body content, after YAML and any leading blank lines.
+    pub(super) first_content: usize,
     // Use stable IDs, not offsets. Require the exact expected grouping after
     // reparse, including every continuation row and nested checkbox.
     groups: BTreeSet<(Kind, Vec<usize>)>,
@@ -37,7 +39,21 @@ impl Layout {
                 labels.insert(doc.id(b.lines.end), doc.id(b.lines.start));
             }
         }
+        // Without YAML the only prefix can be a three-byte UTF-8 BOM.
+        let body = if note.body_start > 3 {
+            note.line_at(note.body_start - 1)
+        } else {
+            0
+        };
+        let first_content = body
+            + doc
+                .rows
+                .iter()
+                .skip(body)
+                .take_while(|row| row.text.trim().is_empty())
+                .count();
         Self {
+            first_content,
             groups,
             locations,
             labels,
@@ -108,7 +124,35 @@ impl Layout {
         }
         Ok(())
     }
+
+    pub(super) fn insert(&self, doc: &mut Document, at: usize, mut rows: Vec<Row>) {
+        // A YAML closing delimiter never needs a paragraph separator.
+        if at > self.first_content && !doc.rows[at - 1].text.trim().is_empty() {
+            rows.insert(0, doc.allocate(String::new()));
+        }
+        if doc.rows.get(at).is_some_and(|r| !r.text.trim().is_empty()) {
+            rows.push(doc.allocate(String::new()));
+        }
+        doc.rows.splice(at..at, rows);
+    }
+
+    pub(super) fn remove(&self, doc: &mut Document, lines: Lines) -> Vec<Row> {
+        // Only discard a separator between blocks. Whitespace before the
+        // first block belongs to the document, even if it is the only block.
+        let at = lines.start - 1;
+        let rows = doc.rows.drain(at..lines.end).collect();
+        let separator_before = at > self.first_content && doc.rows[at - 1].text.is_empty();
+        if (at == self.first_content || separator_before)
+            && doc.rows.get(at).is_some_and(|r| r.text.is_empty())
+        {
+            doc.rows.remove(at);
+        } else if at == doc.rows.len() && separator_before {
+            doc.rows.pop();
+        }
+        rows
+    }
 }
+
 fn ids(rows: &[Row]) -> Vec<usize> {
     rows.iter().map(|r| r.id).collect()
 }
@@ -145,29 +189,4 @@ pub(super) fn restyle(
             .replace_range(..1, &bullet.to_string());
     }
     Ok(())
-}
-
-pub(super) fn insert(doc: &mut Document, at: usize, mut rows: Vec<Row>) {
-    if at > 0 && !doc.rows[at - 1].text.trim().is_empty() {
-        rows.insert(0, doc.allocate(String::new()));
-    }
-    if doc.rows.get(at).is_some_and(|r| !r.text.trim().is_empty()) {
-        rows.push(doc.allocate(String::new()));
-    }
-    doc.rows.splice(at..at, rows);
-}
-
-pub(super) fn remove(doc: &mut Document, lines: Lines) -> Vec<Row> {
-    // Remove one redundant separator at the old gap. Keep intentional
-    // extra whitespace, including indented continuation lines.
-    let at = lines.start - 1;
-    let rows = doc.rows.drain(at..lines.end).collect();
-    if (at == 0 || doc.rows[at - 1].text.is_empty())
-        && doc.rows.get(at).is_some_and(|r| r.text.is_empty())
-    {
-        doc.rows.remove(at);
-    } else if at == doc.rows.len() && at > 0 && doc.rows[at - 1].text.is_empty() {
-        doc.rows.pop();
-    }
-    rows
 }

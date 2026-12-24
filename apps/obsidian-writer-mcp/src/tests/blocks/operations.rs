@@ -312,6 +312,65 @@ fn moving_a_paragraph_preserves_spacing_and_inline_ids() {
 }
 
 #[test]
+fn removing_a_saved_intro_restores_the_original_frontmatter_spacing() {
+    for original in [
+        "---\nstatus: draft\n---\nOriginal\n",
+        "---\nstatus: draft\n---\n\nOriginal",
+        "---\nstatus: draft\n---\n\n\n# Title\n",
+        "---\nstatus: draft\n---\n",
+        "---\nstatus: draft\n---\n\n",
+        "\u{feff}---\r\nstatus: draft\r\n---\r\n## Tasks\r\n",
+        "---\nstatus: draft\n---\n  \n- [ ] Task\n",
+    ] {
+        let (_base, cfg) = fixture();
+        let page = prepare(&cfg, original);
+        let insert = batch(
+            &page,
+            json!([{
+                "op":"insert_block","id":"intro","block":{"kind":"paragraph","text":"Temporary\nintro"},
+                "destination":{"kind":"root"},"position":{"kind":"first"}
+            }]),
+        );
+        let after = saved(&cfg, insert);
+        let line = after.lines().position(|s| s == "Temporary").unwrap() + 1;
+        let page = blocks(&cfg, "List.md");
+        let mut remove = batch(
+            &page,
+            json!([{
+                "op":"remove_block","id":"remove","target":selected(&page, Kind::Paragraph, line)
+            }]),
+        );
+        remove.idempotency_key = "remove-intro".into();
+        assert_eq!(saved(&cfg, remove), original, "after insertion: {after:?}");
+    }
+}
+
+#[test]
+fn removing_multiple_intro_paragraphs_preserves_the_body_boundary() {
+    let (_base, cfg) = fixture();
+    let original = "---\nstatus: draft\n---\nOriginal\n";
+    let page = prepare(&cfg, original);
+    let intro = |text: &str| {
+        json!({
+            "op":"insert_block","id":text,"block":{"kind":"paragraph","text":text},
+            "destination":{"kind":"root"},"position":{"kind":"first"}
+        })
+    };
+    let after = saved(&cfg, batch(&page, json!([intro("One"), intro("Two")])));
+    assert_eq!(after, "---\nstatus: draft\n---\nOne\n\nTwo\n\nOriginal\n");
+    let page = blocks(&cfg, "List.md");
+    let mut remove = batch(
+        &page,
+        json!([
+            {"op":"remove_block","id":"a","target":selected(&page, Kind::Paragraph, 4)},
+            {"op":"remove_block","id":"b","target":selected(&page, Kind::Paragraph, 6)}
+        ]),
+    );
+    remove.idempotency_key = "remove-both".into();
+    assert_eq!(saved(&cfg, remove), original);
+}
+
+#[test]
 fn first_respects_yaml_and_setext_headers() {
     let (_base, cfg) = fixture();
     let p = prepare(&cfg, "---\nkey: value\n---\nTitle\n=====\n\nText\n");
@@ -324,7 +383,7 @@ fn first_respects_yaml_and_setext_headers() {
     );
     assert_eq!(
         saved(&cfg, r),
-        "---\nkey: value\n---\n\nIntroduction\n\nTitle\n=====\n\nFirst\n\nText\n"
+        "---\nkey: value\n---\nIntroduction\n\nTitle\n=====\n\nFirst\n\nText\n"
     );
 }
 

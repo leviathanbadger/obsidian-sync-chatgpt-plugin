@@ -8,7 +8,7 @@ use crate::{
     placement::Targets,
     request::BlockContent,
 };
-use layout::{Layout, insert, paragraph, remove, restyle};
+use layout::{Layout, paragraph, restyle};
 use obsidian_markdown::{Lines, Structure, catalog::Kind};
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
@@ -112,14 +112,7 @@ impl Site {
                 .headings
                 .first()
                 .map_or(doc.rows.len(), |h| h.lines.start - 1);
-            let start = if note.body_start <= 3 && !note.frontmatter.invalid_yaml {
-                0
-            } else if note.body_start == doc.render().len() {
-                doc.rows.len()
-            } else {
-                note.line_at(note.body_start).saturating_sub(1)
-            };
-            (start, first, None)
+            (layout.first_content, first, None)
         } else {
             let idx = crate::document::heading(note, heading)?;
             let direct = note.direct_section(idx);
@@ -236,7 +229,7 @@ pub(crate) fn apply(
                 );
             }
             layout.expect(kind, &rows);
-            insert(&mut doc, at, rows);
+            layout.insert(&mut doc, at, rows);
             Some((kind, first))
         }
         Action::Update { target, text } => {
@@ -277,7 +270,7 @@ pub(crate) fn apply(
         }
         Action::Remove { target } => {
             let lines = take(*target, &mut layout)?;
-            for row in remove(&mut doc, lines) {
+            for row in layout.remove(&mut doc, lines) {
                 owners.remove(&row.id);
             }
             None
@@ -314,11 +307,11 @@ pub(crate) fn apply(
                     }
                 }
                 let len = doc.rows.len();
-                let rows = remove(&mut doc, lines);
+                let rows = layout.remove(&mut doc, lines);
                 if at > lines.end {
                     at -= len - doc.rows.len();
                 }
-                insert(&mut doc, at, rows);
+                layout.insert(&mut doc, at, rows);
             }
             Some((target.kind, first))
         }
@@ -370,7 +363,7 @@ pub(crate) fn apply(
             layout.expect(Kind::List, &doc.rows[lines.start - 1..left_end]);
             layout.expect(Kind::List, &doc.rows[middle..lines.end]);
             if let Some(rows) = separator {
-                insert(&mut doc, middle, rows);
+                layout.insert(&mut doc, middle, rows);
             }
             Some((Kind::List, right_id))
         }
