@@ -153,6 +153,7 @@ impl JobAnalysis {
             }
             // Only expose known reason codes through MCP, even for future providers.
             "permission_denied"
+            | "submission_uncertain"
             | "authorization_or_quota"
             | "provider_error"
             | "transport_error"

@@ -343,6 +343,7 @@ async fn errors_expose_only_known_codes_without_redirects_or_retries() {
 fn only_rejected_inputs_suppress_future_attempts() {
     for reason in [
         "invalid_image",
+        "incomplete_or_refused",
         "http_400",
         "http_413",
         "http_415",

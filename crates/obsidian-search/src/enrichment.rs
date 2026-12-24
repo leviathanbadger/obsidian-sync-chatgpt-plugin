@@ -78,6 +78,8 @@ fn code(s: &str) -> &'static str {
         "provider_error",
         "transport_error",
         "invalid_request",
+        "incomplete_or_refused",
+        "submission_uncertain",
         "invalid_response",
         "invalid_video",
         "no_analysis",

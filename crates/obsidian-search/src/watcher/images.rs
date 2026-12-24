@@ -12,8 +12,35 @@ type Id = (Arc<FileId>, usize);
 struct Job {
     metadata: Option<obsidian_images::ImageMetadata>,
     source: Source,
+    retries: u8,
     next: Option<Instant>,
     failure: Option<(SystemTime, String)>,
+}
+
+// Cache and credential waits do not consume the provider retry allowance.
+// Refusals, invalid results and lost acknowledgements must not incur another charge.
+fn retry(reason: &str, retries: u8) -> Option<u8> {
+    if obsidian_images::Analyzer::credential_failure(reason)
+        || matches!(
+            reason,
+            "cache_unavailable_or_busy"
+                | "cache_unavailable"
+                | "service_unavailable"
+                | "queue_full"
+                | "daily_limit"
+        )
+    {
+        return Some(retries);
+    }
+    match reason {
+        "http_500" | "http_502" | "http_503" | "http_504" | "timeout" | "transport" | "connect"
+        | "tls" | "dns"
+            if retries < 2 =>
+        {
+            Some(retries + 1)
+        }
+        _ => None,
+    }
 }
 
 fn retry_delay(reason: &str) -> Duration {
@@ -113,6 +140,9 @@ fn failure_reason(code: &str) -> &'static str {
     match code {
         "service_unavailable" | "queue_full" => "service_unavailable",
         "daily_limit" => "daily_limit",
+        "submission_uncertain" => "submission_uncertain",
+        "invalid_request" => "invalid_request",
+        "incomplete_or_refused" => "incomplete_or_refused",
         "invalid_image" => "invalid_image",
         "private_image" => "private_image",
         "missing_key" => "missing_key",
@@ -404,6 +434,7 @@ impl Queue {
                             id,
                             Arc::new(Job {
                                 metadata: None,
+                                retries: 0,
                                 source,
                                 next: Some(Instant::now()),
                                 failure: None,
@@ -464,9 +495,12 @@ impl Queue {
         replace(index, status, &id, caption.ok());
         // Rehash local images periodically to catch preserved timestamps.
         // Unchanged content only performs a cache lookup.
+        let mut retries = 0;
         let next = if let Some((_, reason)) = &failure {
-            (!obsidian_images::Analyzer::rejected_input(reason))
-                .then(|| Instant::now() + retry_delay(reason))
+            retry(reason, job.retries).map(|count| {
+                retries = count;
+                Instant::now() + retry_delay(reason)
+            })
         } else if matches!(job.source, Source::Local(..)) {
             Some(Instant::now() + Duration::from_secs(300))
         } else {
@@ -475,6 +509,7 @@ impl Queue {
         // Suppress identical cache rechecks and repeated failures of the same kind.
         let reason = failure.as_ref().map(|(_, code)| failure_reason(code));
         if generation != status.generation
+            || (next.is_none() && job.next.is_some() && failure.is_some())
             || reason != job.failure.as_ref().map(|(_, code)| failure_reason(code))
         {
             use crate::comments::MediaStatus;
@@ -504,6 +539,7 @@ impl Queue {
         *current = Arc::new(Job {
             metadata,
             source: job.source.clone(),
+            retries,
             next,
             failure,
         });
@@ -615,6 +651,26 @@ mod tests {
                 .next_retry
                 .is_some()
         );
+    }
+
+    #[test]
+    fn failures_after_dispatch_have_a_finite_retry_budget() {
+        for reason in [
+            "submission_uncertain",
+            "cache_publish_failed",
+            "incomplete_or_refused",
+            "invalid_response",
+            "invalid_request",
+            "invalid_cached_caption",
+            "http_400",
+            "unknown",
+        ] {
+            assert_eq!(retry(reason, 0), None, "{reason}");
+        }
+        assert_eq!(retry("timeout", 0), Some(1));
+        assert_eq!(retry("daily_limit", 1), Some(1));
+        assert_eq!(retry("http_503", 1), Some(2));
+        assert_eq!(retry("connect", 2), None);
     }
 
     #[test]

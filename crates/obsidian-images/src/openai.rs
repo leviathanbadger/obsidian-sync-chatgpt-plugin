@@ -169,7 +169,12 @@ impl Analyzer {
     pub fn rejected_input(reason: &str) -> bool {
         matches!(
             reason,
-            "invalid_image" | "http_400" | "http_413" | "http_415" | "http_422"
+            "invalid_image"
+                | "incomplete_or_refused"
+                | "http_400"
+                | "http_413"
+                | "http_415"
+                | "http_422"
         )
     }
 

@@ -106,6 +106,17 @@ pub struct Client {
     http: reqwest::Client,
     runtime: tokio::runtime::Handle,
 }
+// Only a definite rejection before acceptance is safe to retry as a new job.
+// A lost response, expired ticket or failed poll may follow a paid dispatch.
+fn rejection(status: u16) -> &'static str {
+    match status {
+        429 => "queue_full",
+        400 | 413 | 415 | 422 => "invalid_request",
+        401 | 403 => "permission_denied",
+        _ => "submission_uncertain",
+    }
+}
+
 impl Client {
     pub fn new(service: Service) -> Result<Self, &'static str> {
         let url = url::Url::parse(&service.endpoint).map_err(|_| "Invalid media endpoint")?;
@@ -160,17 +171,32 @@ impl Client {
             .header("content-type", "application/json")
             .body(body);
         self.runtime.block_on(async {
+            let mut ticket = None::<String>;
             for _ in 0..12 {
-                let Ok(mut response) = call.send().await else {
-                    return Report::error("service_unavailable");
+                let response = call.send().await;
+                let mut response = match response {
+                    Ok(reply) if reply.status().is_success() => reply,
+                    failed => {
+                        if let Some(id) = &ticket {
+                            if failed
+                                .as_ref()
+                                .is_ok_and(|r| matches!(r.status().as_u16(), 401 | 403 | 404 | 410))
+                            {
+                                break;
+                            }
+                            tokio::time::sleep(Duration::from_secs(2)).await;
+                            call = self
+                                .http
+                                .get(format!("{base}/jobs/{id}?max_wait_seconds=25"));
+                            continue;
+                        }
+                        return Report::error(match failed {
+                            Ok(reply) => rejection(reply.status().as_u16()),
+                            Err(e) if e.is_connect() => "service_unavailable",
+                            Err(_) => "submission_uncertain",
+                        });
+                    }
                 };
-                if !response.status().is_success() {
-                    return Report::error(if response.status().as_u16() == 429 {
-                        "queue_full"
-                    } else {
-                        "service_unavailable"
-                    });
-                }
                 let mut bytes = Vec::new();
                 loop {
                     match response.chunk().await {
@@ -184,6 +210,9 @@ impl Client {
                 let Ok(job) = serde_json::from_slice::<Job>(&bytes) else {
                     return Report::error("invalid_response");
                 };
+                if ticket.as_ref().is_some_and(|id| *id != job.id) {
+                    return Report::error("invalid_response");
+                }
                 if let Some(result) = job.result {
                     return result;
                 }
@@ -191,13 +220,25 @@ impl Client {
                     || job.id.len() != 36
                     || !job.id.bytes().all(|c| c.is_ascii_hexdigit() || c == b'-')
                 {
-                    return Report::error("service_unavailable");
+                    return Report::error("invalid_response");
                 }
+                ticket = Some(job.id.clone());
                 call = self
                     .http
                     .get(format!("{base}/jobs/{}?max_wait_seconds=25", job.id));
             }
-            Report::error("service_unavailable")
+            Report::error("submission_uncertain")
         })
+    }
+}
+
+#[test]
+fn only_a_full_queue_requests_resubmission() {
+    assert_eq!(rejection(429), "queue_full");
+    for status in [400, 413, 415, 422] {
+        assert_eq!(rejection(status), "invalid_request");
+    }
+    for status in [408, 500, 502, 504] {
+        assert_eq!(rejection(status), "submission_uncertain");
     }
 }

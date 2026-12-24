@@ -1071,7 +1071,7 @@ links and disabled vaults count as skipped. The `failed` count includes
 `failed_permanently`, the subset with no scheduled retry. Only retryable
 failures contribute to `next_retry_at`.
 
-Invalid image data and provider rejections (HTTP 400, 413, 415 or 422)
+Invalid image data, refusals, incomplete captions and provider rejections (HTTP 400, 413, 415 or 422)
 stop the job. `get_image_description` and bundled analysis report
 `failed_permanently` and `retryable: false` with a sanitized reason.
 Editing prose or reordering the same rejected image within a note keeps
@@ -1082,7 +1082,11 @@ doesn't probe it again. A fresh reader index can retry once the media
 service's 24-hour rejection cache expires.
 
 The worker retries a busy or unavailable cache, unavailable media service
-or full queue after 15 seconds. Other retryable failures wait 15 minutes.
+or full queue after 15 seconds. Provider transport and server errors get
+at most two more attempts, 15 minutes apart. An invalid result, a failed
+cache write after analysis or an uncertain submission stops the job.
+If the service already gave the reader a ticket, the reader retries the
+lookup on that ticket without resubmitting the image or video.
 Editing prose keeps captions and retry times for unchanged images at the
 same embed index.
 A shared authentication or rate-limit failure pauses new API calls while
