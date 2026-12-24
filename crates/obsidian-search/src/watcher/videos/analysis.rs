@@ -103,8 +103,8 @@ impl JobAnalysis {
                 Some("key_unavailable" | "provider_paused")
             )
         {
+            // Keep the block visible until an actual result replaces it.
             self.next = Some(Instant::now());
-            self.report = Report::default();
         }
     }
 
@@ -445,7 +445,8 @@ mod tests {
             let before = job.next;
             job.resume_after_rotation();
             if matches!(code, "key_unavailable" | "provider_paused") {
-                assert_eq!(job.report.status, Status::Pending);
+                assert_eq!(job.visible().status, Status::Deferred);
+                assert_eq!(job.visible().reason, Some(code));
                 assert!(job.next.unwrap() <= Instant::now());
             } else {
                 assert_eq!(job.next, before);

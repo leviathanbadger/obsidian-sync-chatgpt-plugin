@@ -77,9 +77,11 @@ impl Jobs {
             if matches!(
                 job.outcome,
                 Outcome::Failed("key_unavailable" | "authorization_or_quota" | "provider_paused")
-            ) {
-                job.outcome = Outcome::Pending;
-                job.next = Instant::now();
+            ) && !job.queued
+            {
+                // A credential probe is not a recovery. Preserve the last
+                // observation and never extend or split a pending window.
+                job.next = job.next.min(Instant::now());
             }
         }
     }
@@ -114,6 +116,7 @@ impl Jobs {
                 .filter(|(other, j)| {
                     j.queued && other.provider() == id.provider() && j.next == job.next
                 })
+                .take(50)
                 .map(|(id, _)| id.clone())
                 .collect(),
         )
@@ -602,6 +605,13 @@ mod tests {
             let mut state = search.state.write().unwrap();
             enqueue(&mut state, "A", &id, Instant::now());
             state.finish_video("A", &id, Err("authorization_or_quota"));
+            let jobs = state.videos.0.get_mut("A").unwrap();
+            jobs.resume_after_rotation();
+            assert!(jobs.entries[&id].next <= Instant::now());
+            jobs.queue_miss(&id);
+            let deadline = jobs.entries[&id].next;
+            jobs.resume_after_rotation();
+            assert_eq!(jobs.entries[&id].next, deadline);
         }
         assert_eq!(
             search.provider_blocks("A").unwrap().youtube["authorization_or_quota"],
@@ -684,11 +694,12 @@ mod tests {
             .entries
             .remove(&VideoId::Youtube("00000000000".into()));
         let due = start + WINDOW;
-        let Some((_, Work::Fetch(mut ids))) = state.next_video(due) else {
+        let Some((_, Work::Fetch(ids))) = state.next_video(due) else {
             panic!()
         };
-        assert_eq!(ids.len(), 51);
-        let last = ids.pop().unwrap();
+        assert_eq!(ids.len(), 50);
+        let last = VideoId::Youtube(format!("{:011}", 51));
+        assert!(!ids.contains(&last));
         state.finish_batch(
             "A",
             Batch {
