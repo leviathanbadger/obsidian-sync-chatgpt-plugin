@@ -185,15 +185,17 @@ fn history_collection_preserves_live_undo_dependencies_and_unverified_transfers(
     r.receipt.transfer = Some(Transfer::Uncertain {
         since: now().unwrap(),
     });
+    let guard = cfg.state.join(headless::publication_lock(&saved).unwrap());
+    File::create(&guard).unwrap();
     cfg.save(&r).unwrap();
     age();
     cfg.prune_history().unwrap();
-    assert!(path.exists() && backup.exists());
+    assert!(path.exists() && backup.exists() && guard.exists());
     r.receipt.transfer = Some(Transfer::Verified { at: now().unwrap() });
     cfg.save(&r).unwrap();
     age();
     cfg.prune_history().unwrap();
-    assert!(!path.exists() && !backup.exists());
+    assert!(!path.exists() && !backup.exists() && !guard.exists());
 }
 
 #[test]

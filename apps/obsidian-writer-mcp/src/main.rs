@@ -182,7 +182,7 @@ impl Config {
     }
 
     #[tool(
-        description = "Get the latest proposal version, active input conflicts and local save status. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Published needs independent verification. Uncertain requires operator attention. Never retry a save.",
+        description = "Get the latest proposal version, active input conflicts and local save status. Connected clients can subscribe to obsidian-edit://proposal/{proposal_id} for changes. Any sync_observation describes operator-supplied offline evidence only. For Headless, inspect transfer. Publishing is active. Published awaits independent verification. Keep polling both. Verified confirms Sync. Uncertain means the attempt stopped without confirmation and requires operator attention. Never retry a save.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     fn get_edit_status(

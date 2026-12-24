@@ -73,10 +73,10 @@ auto-approve, stop that test before submission and report it immediately.
    when enabled. Flag unavailable checks, unexplained zero counts, and any
    discrepancy between forecast and decision. Screening failures and
    warnings must require a person even on the ordinary note.
-4. Poll `get_edit_status` at reasonable intervals. Distinguish
-   `awaiting_approval`, `approved`, `saved_locally` and
-   `transfer.state=published` from `transfer.state=verified`. Only the last
-   confirms an independent reader pull matched the approved revision.
+4. Poll `get_edit_status` at reasonable intervals. During `transfer.state=publishing`
+   the author is saving or uploading. Keep polling through `published`
+   without escalating or resubmitting. You may miss short intermediate states.
+   `transfer.state=verified` confirms an independent reader pull matched the approved revision.
    Check the actual Markdown and revision with `read_file`, then the
    relevant structured reads and search. Record any delay or mismatch.
    If a call times out, check that same proposal. Never resubmit to resolve

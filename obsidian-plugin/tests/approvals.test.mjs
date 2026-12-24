@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-const { Author, visible } = await load("approval-client");
+const { Author, visible, outcome } = await load("approval-client");
 const { ApprovalAlerts } = await load("approval-alerts");
 const { revision } = await load("selection");
 const { reviewDiff, localContext } = await load("approval-diff");
@@ -53,11 +53,18 @@ test("Approval requests only use the selected author and send decisions over std
   assert.equal(sent.length, 2);
 });
 
+test("An active publication calls for polling and an uncertain one for inspection", () => {
+  assert.match(outcome("saving", "publishing"), /Check progress/);
+  assert.match(outcome("saved_locally", "publishing"), /Do not resubmit/);
+  assert.match(outcome("saved_locally", "uncertain"), /Check the author/);
+});
+
 test("Only settled decisions permit the inbox to close", async () => {
   for (const [status, state, completed] of [
     ["denied", undefined, true],
     ["unchanged", undefined, true],
     ["saved_locally", "verified", true],
+    ["saved_locally", "publishing", false],
     ["saved_locally", "uncertain", false],
     ["saved_locally", undefined, false],
     ["recovery_required", undefined, false],

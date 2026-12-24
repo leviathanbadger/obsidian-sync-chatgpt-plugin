@@ -688,10 +688,17 @@ anyone who can observe the traffic. Use a trusted network.
 
 | `transfer.state` | Meaning |
 | --- | --- |
+| `publishing` | The author is saving or uploading. Poll the same proposal without resubmitting. |
 | `uncertain` | Interrupted or unconfirmed. Inspect the author and independent reader. Never retry publication. |
 | `published` | The author reported completion and its file still matched. Independent confirmation is pending. |
 | `verified` | A fresh, clean pull and both copies match the approved revision. |
 | `reconciled` | The operator explicitly accepted a different, manually checked revision on both sides. |
+
+During `publishing`, local status moves from `saving` to `saved_locally`.
+The author holds a lock specific to this proposal. The journal retains the
+recovery intent until the author confirms the upload. An interrupted process
+releases its lock, so a leftover lock file cannot keep reporting progress.
+Short attempts can finish between polls.
 
 Review waits up to `verificationWaitSeconds` (0–120, default 60) for the
 independent export. A timeout leaves the transfer pending. Pending or

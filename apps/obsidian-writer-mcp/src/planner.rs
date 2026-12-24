@@ -68,7 +68,7 @@ impl ServerHandler for Planner {
                     .push("vault".into());
             }
             if tool.name == "get_edit_status" {
-                tool.description=Some("Poll with the original vault and proposal ID for the latest diff, conflicts, approval_history, screening and transfer status. Published still needs verification. Uncertain requires operator attention. Never retry a save.".into());
+                tool.description=Some("Poll with the original vault and proposal ID for the latest diff, conflicts, approval_history, screening and transfer status. For transfer.state publishing (active) or published (awaiting independent verification), keep polling. Verified confirms Sync. Uncertain means the attempt stopped without confirmation and requires operator attention. Never retry a save.".into());
             }
         }
         Ok(list)

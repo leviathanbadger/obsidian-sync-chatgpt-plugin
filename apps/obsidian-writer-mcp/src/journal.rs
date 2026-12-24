@@ -60,6 +60,8 @@ pub enum Status {
     Cancelled,
     Expired,
     Superseded,
+    /// Active local write during Headless publication. Poll this proposal.
+    Saving,
     RecoveryRequired,
     OriginalIntact,
     SavedLocally,
@@ -264,7 +266,7 @@ impl Config {
         if existing.digest != digest {
             return Err("Idempotency key already used for another batch");
         }
-        Ok(Some(existing.receipt))
+        self.visible_receipt(existing.receipt).map(Some)
     }
 
     fn propose(&self, request: Request, original: Option<&Record>) -> Result<Receipt> {
@@ -379,7 +381,7 @@ impl Config {
                 }
             }
         }
-        Ok(record.receipt)
+        self.visible_receipt(record.receipt)
     }
 
     fn check_capacity(&self) -> Result<()> {
@@ -574,7 +576,9 @@ impl Config {
                     "Reconcile interrupted save first"
                 }
                 _ if receipt.diverged() => "Reconcile Sync divergence first",
-                Some(Transfer::Uncertain { .. }) => "Reconcile uncertain Headless Sync first",
+                Some(Transfer::Uncertain { .. } | Transfer::Publishing { .. }) => {
+                    "Reconcile uncertain Headless Sync first"
+                }
                 Some(Transfer::Published { .. }) => {
                     if candidate.is_some_and(|next| {
                         !next.identities.contains_key(path)
@@ -728,6 +732,9 @@ impl Config {
         if read(&file)? != plan.before || record.receipt.expired(now()?) {
             return Err("Stale or expired approval");
         }
+        let publication = sync
+            .then(|| self.lock_file(&headless::publication_lock(id)?))
+            .transpose()?;
         let backup = self.state.join(format!("before-{}.bak", key(id)?));
         let mut original = NamedTempFile::new_in(&self.state).map_err(|_| "Cannot back up")?;
         original
@@ -776,6 +783,7 @@ impl Config {
                 self.save(&record)?;
             }
         }
+        drop(publication);
         // A follow-up refresh failure must not turn a completed save into a retry.
         if (!sync || matches!(record.receipt.transfer, Some(Transfer::Published { .. })))
             && self.reassess_pending().is_err()

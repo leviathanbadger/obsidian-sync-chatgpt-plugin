@@ -85,12 +85,12 @@ impl Config {
         router
     }
 
-    fn resource(&self, uri: &str) -> Result<String, ErrorData> {
+    pub(super) fn resource(&self, uri: &str) -> Result<String, ErrorData> {
         let r = uri
             .strip_prefix(PREFIX)
             .and_then(|id| self.lookup(id).ok())
-            .ok_or_else(|| ErrorData::invalid_params("Proposal unavailable", None))?
-            .receipt;
+            .and_then(|record| self.visible_receipt(record.receipt).ok())
+            .ok_or_else(|| ErrorData::invalid_params("Proposal unavailable", None))?;
         Ok(serde_json::json!({
             "status":r.status,"preview_version":r.preview_version,"expires_at_unix":r.expires_at_unix,
             "transfer":r.transfer,"rebased":r.resolution.rebased,"conflicts":r.conflicts

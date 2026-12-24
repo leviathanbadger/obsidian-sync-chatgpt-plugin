@@ -286,6 +286,12 @@ impl Config {
         })?;
         for (id, path, backup) in expired {
             if !keep.contains(&id) {
+                if let Err(e) =
+                    std::fs::remove_file(self.state.join(headless::publication_lock(&id)?))
+                    && e.kind() != std::io::ErrorKind::NotFound
+                {
+                    return Err("Cannot expire publication guard");
+                }
                 std::fs::remove_file(path).map_err(|_| "Cannot expire history")?;
                 if let Err(e) = std::fs::remove_file(backup)
                     && e.kind() != std::io::ErrorKind::NotFound

@@ -6,6 +6,10 @@ use std::process::{Command, Stdio};
 #[derive(Serialize, Deserialize, JsonSchema, Clone, Copy, PartialEq, Debug)]
 #[serde(tag = "state", rename_all = "snake_case")]
 pub enum Transfer {
+    /// The author is actively publishing this proposal. Poll without resubmitting.
+    Publishing {
+        since: u64,
+    },
     /// An interrupted or unconfirmed publication must never be replayed.
     Uncertain {
         since: u64,
@@ -24,7 +28,10 @@ pub enum Transfer {
 
 impl Transfer {
     pub(super) fn outstanding(self) -> bool {
-        matches!(self, Self::Uncertain { .. } | Self::Published { .. })
+        matches!(
+            self,
+            Self::Publishing { .. } | Self::Uncertain { .. } | Self::Published { .. }
+        )
     }
 }
 
@@ -95,7 +102,41 @@ fn execute(phase: Phase, exclude_templates: bool, proof: Option<(&str, &str)>) -
     }
 }
 
+pub(super) fn publication_lock(id: &str) -> Result<String> {
+    Ok(format!("publishing-{}.lock", key(id)?))
+}
+
 impl Config {
+    // Only the publisher owns this proposal-specific lock. A leftover file
+    // after process death cannot announce progress. Keep the durable recovery
+    // intent independent of the advisory status shown to callers.
+    pub(super) fn visible_receipt(&self, mut receipt: Receipt) -> Result<Receipt> {
+        let Some(Transfer::Uncertain { since }) = receipt.transfer else {
+            return Ok(receipt);
+        };
+        let id = &receipt.proposal_id;
+        let dir = obsidian_fs::open_root(&self.state).map_err(|_| "Private state unavailable")?;
+        let active = match obsidian_fs::open_file(&dir, &publication_lock(id)?) {
+            Ok((file, _)) => match file.into_std().try_lock_shared() {
+                Err(std::fs::TryLockError::WouldBlock) => true,
+                Ok(()) => false,
+                Err(_) => return Err("Cannot check publication guard"),
+            },
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(_) => return Err("Cannot inspect publication guard"),
+        };
+        if !active {
+            // The author may have recorded success and released the guard
+            // between reading the receipt and checking the lock.
+            return Ok(self.lookup(id)?.receipt);
+        }
+        if receipt.status == Status::RecoveryRequired {
+            receipt.status = Status::Saving;
+        }
+        receipt.transfer = Some(Transfer::Publishing { since });
+        Ok(receipt)
+    }
+
     // Wait outside the writer lock. This loop only observes published
     // transfers and can never issue another upload.
     pub fn wait_for_reader(&self, receipt: Receipt) -> Receipt {
@@ -160,6 +201,7 @@ impl Config {
             return Err("No Sync publication");
         };
         let since = match transfer {
+            Transfer::Publishing { .. } => return Err("Publication in progress"),
             Transfer::Uncertain { since } | Transfer::Published { since } => since,
             _ => return Ok(record.receipt),
         };
@@ -435,10 +477,53 @@ mod tests {
     }
 
     #[test]
+    fn publication_progress_requires_a_live_owner_and_rechecks_completion() {
+        let (_base, cfg) = fixture();
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        let mut record = cfg.lookup(&id).unwrap();
+        let guard = cfg.lock_file(&publication_lock(&id).unwrap()).unwrap();
+        let resource_state = || {
+            let raw = cfg
+                .resource(&format!("obsidian-edit://proposal/{id}"))
+                .unwrap();
+            serde_json::from_str::<serde_json::Value>(&raw).unwrap()["transfer"]["state"].clone()
+        };
+        record.receipt.status = Status::RecoveryRequired;
+        record.receipt.transfer = Some(Transfer::Uncertain { since: 123 });
+        cfg.save(&record).unwrap();
+        let progress = cfg.status(&id).unwrap();
+        assert_eq!(resource_state(), "publishing");
+        assert_eq!(progress.status, Status::Saving);
+        assert_eq!(progress.transfer, Some(Transfer::Publishing { since: 123 }));
+
+        // Simulate a crash: file left behind, OS lock released. A different
+        // author operation must not hide this interrupted save.
+        drop(guard);
+        let _busy = cfg.lock().unwrap();
+        let interrupted = cfg.status(&id).unwrap();
+        assert_eq!(resource_state(), "uncertain");
+        assert_eq!(interrupted.status, Status::RecoveryRequired);
+        assert_eq!(
+            interrupted.transfer,
+            Some(Transfer::Uncertain { since: 123 })
+        );
+
+        // A slow poll read the initial intent just before a successful upload.
+        record.receipt.status = Status::SavedLocally;
+        record.receipt.transfer = Some(Transfer::Published { since: 124 });
+        cfg.save(&record).unwrap();
+        assert_eq!(
+            cfg.visible_receipt(interrupted).unwrap().transfer,
+            record.receipt.transfer
+        );
+    }
+
+    #[test]
     fn only_reviewed_batches_attempt_one_preflight_and_one_publication() {
         for failure in [None, Some(Phase::Pull), Some(Phase::Publish)] {
             let (_base, cfg) = fixture();
-            let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+            let batch = request(&cfg);
+            let id = cfg.preview(batch.clone()).unwrap().proposal_id;
             cfg.submit(&id).unwrap();
             let before = cfg.revision("List.md").unwrap();
             let mut calls = Vec::new();
@@ -448,6 +533,19 @@ mod tests {
                 true,
                 |phase| {
                     calls.push(phase);
+                    if phase == Phase::Publish {
+                        let active = cfg.status(&id).unwrap();
+                        assert_eq!(active.status, Status::SavedLocally);
+                        assert!(matches!(active.transfer, Some(Transfer::Publishing { .. })));
+                        assert_eq!(
+                            cfg.preview(batch.clone()).unwrap().transfer,
+                            active.transfer
+                        );
+                        assert!(matches!(
+                            cfg.lookup(&id).unwrap().receipt.transfer,
+                            Some(Transfer::Uncertain { .. })
+                        ));
+                    }
                     if Some(phase) == failure {
                         Err("simulated failure")
                     } else {
@@ -463,6 +561,7 @@ mod tests {
             }
             assert_eq!(calls, [Phase::Pull, Phase::Publish]);
             let saved = result.unwrap();
+            assert_eq!(cfg.status(&id).unwrap().transfer, saved.transfer);
             assert_eq!(saved.status, Status::SavedLocally);
             assert_eq!(
                 matches!(saved.transfer, Some(Transfer::Uncertain { .. })),

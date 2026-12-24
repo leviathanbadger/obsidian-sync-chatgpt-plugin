@@ -150,6 +150,8 @@ export function outcome(status: string, transfer?: string) {
     case "verified":
     case "reconciled":
       return "Published and verified by the reader.";
+    case "publishing":
+      return "Publishing to Sync. Check progress again shortly. Do not resubmit.";
     case "published":
       return "Published. Independent verification is still pending. Do not resubmit.";
     case "uncertain":
