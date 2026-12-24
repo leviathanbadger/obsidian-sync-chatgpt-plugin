@@ -11,7 +11,10 @@ fn span(input: &Input, op: &Operation) -> Option<std::ops::RangeInclusive<usize>
     if let Block { action, .. } = op {
         return action.span();
     }
-    if let MoveSection {
+    if let RemoveSection {
+        heading_line: line, ..
+    }
+    | MoveSection {
         heading_line: Some(line),
         ..
     }
@@ -21,7 +24,7 @@ fn span(input: &Input, op: &Operation) -> Option<std::ops::RangeInclusive<usize>
     } = op
     {
         let h = &input.note.headings[document::heading(&input.note, *line).ok()?];
-        let end = if matches!(op, MoveSection { .. }) {
+        let end = if matches!(op, MoveSection { .. } | RemoveSection { .. }) {
             h.lines.end
         } else {
             *line
@@ -109,6 +112,9 @@ fn anchors(op: &Operation, mut add: impl FnMut(usize, Anchor)) {
 impl Anchor {
     fn invalidated(self, op: &Operation, same: bool) -> bool {
         use Operation::*;
+        if matches!(op, RemoveSection { .. }) {
+            return !same;
+        }
         match self {
             Self::Block => !same,
             Self::Section => !same && matches!(op, MoveSection { .. } | Block { .. }),
@@ -205,7 +211,7 @@ mod tests {
                 );
                 for (other, other_span) in self.operations.iter().zip(&spans) {
                     // Use a result reference to target a heading after its move.
-                    if (matches!(op, MoveSection { .. } | Block { .. })
+                    if (matches!(op, MoveSection { .. } | RemoveSection { .. } | Block { .. })
                         || matches!(other, Block { .. }))
                         && op.id() != other.id()
                         && other
@@ -249,7 +255,7 @@ mod tests {
                         && other_span
                             .as_ref()
                             .is_some_and(|range| span.contains(range.start())))
-                        || (matches!(op, Block { .. })
+                        || (matches!(op, Block { .. } | RemoveSection { .. })
                             && [anchor, parent, member]
                                 .into_iter()
                                 .flatten()

@@ -597,6 +597,22 @@ For `before` and `after`, supply exactly one anchor **inside** `position`.
 Repeated placements at the same gap preserve request order. Use a section
 operation's ID to refer to its result later in the batch.
 
+- `remove_empty_section` removes a heading with only whitespace beneath
+  it. Even one child heading prevents removal. Use this for cleanup when
+  the section may have gained content since you last saw it.
+- `remove_section` deletes the heading and its entire subtree, including
+  prose, tasks and nested sections. Read the whole section first. Both
+  removal operations require the original section's `target.content_hash`
+  from writer discovery. Include `block_ref` to identify a specific
+  occurrence. Neither accepts `operation_ref`. A changed subtree, an
+  overlapping edit or protected content anywhere in the range prevents
+  removal. Use standalone ATX headings or plain single-line Setext titles.
+  For example, replace the two discovery values in this operation.
+
+  ```json
+  {"id":"cleanup","op":"remove_empty_section","target":{"block_ref":"SECTION_REF","content_hash":"SECTION_HASH"}}
+  ```
+
 - `move_section` takes a section `target`. Supply just a position to reorder
   siblings. To reparent, supply a `root` or `section` destination.
   The entire section moves with its

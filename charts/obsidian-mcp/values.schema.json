@@ -193,7 +193,7 @@
                         "properties":{
                           "action":{"enum":["manual","automatic"]},
                           "name":{"type":"string","minLength":1,"maxLength":80},
-                          "operations":{"type":"array","minItems":1,"items":{"enum":["create_task", "copy_task", "update_task", "complete_task", "move_task", "remove_task", "ensure_section", "move_section", "update_section", "insert_block", "move_block", "update_block", "remove_block", "merge_lists", "split_list", "patch", "undo", "set_property", "remove_property", "rename_property", "add_property_value", "remove_property_value", "add_tag", "remove_tag", "rename_tag", "add_alias", "remove_alias", "rename_alias"]}},
+                          "operations":{"type":"array","minItems":1,"items":{"enum":["create_task", "copy_task", "update_task", "complete_task", "move_task", "remove_task", "ensure_section", "move_section", "update_section", "remove_section", "remove_empty_section", "insert_block", "move_block", "update_block", "remove_block", "merge_lists", "split_list", "patch", "undo", "set_property", "remove_property", "rename_property", "add_property_value", "remove_property_value", "add_tag", "remove_tag", "rename_tag", "add_alias", "remove_alias", "rename_alias"]}},
                           "destinations":{"type":"array","minItems":1,"maxItems":128,"items":{"type":"string","minLength":1}},
                           "properties":{"type":"array","minItems":1,"maxItems":256,"items":{"type":"string","minLength":1}},
                           "headingPath":{"type":"array","minItems":1,"maxItems":6,"items":{"type":"string","minLength":1}}

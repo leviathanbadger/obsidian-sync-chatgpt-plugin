@@ -215,6 +215,8 @@ fn stdio_client_can_queue_but_cannot_approve() {
         "copy_task",
         "ensure_section",
         "move_section",
+        "remove_section",
+        "remove_empty_section",
         "update_section",
         "operation_ref",
         "block_ref",

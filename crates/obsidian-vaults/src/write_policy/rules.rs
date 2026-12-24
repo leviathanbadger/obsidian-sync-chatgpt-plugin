@@ -34,6 +34,8 @@ pub const OPERATIONS: &[&str] = &[
     "remove_task",
     "ensure_section",
     "move_section",
+    "remove_section",
+    "remove_empty_section",
     "update_section",
     "insert_block",
     "move_block",

@@ -45,6 +45,48 @@ impl Receipt {
     }
 }
 
+// Removing an ancestor also removes each descendant's tasks and body
+// blocks. Evaluate those effects at their own original heading paths.
+fn check_subtree(
+    note: &Structure,
+    text: &str,
+    line: usize,
+    mut check: impl FnMut(&str, &[&str]),
+) -> bool {
+    let Some(index) = note.heading_index(line) else {
+        return false;
+    };
+    let root = &note.headings[index];
+    if root.lines.start != line {
+        return false;
+    }
+    for (i, h) in note
+        .headings
+        .iter()
+        .enumerate()
+        .skip(index)
+        .take_while(|(_, h)| h.lines.start <= root.lines.end)
+    {
+        let path = note.heading_path(h.lines.start);
+        check("remove_section", &path);
+        let mut body = note.direct_section(i);
+        body.start = h.title_end + 1;
+        if body.start > body.end {
+            continue;
+        }
+        let Some(bytes) = note.bytes(body, text.len()) else {
+            return false;
+        };
+        if !text[bytes].trim().is_empty() {
+            check("remove_block", &path);
+        }
+        if !note.tasks_in(body).is_empty() {
+            check("remove_task", &path);
+        }
+    }
+    true
+}
+
 impl Config {
     fn conditional_approval(
         &self,
@@ -92,8 +134,17 @@ impl Config {
             return false;
         }
         let use_paths = rules.iter().any(|(_, rule)| rule.heading_path.is_some());
+        let removes_tree = source.batch.operations.iter().any(|op| {
+            matches!(
+                op,
+                Operation::RemoveSection {
+                    empty_only: false,
+                    ..
+                }
+            )
+        });
         let before = documents
-            .filter(|_| use_paths || inverse)
+            .filter(|_| use_paths || inverse || removes_tree)
             .map(|(s, _)| Structure::parse(s));
         let after = documents
             .filter(|_| use_paths)
@@ -156,6 +207,22 @@ impl Config {
             }
             if result.status != "planned" || matches!(op, Operation::Skipped { .. }) {
                 invalid = true;
+                continue;
+            }
+            if let Operation::RemoveSection {
+                heading_line,
+                empty_only: false,
+                ..
+            } = op
+                && !inverse
+            {
+                let (Some(before), Some((text, _))) = (&before, documents) else {
+                    invalid = true;
+                    continue;
+                };
+                invalid |= !check_subtree(before, text, *heading_line, |effect, path| {
+                    evaluate(op.id(), effect, None, Some(path))
+                });
                 continue;
             }
             let mut paths = Vec::new();

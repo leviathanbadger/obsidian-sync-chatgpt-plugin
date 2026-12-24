@@ -100,6 +100,11 @@ you need to check Sync, indexing or follow-up edits.
   repositioning. Rename with `update_section` and reorder or reparent with
   `move_section`. Check heading levels, introduction text, descendants and
   neighboring sections. Try first, last, before and after placements.
+  Rediscover the test heading and use its `block_ref` and `content_hash`.
+  Check that `remove_empty_section` rejects a parent with a child, then
+  try it on an empty leaf. Preview `remove_section` on a populated section
+  you created and verify it stops before the next sibling. Never submit
+  a deletion that includes pre-existing content.
 - **Task groups.** Build two lists under one heading separated by a paragraph.
   Use `insert_block`, `update_block`, `move_block`, `split_list` and
   `merge_lists`. Target the second list precisely. Check that a merge cannot

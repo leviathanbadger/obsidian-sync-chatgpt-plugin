@@ -165,6 +165,59 @@ impl Sections<'_> {
         Ok(id)
     }
 
+    pub fn remove(&mut self, line: usize, expected: &str, empty_only: bool) -> Result<()> {
+        let h = &self.note.headings[heading(self.note, line)?];
+        let end = h.lines.end;
+        // Reject headings inside list items or quotes. Their physical first
+        // line can also contain a marker belonging to an enclosing block.
+        let first = &self.doc.rows[line - 1].text;
+        if atx_prefix(first, h.level).is_none()
+            && !(h.title_end == line + 1
+                && first.trim() == h.title
+                && self.doc.rows[line]
+                    .text
+                    .trim()
+                    .bytes()
+                    .all(|c| c == if h.level == 1 { b'=' } else { b'-' }))
+        {
+            return Err("Section removal requires a standalone ATX or plain Setext heading");
+        }
+        if empty_only
+            && self.doc.rows[h.title_end..end]
+                .iter()
+                .any(|r| !r.text.trim().is_empty())
+        {
+            return Err(
+                "Section has content or child headings. Review the subtree before using remove_section",
+            );
+        }
+        // Earlier batch operations can change a section via a result reference.
+        // Check the actual bytes and surviving row identities just before removal.
+        let text = self.doc.render();
+        let catalog = self.note.catalog(&text, "", "", "");
+        let span = catalog
+            .get(obsidian_markdown::catalog::Kind::Section, line)
+            .ok_or("Missing section")?;
+        let start_id = self.doc.id(line);
+        if catalog.hash(span) != expected
+            || self.doc.rows[line - 1..end]
+                .iter()
+                .enumerate()
+                .any(|(i, row)| row.id != start_id + i)
+            || self
+                .targets
+                .refs
+                .values()
+                .any(|id| (start_id..=self.doc.id(end)).contains(id))
+        {
+            return Err("Section changed or referenced in this batch. Refresh list_blocks");
+        }
+        for row in self.doc.rows.drain(line - 1..end) {
+            self.owners.remove(&row.id);
+        }
+        Ok(())
+    }
+
     pub fn move_tree(
         &mut self,
         line: usize,

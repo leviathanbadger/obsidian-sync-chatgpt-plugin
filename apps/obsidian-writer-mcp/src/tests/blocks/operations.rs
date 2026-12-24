@@ -6,7 +6,7 @@ fn saved(cfg: &Config, r: Request) -> String {
     cfg.review(&id, |_, _| true).unwrap();
     fs::read_to_string(cfg.root.join("List.md")).unwrap()
 }
-fn selected(p: &BlockPage, k: Kind, line: usize) -> Value {
+pub(super) fn selected(p: &BlockPage, k: Kind, line: usize) -> Value {
     let b = p
         .blocks
         .iter()

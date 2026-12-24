@@ -48,6 +48,8 @@ fn check_original_selectors(edit: &Edit) -> Result<()> {
         }
         MoveBlock { target, .. }
         | RemoveBlock { target, .. }
+        | RemoveSection { target, .. }
+        | RemoveEmptySection { target, .. }
         | SplitList { target, .. }
         | MergeLists { target, .. }
         | MoveTask { target, .. }
@@ -373,6 +375,7 @@ impl<'a> Compiler<'a> {
             self.dest.input.check_properties(&action)?;
             Ok(Operation::Metadata { id, action })
         };
+        let empty_only = matches!(edit, RemoveEmptySection { .. });
         Ok(match edit {
             SetProperty { id, key, value } => metadata(id, Field::Set { key, value })?,
             RemoveProperty { id, key } => metadata(id, Field::Remove { key })?,
@@ -664,6 +667,20 @@ impl<'a> Compiler<'a> {
                     section_ref,
                     level,
                     position: self.section_position(position)?,
+                }
+            }
+            RemoveSection { id, target } | RemoveEmptySection { id, target } => {
+                let content_hash = target.content_hash.as_ref().ok_or(
+                    "Section removal requires target.content_hash from writer block discovery",
+                )?;
+                let node = self
+                    .resolve(None, &target, Kind::Section, true, "target")?
+                    .1;
+                Operation::RemoveSection {
+                    id,
+                    heading_line: node.line,
+                    content_hash: content_hash.clone(),
+                    empty_only,
                 }
             }
             UpdateSection { id, target, title } => {

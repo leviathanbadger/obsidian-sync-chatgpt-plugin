@@ -436,7 +436,7 @@ approval:
   conditional:
     default: automatic
     rules:
-      - operations: [patch, remove_block]
+      - operations: [patch, remove_block, remove_section]
         action: manual
 ```
 
@@ -459,6 +459,11 @@ headings where replacing the original text needs review.
   as completion. Changing text or position too also counts as `update_task`.
   Delete-on-completion counts as `remove_task`. Review other deletion paths
   such as patches separately.
+- `remove_empty_section` has its own approval rules. The example above
+  allows empty cleanup under its automatic default. `remove_section`
+  checks every affected heading, plus `remove_block` for each nonblank
+  body and `remove_task` where checkboxes occur. Those effects use each
+  heading's original path. Both operations require the section hash.
 - `properties` checks exact canonical top-level keys, including both sides
   of a rename. Use `tags`, `aliases` and `cssclasses`. Heading comparisons
   use the original and resulting locations where available, so moving
@@ -470,8 +475,8 @@ headings where replacing the original text needs review.
   `remove_property`. The default applies to unmatched inverse effects.
   An explicit manual `undo` rule can add a review requirement. An automatic
   `undo` rule cannot override the inverse decisions. In conditional mode,
-  removing a newly created section or reversing an undo requires a person
-  because there is no equivalent operation in the saved batch.
+  undoing section creation, restoring a full subtree or reversing an undo
+  requires a person. Restoring an empty section checks `ensure_section`.
 - Screening is independent of approval rules. Remove obsolete per-rule
   `moderation` filters. Configure `writes.moderation` separately. Selected
   flags, unavailable checks and media warnings always require human review,

@@ -255,6 +255,21 @@ pub fn apply(
             crate::guard::Regions::check_source(input, line, heading.lines.end)?;
             sections.move_tree(line, parent, position.as_ref())?
         }
+        RemoveSection {
+            heading_line,
+            content_hash,
+            empty_only,
+            ..
+        } => {
+            let start = sections
+                .targets
+                .line(sections.doc, Some(*heading_line), None)?;
+            let h = &note.headings[crate::document::heading(note, start)?];
+            crate::guard::Regions::check_source(input, start, h.lines.end)?;
+            sections.remove(start, content_hash, *empty_only)?;
+            removed = true;
+            *heading_line
+        }
         RemoveTask {
             line,
             expected_end_line,

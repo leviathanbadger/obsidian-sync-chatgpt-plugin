@@ -67,6 +67,13 @@ pub struct Selector {
 // its operation instead of failing deserialization of the entire request.
 struct OriginalSelector;
 
+fn confirmed_section(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+    let mut schema = OriginalSelector::json_schema(generator);
+    schema.insert("required".into(), serde_json::json!(["content_hash"]));
+    schema.get_mut("properties").unwrap()["content_hash"] = serde_json::json!({"type":"string"});
+    schema
+}
+
 impl JsonSchema for OriginalSelector {
     fn inline_schema() -> bool {
         true
@@ -302,6 +309,18 @@ pub enum Edit {
         destination: Option<Destination>,
         position: Option<Placement>,
     },
+    /// Delete an original heading and every descendant, including tasks and prose. Requires target.content_hash for the entire section. Protected content blocks removal.
+    RemoveSection {
+        id: String,
+        #[schemars(schema_with = "confirmed_section")]
+        target: Selector,
+    },
+    /// Delete an original heading only if its body is blank and has no subheadings. Requires target.content_hash. Never falls back to remove_section.
+    RemoveEmptySection {
+        id: String,
+        #[schemars(schema_with = "confirmed_section")]
+        target: Selector,
+    },
     /// Last resort for exact body text. Requires allow_patches in get_edit_policy for this vault. Prefer semantic operations.
     /// A patch has no semantic conflict resolution. No relocation on stale input. Use target plus zero-based line_offset
     /// within one paragraph, or start_line for a raw cross-block patch.
@@ -345,6 +364,8 @@ impl Edit {
             | Self::RemoveTask { id, .. }
             | Self::EnsureSection { id, .. }
             | Self::UpdateSection { id, .. }
+            | Self::RemoveSection { id, .. }
+            | Self::RemoveEmptySection { id, .. }
             | Self::MoveSection { id, .. }
             | Self::Patch { id, .. } => id,
         }

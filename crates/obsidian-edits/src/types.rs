@@ -90,6 +90,13 @@ pub enum Operation {
         section_ref: Option<String>,
         title: String,
     },
+    /// Both removal modes pin the whole subtree and have distinct approval effects.
+    RemoveSection {
+        id: String,
+        heading_line: usize,
+        content_hash: String,
+        empty_only: bool,
+    },
     /// Move a heading with its entire section, including all descendants.
     /// Choose the source by heading_line or section_ref. Omit the destination
     /// parent to reorder siblings. A new parent defaults to last position.
@@ -265,6 +272,7 @@ impl Operation {
             | Self::UpdateTask { id, .. }
             | Self::EnsureSection { id, .. }
             | Self::UpdateSection { id, .. }
+            | Self::RemoveSection { id, .. }
             | Self::MoveSection { id, .. }
             | Self::MoveTask { id, .. }
             | Self::RemoveTask { id, .. } => id,
@@ -311,6 +319,7 @@ impl Operation {
             Self::UpdateSection { heading_line, .. } | Self::MoveSection { heading_line, .. } => {
                 *heading_line
             }
+            Self::RemoveSection { heading_line, .. } => Some(*heading_line),
             _ => self.edited_line(),
         }
     }
@@ -323,7 +332,13 @@ impl Operation {
             metadata::{Action as Field, Change},
         };
         vec![match self {
-            Self::Skipped { .. } | Self::EnsureSection { .. } => return vec![],
+            Self::RemoveSection {
+                empty_only: true, ..
+            } => "ensure_section",
+            // A full tree restoration can reintroduce arbitrary nested content.
+            Self::Skipped { .. } | Self::EnsureSection { .. } | Self::RemoveSection { .. } => {
+                return vec![];
+            }
             Self::CreateTask { .. } | Self::CopyTask { .. } => "remove_task",
             Self::RemoveTask { .. } => "create_task",
             Self::UpdateTask {
@@ -397,6 +412,10 @@ impl Operation {
             Self::EnsureSection { .. } => "ensure_section",
             Self::UpdateSection { .. } => "update_section",
             Self::MoveSection { .. } => "move_section",
+            Self::RemoveSection {
+                empty_only: true, ..
+            } => "remove_empty_section",
+            Self::RemoveSection { .. } => "remove_section",
             Self::Patch { .. } => "patch",
             Self::Block { action, .. } => match action.as_ref() {
                 Block::Insert { .. } => "insert_block",
