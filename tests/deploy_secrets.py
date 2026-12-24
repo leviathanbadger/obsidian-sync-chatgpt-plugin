@@ -228,16 +228,23 @@ class DeployTest(unittest.TestCase):
               patch.object(subprocess, "run") as run,
               patch.object(subprocess, "check_output", return_value=b"rendered") as render,
               patch.object(deploy, "documents", return_value=[doc])):
-            release = deploy.prepare(deploy.MEDIA)
+            snapshots = {}
+            deploy.MEDIA_VALUES.write_bytes(b"\xef\xbb\xbfstorage: 1Gi\n")
+            release = deploy.prepare(deploy.MEDIA, snapshots=snapshots)
+            deploy.MEDIA_VALUES.write_bytes(b"storage: 2Gi\n")
+            self.path.write_bytes(b"changed")
             release.upgrade()
-            self.assertEqual(release.files, ["-f", "-", "-f", deploy.MEDIA_VALUES])
-            self.assertEqual(json.loads(release.payload), {"profiles": {"test": {}}})
+            self.assertEqual(release.files, ["-f", "-"])
+            self.assertEqual(release.payload, b'---\n{"profiles": {"test": {}}}\n---\nstorage: 1Gi\n')
             for call in [render.call_args, *run.call_args_list]:
                 self.assertEqual(call.kwargs["input"], release.payload)
-                self.assertIn(deploy.MEDIA_VALUES, call.args[0])
+                self.assertNotIn(deploy.MEDIA_VALUES, call.args[0])
+            doc["metadata"]["name"] = deploy.READER
+            self.assertEqual(deploy.prepare(deploy.OBSIDIAN, snapshots=snapshots).payload, b"synthetic")
+            doc["metadata"]["name"] = deploy.MEDIA
             standalone = deploy.prepare(deploy.MEDIA, standalone=True)
-            self.assertIsNone(standalone.payload)
-            self.assertEqual(standalone.files, ["-f", deploy.MEDIA_VALUES])
+            self.assertEqual(standalone.payload, b"storage: 2Gi\n")
+            self.assertEqual(standalone.files, ["-f", "-"])
             export.assert_called_once()
 
     def test_check_validates_all_mounts_before_any_build_or_write(self):

@@ -10,6 +10,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from urllib.request import urlopen
 from zipfile import ZipFile
 
@@ -246,10 +247,12 @@ def build(name, path, *options):
     if name == READER:
         # Keep the original local tag for Compose and synthetic fixtures.
         options = (*options, "-t", "obsidian-mcp:local")
-    subprocess.run([*DOCKER, "build", "-t", tag, *options, path], check=True)
-    digest = subprocess.check_output(
-        [*DOCKER, "image", "inspect", "--format", "{{.Id}}", tag], text=True
-    ).strip()
+    # A concurrent build can replace :local between build and inspect.
+    # Tag only the image returned by this invocation of Docker.
+    with TemporaryDirectory() as temp:
+        output = Path(temp) / "image-id"
+        subprocess.run([*DOCKER, "build", "-t", tag, "--iidfile", output, *options, path], check=True)
+        digest = output.read_text(encoding="ascii").strip()
     # Unique tags change the pod template only when the image changes.
     image = name + ":" + digest.removeprefix("sha256:")[:16]
     subprocess.run([*DOCKER, "tag", digest, image], check=True)
@@ -289,21 +292,32 @@ class Release:
         ], input=self.payload, check=True)
 
 
-def prepare(name, *, standalone=False):
+def prepare(name, *, standalone=False, snapshots=None):
     """Render exactly the layers used for upgrade. Keep derived profiles off disk."""
     chart = ROOT / "charts" / name
     values = {OBSIDIAN: VALUES, MEDIA: MEDIA_VALUES, MONITORING: MONITORING_VALUES}[name]
-    files = []
-    payload = None
-    if name == MEDIA and not standalone:
-        if not VALUES.is_file():
-            sys.exit("Prepare values.local.yaml or use deploy_media.py --standalone.")
-        payload = json.dumps(export_media(VALUES.read_bytes())).encode()
-        files.extend(["-f", "-"])
-    if values.is_file():
-        files.extend(["-f", values])
-    elif name == OBSIDIAN or standalone:
+    # Lint, template and upgrade consume identical in-memory bytes even if
+    # the operator edits a local file during a build. The media export must
+    # also use the exact reader settings that passed storage/Secret checks.
+    if snapshots is None:
+        snapshots = {}
+
+    def snapshot(path):
+        if path not in snapshots:
+            snapshots[path] = path.read_bytes() if path.is_file() else None
+        return snapshots[path]
+
+    payload = snapshot(values)
+    if payload is None and (name == OBSIDIAN or standalone):
         sys.exit(f"Prepare {values.name} before deploying {name}.")
+    if name == MEDIA and not standalone:
+        reader = snapshot(VALUES)
+        if reader is None:
+            sys.exit("Prepare values.local.yaml or use deploy_media.py --standalone.")
+        # Helm merges YAML documents in order, like successive -f flags.
+        profiles = json.dumps(export_media(reader)).encode()
+        payload = b"---\n" + profiles + b"\n---\n" + (payload or b"").removeprefix(b"\xef\xbb\xbf")
+    files = ["-f", "-"] if payload is not None else []
     cli = helm()
     subprocess.run([cli, "lint", "--strict", chart, *files], input=payload, check=True)
     manifest = subprocess.check_output([cli, "template", name, chart, "-n", "mcp", *files],
@@ -406,7 +420,9 @@ def deploy_obsidian(release):
 
 def deploy_releases(names, *, no_forward=False, standalone=False, check=False, external_secrets=False):
     # Validate every selected chart before changing any release or credential.
-    releases = [prepare(name, standalone=standalone and name == MEDIA) for name in names]
+    snapshots = {}
+    releases = [prepare(name, standalone=standalone and name == MEDIA, snapshots=snapshots)
+                for name in names]
     check_storage(releases)
     volumes = [v for release in releases for v in release.volumes
                if v["name"] not in {"verification", "planner-token", "redis-auth"}]
