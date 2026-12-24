@@ -182,7 +182,12 @@ def collect(sub):
         sub["cursor"] = baseline(name, args)
         sub["more"] = False
         return "cursor_expired"
-    if not batch.get("next_cursor") or len(batch["changes"]) > notes.PAGE:
+    # An empty idle page may keep the cursor. Replaying a nonempty page
+    # with that cursor would emit the same observations on every poll.
+    if (not isinstance(batch, dict) or not isinstance(batch.get("next_cursor"), str)
+            or not batch["next_cursor"] or not isinstance(batch.get("changes"), list)
+            or len(batch["changes"]) > notes.PAGE or type(batch.get("has_more")) is not bool
+            or (batch["next_cursor"] == cursor and (batch["changes"] or batch["has_more"]))):
         raise notes.ReaderUnavailable
     rows = observations(name, args, batch["changes"])
     notes.enqueue(sub, name, filter_paths(name, args, rows), time.time())

@@ -80,7 +80,7 @@ def process(sid, vaults):
     if sub.get("poll_after", 0) <= time.time():
         try:
             loss = collect(sub)
-        except notes.ReaderUnavailable:
+        except (notes.ReaderUnavailable, KeyError, ValueError, TypeError, AttributeError, RecursionError, OverflowError):
             # A single journal may be down even though access to this vault
             # was just confirmed. Deliver already committed work on time.
             sub = deepcopy(current)
@@ -158,7 +158,7 @@ def tick():
                 status = process(sid, vaults) or status
             except notes.ReaderUnavailable:
                 status = "waiting for reader"
-    except notes.ReaderUnavailable:
+    except (notes.ReaderUnavailable, KeyError, TypeError, RecursionError):
         status = "waiting for reader"
     with store() as data:
         if data:

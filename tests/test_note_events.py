@@ -1271,6 +1271,21 @@ class Lifecycle(Fixture):
         self.assertEqual(self.subscriptions()[0]["delivered"], 1)
         self.assertEqual(self.send.call_args_list[0].args[1], self.send.call_args_list[1].args[1])
 
+    def test_bad_page_does_not_repeat_events_or_advance_the_checkpoint(self):
+        self.rpc()
+        self.changes.append(change())
+        for page in [dict(changes=[change()], has_more=False, next_cursor="0"),
+                     dict(changes=[], has_more=True, next_cursor="0"),
+                     dict(changes=[change()], has_more="true", next_cursor="1"),
+                     {}]:
+            self.reader.side_effect = [{"vaults": ["Example"]}, dict(vault="Example", baseline=False, **page)]
+            self.tick()
+            self.send.assert_not_called()
+            self.assertEqual(self.subscriptions()[0]["cursor"], "0")
+        self.reader.side_effect = self.read
+        self.tick()
+        self.assertEqual(self.subscriptions()[0]["delivered"], 1)
+
     def test_incomplete_scan_and_history_eviction(self):
         self.rpc()
         self.reader.side_effect = notes.ReaderUnavailable
