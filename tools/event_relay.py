@@ -43,6 +43,18 @@ def local(request):
     return None
 
 
+def repair_writer_fields(node):
+    """Compatibility for writer images that emitted properties:null on scalars."""
+    if not isinstance(node, dict):
+        return
+    if "properties" in node and node["properties"] is None:
+        del node["properties"]
+    elif isinstance(node.get("properties"), dict):
+        for child in node["properties"].values():
+            repair_writer_fields(child)
+    repair_writer_fields(node.get("items"))
+
+
 def augment(method, response):
     result = response.get("result")
     if not isinstance(result, dict) or not active():
@@ -53,8 +65,12 @@ def augment(method, response):
             with probe.state() as data:
                 if data:
                     data["initialized"] = True
-    elif method == "tools/list" and not result.get("nextCursor") and probe.enabled():
-        result["tools"].append(probe.READ)
+    elif method == "tools/list":
+        for tool in result.get("tools", []):
+            if tool.get("name") in ("preview_edits", "check_edit_conflicts"):
+                repair_writer_fields(tool.get("inputSchema"))
+        if not result.get("nextCursor") and probe.enabled():
+            result["tools"].append(probe.READ)
 
 
 def encode(message):

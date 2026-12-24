@@ -117,7 +117,8 @@ fn field(input: &Value, defs: &Value) -> Value {
         if let Some(types) = node["type"].as_array() {
             object["type"] = types.iter().find(|t| **t != "null").unwrap().clone();
         }
-        if let Some(fields) = object["properties"].as_object_mut() {
+        // IndexMut would insert a null properties keyword on every scalar.
+        if let Some(fields) = object.get_mut("properties").and_then(Value::as_object_mut) {
             for value in fields.values_mut() {
                 *value = field(value, defs);
             }
@@ -137,6 +138,23 @@ fn field(input: &Value, defs: &Value) -> Value {
 mod tests {
     use super::*;
     use crate::{PolicyQuery, Request, tests::fixture};
+
+    fn check_properties(schema: &Value) {
+        if let Some(fields) = schema.get("properties") {
+            for field in fields
+                .as_object()
+                .expect("properties must be an object")
+                .values()
+            {
+                check_properties(field);
+            }
+        }
+        for key in ["items", "additionalProperties"] {
+            if let Some(child) = schema.get(key) {
+                check_properties(child);
+            }
+        }
+    }
 
     #[test]
     fn gateway_has_concrete_fields_and_a_per_vault_guide_for_every_op() {
@@ -167,6 +185,7 @@ mod tests {
                     assert!(!serialized.contains(unsupported), "{unsupported}");
                 }
                 let item = &gateway["properties"]["operations"]["items"];
+                check_properties(item);
                 assert_eq!(item["type"], "object");
                 assert_eq!(item["required"], json!(["op", "id"]));
                 let fields = &item["properties"];

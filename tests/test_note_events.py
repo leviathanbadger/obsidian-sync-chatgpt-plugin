@@ -184,6 +184,21 @@ class Lifecycle(Fixture):
         self.assertIn("error", events.rpc("events/subscribe", request()))
         self.verify.assert_not_called()
 
+    def test_relay_repairs_only_invalid_writer_input_properties(self):
+        tools = [
+            {"name": name, "inputSchema": {"properties": {"operations": {"items": {
+                "properties": {"id": {"type": "string", "properties": None, "default": None}}
+            }}}}, "outputSchema": {"properties": {}}}
+            for name in ("preview_edits", "check_edit_conflicts", "another_tool")
+        ]
+        for _ in range(2):
+            relay.augment("tools/list", {"result": {"tools": tools}})
+        for tool in tools:
+            field = tool["inputSchema"]["properties"]["operations"]["items"]["properties"]["id"]
+            self.assertEqual("properties" in field, tool["name"] == "another_tool")
+            self.assertIsNone(field["default"])
+            self.assertEqual(tool["outputSchema"], {"properties": {}})
+
     def test_schema_receipt_compares_inputs_and_expires_on_reattach(self):
         tool = dict(name="read", description="synthetic sensitive example",
                     inputSchema={"properties": {"snapshot": {"type": "string"}}})
