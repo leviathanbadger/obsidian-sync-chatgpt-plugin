@@ -55,6 +55,17 @@ the planner available to the private tunnel when deployed.
    If verification fails, the raw edit stays visible but publishing is
    unavailable. Check the vault and Sync, then choose **Reload preview**.
    You can still deny the proposal or dismiss a conflict.
+
+   The author publishes one edit at a time per vault. While the reader
+   verifies an earlier save, you can review or deny another proposal.
+   The plugin checks again on focus and every 30 seconds. When verification
+   clears, it reloads the preview and checks the local note before offering
+   publication. Choose **Reload preview** to check sooner. If the earlier
+   save needs operator recovery, follow the recovery instructions below.
+   If another publication starts just before you click, the plugin tells
+   you the approval was blocked and returns to review. It never retries
+   a decision automatically.
+
 4. **Approve and publish** immediately authorizes publication to Obsidian
    Sync. If screening is incomplete or raises a warning, inspect the content
    before choosing **Accept warning and publish**. Both buttons authorize

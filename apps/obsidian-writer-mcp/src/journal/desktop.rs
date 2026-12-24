@@ -32,6 +32,18 @@ enum Decision {
 }
 
 impl Config {
+    // Called under writer.lock. Report only the vault-wide publication gate,
+    // never another proposal's identity or diff. Review and denial stay available.
+    fn publication_blocker(&self) -> Result<Option<String>> {
+        match self.check_blocker(None) {
+            Ok(()) => Ok(None),
+            Err(error) if error.blocker.is_some() => {
+                Ok(Some(Conflict::new(None, error.reason).code))
+            }
+            Err(error) => Err(error.reason),
+        }
+    }
+
     pub(crate) fn desktop_review(&self, raw: &[u8]) -> Result<Value> {
         if raw.len() > 4096 {
             return Err("Desktop request too large");
@@ -48,12 +60,23 @@ impl Config {
                 // A single snapshot avoids missed or double-counted approvals while paging.
                 let mut pending = self.queued()?;
                 pending.retain(|item| item.status != Status::Approved);
-                json!({"pending": pending})
+                let blocker = if pending.is_empty() {
+                    None
+                } else {
+                    self.publication_blocker()?
+                };
+                json!({"pending": pending, "publication_blocker": blocker})
             }
             Action::Inspect { proposal_id } => {
                 let _guard = self.lock()?;
                 let record = self.lookup(&proposal_id)?;
+                let blocker = if record.receipt.status == Status::AwaitingApproval {
+                    self.publication_blocker()?
+                } else {
+                    None
+                };
                 json!({"path":record.batch.destination.path, "receipt":record.receipt,
+                    "publication_blocker":blocker,
                     "media_warning":record.receipt.review_warning()})
             }
             Action::Decide {
@@ -79,7 +102,10 @@ impl Config {
                 });
                 let receipt = match result {
                     Ok(receipt) => self.wait_for_reader(receipt),
-                    Err(reason) => return Ok(json!({"vault":self.vault, "error":reason})),
+                    Err(reason) => {
+                        return Ok(json!({"vault":self.vault, "error":reason,
+                        "error_code":Conflict::new(None, reason).code}));
+                    }
                 };
                 json!({"status": receipt.status, "transfer":receipt.transfer})
             }
@@ -92,6 +118,48 @@ impl Config {
 mod tests {
     use super::*;
     use crate::tests::{fixture, request};
+
+    #[test]
+    fn previous_publication_blocks_approval_but_allows_inspection_and_denial() {
+        let (_dir, cfg) = fixture();
+        let mut previous = request(&cfg);
+        previous.idempotency_key = "first".into();
+        let first = cfg.preview(previous).unwrap().proposal_id;
+        let id = cfg.preview(request(&cfg)).unwrap().proposal_id;
+        let version = cfg.submit(&id).unwrap().preview_version;
+        let call = |action: Value| {
+            cfg.desktop_review(
+                &serde_json::to_vec(&json!({
+                    "vault":cfg.vault,"action":action
+                }))
+                .unwrap(),
+            )
+            .unwrap()
+        };
+        let list = || call(json!({"kind":"list"}))["result"].clone();
+        let inspect = || call(json!({"kind":"inspect","proposal_id":id}))["result"].clone();
+        let decide = |decision: &str| {
+            call(json!({"kind":"decide","decision":decision,
+            "proposal_id":id,"preview_version":version,"status":"awaiting_approval"}))
+        };
+        assert!(inspect()["publication_blocker"].is_null());
+        let mut saved = cfg.lookup(&first).unwrap();
+        saved.receipt.status = Status::SavedLocally;
+        saved.receipt.transfer = Some(Transfer::Published { since: 1 });
+        cfg.save(&saved).unwrap();
+        assert_eq!(list()["publication_blocker"], "sync_pending");
+        assert_eq!(inspect()["publication_blocker"], "sync_pending");
+        assert_eq!(decide("approve")["error_code"], "sync_pending");
+        assert_eq!(cfg.status(&id).unwrap().status, Status::AwaitingApproval);
+        saved.receipt.transfer = Some(Transfer::Verified { at: 2 });
+        cfg.save(&saved).unwrap();
+        assert!(list()["publication_blocker"].is_null());
+        assert!(inspect()["publication_blocker"].is_null());
+        saved.receipt.transfer = Some(Transfer::Uncertain { since: 3 });
+        cfg.save(&saved).unwrap();
+        assert_eq!(inspect()["publication_blocker"], "recovery_required");
+        assert_eq!(decide("deny")["result"]["status"], "denied");
+    }
 
     #[test]
     fn desktop_decisions_are_bound_to_the_displayed_vault_and_revision() {

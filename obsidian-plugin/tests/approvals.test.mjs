@@ -59,6 +59,28 @@ test("An active publication calls for polling and an uncertain one for inspectio
   assert.match(outcome("saved_locally", "uncertain"), /Check the author/);
 });
 
+test("Desktop replies distinguish a blocked approval from an unknown decision", async () => {
+  const calls = [];
+  const author = new Author(vault, async (args, input) => {
+    if (args[0] === "get") return containers;
+    const { action } = JSON.parse(input);
+    calls.push(action.kind);
+    if (action.kind === "list")
+      return wrap({ pending: [row], publication_blocker: "sync_pending" });
+    return JSON.stringify({
+      vault,
+      error: "Resolve pending Headless Sync first",
+      error_code: "sync_pending",
+    });
+  });
+  assert.equal((await author.list())[0].publication_blocker, "sync_pending");
+  const result = await author.decide(row, "approve");
+  assert.equal(result.blocked, true);
+  assert.equal(result.completed, false);
+  assert.match(result.message, /not recorded/);
+  assert.deepEqual(calls, ["list", "decide"]);
+});
+
 test("Only settled decisions permit the inbox to close", async () => {
   for (const [status, state, completed] of [
     ["denied", undefined, true],
@@ -532,4 +554,63 @@ test("A failed refresh or an uncertain decision keeps the inbox open", async (t)
   await tick();
   assert.ok(text.includes("Unknown outcome"));
   assert.ok(buttons.has("Check last decision"));
+});
+
+test("Verification gates publication until a fresh preview matches the desktop", async (t) => {
+  const { owner, author, tick, buttons, text, decisions, setLocal, original } =
+    await reviewFixture(t);
+  let blocker = "sync_pending";
+  const inspect = author.inspect;
+  author.list = async () => [{ ...row, publication_blocker: blocker }];
+  author.inspect = async () => ({
+    ...(await inspect()),
+    publication_blocker: blocker,
+  });
+  owner.open();
+  await tick();
+  assert.ok(text.some((s) => s?.includes("verify an earlier save")));
+  assert.ok(buttons.has("Deny"));
+  assert.ok(!buttons.has("Accept warning and publish"));
+  setLocal("Changed while verifying");
+  blocker = undefined;
+  await owner.poll();
+  await tick();
+  assert.ok(!buttons.has("Accept warning and publish"));
+  assert.ok(text.some((s) => s?.includes("Cannot verify")));
+  setLocal(original);
+  buttons.get("Reload preview")();
+  await tick();
+  const stale = buttons.get("Accept warning and publish");
+  assert.ok(stale);
+  blocker = "recovery_required";
+  await owner.poll();
+  await tick();
+  assert.ok(text.some((s) => s?.includes("operator recovery")));
+  assert.ok(!buttons.has("Accept warning and publish"));
+  stale();
+  assert.deepEqual(decisions, []);
+  blocker = undefined;
+  await owner.poll();
+  await tick();
+  assert.ok(buttons.has("Accept warning and publish"));
+  assert.deepEqual(decisions, []);
+});
+
+test("A publication racing the click returns to review and never retries approval", async (t) => {
+  const { owner, author, tick, buttons } = await reviewFixture(t);
+  let calls = 0;
+  author.decide = async () => {
+    calls++;
+    return { message: "Blocked", completed: false, blocked: true };
+  };
+  owner.open();
+  await tick();
+  buttons.get("Accept warning and publish")();
+  await tick();
+  assert.equal(calls, 1);
+  assert.equal(owner.last, undefined);
+  assert.ok(!buttons.has("Check last decision"));
+  assert.ok(buttons.has("Accept warning and publish"));
+  await owner.poll();
+  assert.equal(calls, 1);
 });

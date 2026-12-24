@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import {
   Author,
+  blockerMessage,
   visible,
   type Decision,
   type Detail,
@@ -89,6 +90,13 @@ export class Approvals {
     }
     this.busy = false;
     if (this.closed) return;
+    if ("blocked" in result && result.blocked) {
+      this.last = undefined;
+      new Notice(result.message, 12000);
+      if (this.dialog) this.dialog.resumeReview(detail.receipt.proposal_id);
+      else void this.poll();
+      return;
+    }
     this.last = { id: detail.receipt.proposal_id, message: result.message };
     new Notice(result.message, 12000);
     if (this.dialog) this.dialog.finished(result.completed);
@@ -257,6 +265,8 @@ class Inbox extends Modal {
   private listing = true;
   private initial = true;
   private closeIfEmpty = false;
+  private reviewing?: Detail;
+  private resumeId?: string;
 
   constructor(
     private owner: Approvals,
@@ -277,12 +287,14 @@ class Inbox extends Modal {
   }
   private list() {
     this.generation++;
+    this.reviewing = undefined;
     this.listing = true;
     this.contentEl.setText("Checking the approval queue…");
     void this.owner.poll();
   }
   waiting() {
     this.generation++;
+    this.reviewing = undefined;
     this.initial = false;
     this.listing = false;
     this.contentEl.setText(
@@ -293,8 +305,29 @@ class Inbox extends Modal {
     this.closeIfEmpty = completed;
     this.list();
   }
+  resumeReview(id: string) {
+    this.resumeId = id;
+    this.list();
+  }
   queue(rows: Pending[], error?: string) {
-    if (!this.listing) return;
+    if (!this.listing) {
+      const review = this.reviewing;
+      if (!review || error || review.receipt.status !== "awaiting_approval")
+        return;
+      const row = rows.find(
+        (r) => r.proposal_id === review.receipt.proposal_id,
+      );
+      if (!row) {
+        this.listing = true;
+        this.generation++;
+        this.reviewing = undefined;
+      } else {
+        // Never re-enable a stale button or replay a prior decision.
+        if (row.publication_blocker !== review.publication_blocker)
+          void this.inspect(row);
+        return;
+      }
+    }
     // Only the fresh poll after a successful decision can dismiss the inbox.
     const closeIfEmpty = this.closeIfEmpty;
     this.closeIfEmpty = false;
@@ -304,6 +337,12 @@ class Inbox extends Modal {
     }
     const initial = this.initial;
     this.initial = false;
+    const resume = rows.find((r) => r.proposal_id === this.resumeId);
+    this.resumeId = undefined;
+    if (resume && !error) {
+      void this.inspect(resume);
+      return;
+    }
     if (
       initial &&
       !error &&
@@ -340,6 +379,8 @@ class Inbox extends Modal {
       return;
     }
     if (!rows.length) meta(el, "No edits need your attention.");
+    if (rows[0]?.publication_blocker)
+      warn(el, blockerMessage(rows[0].publication_blocker));
     for (const row of rows) {
       const item = el.createDiv({ cls: "vc-card" });
       const header = item.createDiv({ cls: "vc-row" });
@@ -367,6 +408,7 @@ class Inbox extends Modal {
   }
   private async inspect(row: Pending) {
     const generation = ++this.generation;
+    this.reviewing = undefined;
     this.listing = false;
     const el = this.contentEl;
     el.empty();
@@ -378,14 +420,20 @@ class Inbox extends Modal {
       if (this.generation !== generation) return;
       const context = await localContext(this.owner.app, data);
       if (this.generation !== generation) return;
+      this.reviewing = data;
       content.empty();
       if (data.receipt.preview_version !== row.preview_version)
         warn(content, "The preview changed. This is the latest version.");
+      if (data.publication_blocker)
+        warn(content, blockerMessage(data.publication_blocker));
       notes(content, data, context);
-      if (!context)
+      if (!context || data.publication_blocker)
         el.createEl("button", { text: "Reload preview" }).onclick = () =>
           void this.inspect(row);
-      const publish = context && data.receipt.status === "awaiting_approval";
+      const publish =
+        context &&
+        !data.publication_blocker &&
+        data.receipt.status === "awaiting_approval";
       if (publish && data.receipt.approval_history?.at(-1)?.simulation)
         meta(
           el,

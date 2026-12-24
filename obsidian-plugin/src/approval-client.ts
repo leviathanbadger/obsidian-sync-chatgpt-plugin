@@ -4,12 +4,26 @@ import { homedir } from "node:os";
 
 type Status = "awaiting_approval" | "conflicted";
 export type Decision = "approve" | "deny";
+type Blocker = "sync_pending" | "recovery_required";
+
+export function blockerMessage(blocker: Blocker) {
+  return blocker === "sync_pending"
+    ? "Waiting for the reader to verify an earlier save in this vault. Publishing will become available after verification and a fresh preview check."
+    : "An earlier save in this vault needs operator recovery before you can publish.";
+}
+
+function publicationBlocker(value: unknown): Blocker | undefined {
+  if (value == null) return undefined;
+  if (value === "sync_pending" || value === "recovery_required") return value;
+  throw new Error(unavailable);
+}
 export interface Version {
   proposal_id: string;
   status: Status;
   preview_version: number;
 }
 export interface Pending extends Version {
+  publication_blocker?: Blocker;
   path: string;
   media_warning: boolean;
   queued_at_unix_ms?: number;
@@ -40,6 +54,7 @@ interface Media {
   };
 }
 export interface Detail {
+  publication_blocker?: Blocker;
   path: string;
   media_warning: boolean;
   receipt: Version & {
@@ -229,12 +244,15 @@ export class Author {
     }
   }
   async list(): Promise<Pending[]> {
-    const pending = (await this.request({ kind: "list" })).result?.pending;
+    const result = (await this.request({ kind: "list" })).result;
+    const pending = result?.pending;
     if (
       !Array.isArray(pending) ||
       !pending.every((item) => isVersion(item) && typeof item.path === "string")
     )
       throw new Error(unavailable);
+    const blocker = publicationBlocker(result.publication_blocker);
+    if (blocker) for (const item of pending) item.publication_blocker = blocker;
     return pending;
   }
   async status(proposal_id: string) {
@@ -261,6 +279,7 @@ export class Author {
       !Array.isArray(r.conflicts)
     )
       throw new Error(unavailable);
+    data.publication_blocker = publicationBlocker(data.publication_blocker);
     return data;
   }
   async decide(version: Version, decision: Decision) {
@@ -277,6 +296,19 @@ export class Author {
       preview_version,
       decision,
     });
+    // Another publication can start after inspection. Only a definite
+    // pre-save rejection permits returning straight to review.
+    if (
+      decision === "approve" &&
+      response.error &&
+      (response.error_code === "sync_pending" ||
+        response.error === "Resolve pending Headless Sync first")
+    )
+      return {
+        message: "Approval was not recorded. " + blockerMessage("sync_pending"),
+        completed: false,
+        blocked: true,
+      };
     if (response.error)
       throw new Error(
         visible(response.error) + ". Refresh and review the current state.",
