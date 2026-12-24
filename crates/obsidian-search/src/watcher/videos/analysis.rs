@@ -28,7 +28,7 @@ impl Progress {
         if !self.enabled {
             return;
         }
-        match job.report.status {
+        match job.visible().status {
             Status::Ready => self.ready += 1,
             Status::Pending => self.pending += 1,
             Status::Skipped => self.skipped += 1,
@@ -67,6 +67,7 @@ pub(super) struct JobAnalysis {
     seconds: Option<u32>,
     next: Option<Instant>,
     network_retries: usize,
+    ineligible: Option<Report>,
     pub(super) report: Report,
 }
 
@@ -89,6 +90,10 @@ impl Report {
 }
 
 impl JobAnalysis {
+    pub(super) fn visible(&self) -> &Report {
+        self.ineligible.as_ref().unwrap_or(&self.report)
+    }
+
     fn resume_after_rotation(&mut self) {
         // Only unblock work that never reached Gemini. Never replay submitted
         // requests, cached denials, or jobs waiting for the daily budget.
@@ -109,7 +114,7 @@ impl JobAnalysis {
             _ => Err("metadata_unavailable"),
         };
         match eligible {
-            Ok(seconds) if self.seconds == Some(seconds) => (),
+            Ok(seconds) if self.seconds == Some(seconds) => self.ineligible = None,
             Ok(seconds) => {
                 *self = Self {
                     seconds: Some(seconds),
@@ -117,18 +122,20 @@ impl JobAnalysis {
                     ..Default::default()
                 }
             }
-            // Losing metadata and recovering it must not rearm a terminal
-            // analysis for the same video and duration.
-            Err(_) if self.report.status == Status::FailedPermanently => (),
+            // Preserve completed work and retry limits during metadata outages.
+            // For confirmed removal or ineligibility, invalidate old in-flight
+            // results even if the same duration later becomes eligible again.
             Err(reason) => {
-                *self = Self {
-                    report: Report {
-                        status: Status::Skipped,
-                        text: None,
-                        reason: Some(reason),
-                    },
-                    ..Default::default()
+                if !matches!(outcome, Outcome::Failed(_))
+                    && let Some(due) = self.next
+                {
+                    self.next = Some((due + Duration::from_nanos(1)).max(Instant::now()));
                 }
+                self.ineligible = Some(Report {
+                    status: Status::Skipped,
+                    text: None,
+                    reason: Some(reason),
+                });
             }
         }
     }
@@ -188,7 +195,7 @@ impl Job {
         };
         let mut text = data.searchable_text();
         let mut split = None;
-        if let Some(summary) = &self.analysis.report.text {
+        if let Some(summary) = &self.analysis.visible().text {
             split = Some(text.len() + 1);
             text.push('\n');
             text.push_str(summary);
@@ -215,6 +222,9 @@ impl State {
             })
             .flat_map(|(name, jobs)| {
                 jobs.entries.iter().filter_map(move |(id, job)| {
+                    if job.analysis.ineligible.is_some() {
+                        return None;
+                    }
                     let due = job.analysis.next?;
                     let seconds = job.analysis.seconds?;
                     (due <= now && job.next > now && !job.queued)
@@ -372,6 +382,12 @@ mod tests {
             assert!(job.next.unwrap() >= now + Duration::from_secs(delay));
             assert_eq!(job.report.status, Status::Retrying);
             assert_eq!(job.report.reason, Some("transient_network_error"));
+            let due = job.next;
+            job.update(&Outcome::Failed("transport_error"), 600);
+            assert_eq!(job.visible().status, Status::Skipped);
+            job.update(&metadata, 600);
+            assert_eq!(job.next, due);
+            assert_eq!(job.visible().status, Status::Retrying);
             for code in [
                 "daily_limit",
                 "daily_duration_limit",
@@ -393,6 +409,21 @@ mod tests {
         assert!(job.next.is_none());
         assert_eq!(job.report.status, Status::FailedPermanently);
         assert_eq!(job.report.reason, Some("network_retries_exhausted"));
+    }
+
+    #[test]
+    fn completed_analysis_survives_a_metadata_outage_without_exposing_stale_text() {
+        let mut job = JobAnalysis::default();
+        let metadata = Outcome::Ready(super::super::tests::sample());
+        job.update(&metadata, 600);
+        job.report.status = Status::Ready;
+        job.report.text = Some("summary".into());
+        job.next = None;
+        job.update(&Outcome::Failed("transport_error"), 600);
+        assert!(job.visible().text.is_none());
+        job.update(&metadata, 600);
+        assert_eq!(job.visible().text.as_deref(), Some("summary"));
+        assert!(job.next.is_none());
     }
 
     #[test]
@@ -435,7 +466,7 @@ mod tests {
             data.public_recording = public;
             data.duration = duration.map(String::from);
             job.update(&Outcome::Ready(data.clone()), 600);
-            assert_eq!(job.report.reason, Some(reason));
+            assert_eq!(job.visible().reason, Some(reason));
             assert!(job.next.is_none());
         }
         data.duration = Some("PT10M".into());

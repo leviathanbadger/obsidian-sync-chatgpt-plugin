@@ -63,7 +63,7 @@ impl Queue {
                     | "transport_error"
                     | "provider_error"
                     | "permission_denied"),
-                ) = job.analysis.report.reason
+                ) = job.analysis.visible().reason
             {
                 *blocks.gemini.entry(code).or_default() += 1;
             }
@@ -178,7 +178,7 @@ impl Job {
             status,
             reason,
         };
-        let report = &self.analysis.report;
+        let report = self.analysis.visible();
         let status = report.media_status();
         let analysis = (analysis_enabled
             && matches!(self.outcome, Outcome::Ready(_))
@@ -271,7 +271,7 @@ impl WatchedIndex {
         if jobs.analysis.enabled
             && let Some(job) = job
         {
-            result.analysis = Some(job.analysis.report.clone());
+            result.analysis = Some(job.analysis.visible().clone());
         }
         result.status = match job.map(|j| &j.outcome) {
             None => VideoStatus::Skipped,
@@ -322,7 +322,7 @@ impl State {
         };
         match job.outcome {
             Outcome::Ready(_) if jobs.analysis.enabled => {
-                let report = &job.analysis.report;
+                let report = job.analysis.visible();
                 (report.media_status(), report.text.as_deref(), report.reason)
             }
             Outcome::Ready(_) => (Status::MetadataOnly, None, None),
