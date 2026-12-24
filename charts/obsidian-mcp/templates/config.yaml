@@ -39,8 +39,8 @@ data:
     {{- if or (gt (len .) 4096) (ne . (clean .)) (hasPrefix "/" .) (and (ne $key "exclusions") (regexMatch `(?i)(^|/)(templates|templater|scripts|plugins)/` .)) }}
     {{- fail "Use portable Markdown patterns outside scripts and templates" }}
     {{- end }}
-    {{- if not (or (regexMatch `(?i)\.md$` .) (regexMatch `[*?]` (base .))) }}
-    {{- fail "Expected a Markdown filename or wildcard" }}
+    {{- if not (or (regexMatch `(?i)\.md$` .) (regexMatch `[*?]` (base .)) (and (eq $key "exclusions") (regexMatch `(?i)\.(png|jpe?g|gif|webp)$` .))) }}
+    {{- fail "Expected a Markdown filename, wildcard, or image filename for exclusions" }}
     {{- end }}
     {{- range splitList "/" . }}
     {{- if and (contains "**" .) (ne "**" .) }}{{ fail "Use ** as a whole path component" }}{{ end }}

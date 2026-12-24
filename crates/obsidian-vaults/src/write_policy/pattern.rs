@@ -14,6 +14,7 @@ pub fn valid_pattern(pattern: &str, exclusion: bool) -> bool {
         .next()
         .is_some_and(|p| p.contains(['*', '?']))
         && !is_markdown(pattern)
+        && !(exclusion && crate::image_type(pattern).is_some())
     {
         return false;
     }
@@ -101,6 +102,26 @@ mod tests {
             assert!(valid_pattern(pattern, false));
             assert_eq!(matches_path(pattern, path), expected);
         }
+    }
+
+    #[test]
+    fn exact_images_can_only_be_excluded() {
+        for p in [
+            "Art/Panel.png",
+            "Art/Photo.JPG",
+            "Art/**/Photo.jpeg",
+            "Test.gif",
+            "Test.webp",
+        ] {
+            assert!(valid_pattern(p, true));
+            assert!(!valid_pattern(p, false));
+        }
+        assert!(matches_any(
+            &BTreeSet::from(["Art/Panel.png".into()]),
+            "ART/panel.PNG",
+            true
+        ));
+        assert!(!valid_pattern("../Art/panel.png", true));
     }
 
     #[test]

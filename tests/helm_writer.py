@@ -82,6 +82,7 @@ def main():
                              "mediaReview": {"images": True, "videos": True, "allowRemoteImages": True},
                              "allowedProperties": ["status"],
                              "verificationWaitSeconds": 0, "destinations": ["Plan.md"],
+                             "exclusions": ["Art/Restricted.PNG"],
                              "moderation": {"enabled": True, "videoDescriptions": True},
                              "approval": {"mode":"conditional", "simulate":True,
                                           "conditional":{"default":"automatic","rules":[]},

@@ -126,7 +126,8 @@ Markdown file including uppercase extensions. Each request still needs a
 concrete file path. No pattern creates files or traverses the filesystem.
 
 `exclusions` defaults to an empty list and overrides both grants. Exclusions
-and inferred template paths compare lowercase names. Use `Forms/**` for a
+and inferred template paths compare lowercase names. Exclusions also accept
+exact image names such as `Art/Private.png` to prevent embedding them. Use `Forms/**` for a
 folder at the root or `**/Forms/**` at any depth. Hidden, nonportable and
 non-Markdown paths and folders named Templates, Templater, Scripts or Plugins
 remain forbidden. Exclusions affect the writer only. Reader tools continue
