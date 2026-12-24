@@ -23,6 +23,7 @@ export interface Version {
   preview_version: number;
 }
 export interface Pending extends Version {
+  paths?: string[];
   publication_blocker?: Blocker;
   path: string;
   media_warning: boolean;
@@ -58,6 +59,7 @@ export interface Detail {
   path: string;
   media_warning: boolean;
   receipt: Version & {
+    additional_files?: AdditionalFile[];
     origin?: { kind: string };
     expires_at_unix?: number;
     conflicts: { reason: string; operation_id?: string }[];
@@ -93,6 +95,33 @@ export interface Detail {
       }[];
     };
   };
+}
+
+type AdditionalFile = { path: string } & Pick<
+  Detail["receipt"],
+  "preview" | "resolution" | "conflicts" | "media_review" | "screening"
+>;
+
+// Carry the one proposal identity across every displayed file. Never accept
+// an identity, policy decision or lifecycle state from a child diff.
+export function reviewFiles(detail: Detail): Detail[] {
+  return [
+    detail,
+    ...(detail.receipt.additional_files ?? []).map((file) => ({
+      path: file.path,
+      media_warning: detail.media_warning,
+      receipt: {
+        ...detail.receipt,
+        additional_files: undefined,
+        approval_history: undefined,
+        preview: file.preview,
+        resolution: file.resolution,
+        conflicts: file.conflicts,
+        media_review: file.media_review,
+        screening: file.screening,
+      },
+    })),
+  ];
 }
 
 const selector = String.raw`jsonpath={range .spec.template.spec.containers[*]}{.name}{"\t"}{.env[?(@.name=="VAULT")].value}{"\n"}{end}`;
@@ -279,10 +308,31 @@ export class Author {
       !Array.isArray(r.conflicts)
     )
       throw new Error(unavailable);
+    const files = r.additional_files;
+    if (
+      files !== undefined &&
+      (!Array.isArray(files) ||
+        files.length > 7 ||
+        files.some(
+          (file: AdditionalFile) =>
+            !file ||
+            typeof file.path !== "string" ||
+            typeof file.preview?.removed !== "string" ||
+            typeof file.preview?.inserted !== "string" ||
+            !Array.isArray(file.preview.outcomes) ||
+            !Array.isArray(file.media_review) ||
+            !Array.isArray(file.conflicts) ||
+            !file.resolution,
+        ) ||
+        new Set([data.path, ...files.map((file: AdditionalFile) => file.path)])
+          .size !==
+          files.length + 1)
+    )
+      throw new Error(unavailable);
     data.publication_blocker = publicationBlocker(data.publication_blocker);
     return data;
   }
-  async decide(version: Version, decision: Decision) {
+  async decide(version: Version, decision: Decision, reviewedPaths?: string[]) {
     if (
       !isVersion(version) ||
       (decision === "approve" && version.status !== "awaiting_approval")
@@ -295,6 +345,9 @@ export class Author {
       status,
       preview_version,
       decision,
+      ...(reviewedPaths && reviewedPaths.length > 1
+        ? { reviewed_paths: reviewedPaths }
+        : {}),
     });
     // Another publication can start after inspection. Only a definite
     // pre-save rejection permits returning straight to review.

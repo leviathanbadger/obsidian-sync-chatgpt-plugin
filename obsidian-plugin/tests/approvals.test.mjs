@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { load } from "./load.mjs";
 
-const { Author, visible, outcome } = await load("approval-client");
+const { Author, visible, outcome, reviewFiles } = await load("approval-client");
 const { ApprovalAlerts } = await load("approval-alerts");
 const { revision } = await load("selection");
 const { reviewDiff, localContext } = await load("approval-diff");
@@ -51,6 +51,44 @@ test("Approval requests only use the selected author and send decisions over std
   author.close();
   await assert.rejects(author.decide(version, "deny"));
   assert.equal(sent.length, 2);
+});
+
+test("One decision acknowledges every displayed destination in order", async () => {
+  const file = (path) => ({
+    path,
+    resolution: { rebased: false },
+    media_review: [],
+    conflicts: [],
+    preview: { removed: "", inserted: path, outcomes: [] },
+  });
+  const receipt = {
+    ...version,
+    ...file("First.md"),
+    additional_files: [file("Second.md")],
+  };
+  const sent = [];
+  const author = new Author(vault, async (args, stdin) => {
+    if (args[0] === "get") return containers;
+    const { action } = JSON.parse(stdin);
+    if (action.kind === "inspect")
+      return wrap({ path: "First.md", media_warning: false, receipt });
+    sent.push(action);
+    return wrap({ status: "saved_locally", transfer: { state: "verified" } });
+  });
+  const files = reviewFiles(await author.inspect(version.proposal_id));
+  assert.deepEqual(
+    files.map((f) => f.receipt.preview.inserted),
+    ["First.md", "Second.md"],
+  );
+  await author.decide(
+    receipt,
+    "approve",
+    files.map((f) => f.path),
+  );
+  assert.deepEqual(sent[0].reviewed_paths, ["First.md", "Second.md"]);
+  receipt.additional_files = [file("First.md")];
+  await assert.rejects(author.inspect(version.proposal_id));
+  author.close();
 });
 
 test("An active publication calls for polling and an uncertain one for inspection", () => {

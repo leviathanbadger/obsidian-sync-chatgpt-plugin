@@ -25,7 +25,7 @@ root. Docker MCP Toolkit and the outbound tunnel are outside the plugin’s requ
 
 ## Review queued edits on Windows
 
-Vault Companion 0.4.1 includes an optional approval inbox. Upgrade the
+Vault Companion 0.5.0 includes an optional approval inbox. Upgrade the
 [Headless author](../docs/headless-writer.md#configure-one-vault) first.
 Use a trusted vault, plugin installation, Windows account and Docker Desktop
 cluster. This feature runs Docker Desktop's bundled `kubectl.exe` from
@@ -43,7 +43,7 @@ the planner available to the private tunnel when deployed.
    Automatic submissions that already have approval are excluded. Media
    warnings still require a decision in automatic mode.
 3. A single new request opens directly. For multiple requests choose
-   **Review**. Check the destination, version and warnings. **Approval policy**
+   **Review**. Check each destination, the version and warnings. **Approval policy**
    shows one reason for manual review. Expand it for all matching rules,
    earlier assessments, moderation counts and operation results. Warnings
    and skipped operations stay visible. The preview shows line numbers before and
@@ -52,16 +52,20 @@ the planner available to the private tunnel when deployed.
    code stay inert. Expand the proposal details for exact escaped text,
    byte offset and both revisions.
 
-   The plugin reads the destination in the open vault and verifies the
+   A multi-note request shows a separate diff for each destination. One
+   approval or denial covers all notes. Upgrade to 0.5.0 before reviewing
+   these requests. Earlier clients cannot confirm all destinations.
+
+   The plugin reads every destination in the open vault and verifies the
    SHA-256 revisions of both the original and the reconstructed result.
    If verification fails, the raw edit stays visible but publishing is
    unavailable. Check the vault and Sync, then choose **Reload preview**.
    You can still deny the proposal or dismiss a conflict.
 
-   The author publishes one edit at a time per vault. While the reader
+   The author can publish independent approvals together. While the reader
    verifies an earlier save, you can review or deny another proposal.
    The plugin checks again on focus and every 30 seconds. When verification
-   clears, it reloads the preview and checks the local note before offering
+   clears, it reloads the preview and checks every local note before offering
    publication. Choose **Reload preview** to check sooner. If the earlier
    save needs operator recovery, follow the recovery instructions below.
    If another publication starts just before you click, the plugin tells
@@ -72,8 +76,7 @@ the planner available to the private tunnel when deployed.
    Sync. If screening is incomplete or raises a warning, inspect the content
    before choosing **Accept warning and publish**. Both buttons authorize
    a real edit even when conditional approval rules are in simulation.
-   The author may relocate
-   them after an independent change. Set `writes.approval.reapproveAfterRebase`
+   The author may relocate operations after an independent change. Set `writes.approval.reapproveAfterRebase`
    to `true` to require the latest preview. **Deny** and **Dismiss conflict**
    act immediately and require the current version. The inbox closes after
    the last decision when the author confirms the queue is empty. Errors

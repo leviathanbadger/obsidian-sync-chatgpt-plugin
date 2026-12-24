@@ -1,6 +1,7 @@
 import { App, Modal, Notice, Setting } from "obsidian";
 import {
   Author,
+  reviewFiles,
   blockerMessage,
   visible,
   type Decision,
@@ -84,7 +85,11 @@ export class Approvals {
     let result;
     try {
       await this.polling;
-      result = await this.author.decide(detail.receipt, decision);
+      result = await this.author.decide(
+        detail.receipt,
+        decision,
+        reviewFiles(detail).map((file) => file.path),
+      );
     } catch (e) {
       result = { message: errorText(e), completed: false };
     }
@@ -416,7 +421,9 @@ class Inbox extends Modal {
     for (const row of rows) {
       const item = el.createDiv({ cls: "vc-card" });
       const header = item.createDiv({ cls: "vc-row" });
-      header.createEl("strong", { text: visible(row.path) });
+      header.createEl("strong", {
+        text: visible(row.paths?.join("  +  ") ?? row.path),
+      });
       header.createEl("button", { text: "Review" }).onclick = () =>
         void this.inspect(row);
       meta(
@@ -450,7 +457,11 @@ class Inbox extends Modal {
     try {
       const data = await this.owner.author.inspect(row.proposal_id);
       if (this.generation !== generation) return;
-      const context = await localContext(this.owner.app, data);
+      const files = reviewFiles(data);
+      const contexts = await Promise.all(
+        files.map((file) => localContext(this.owner.app, file)),
+      );
+      const context = contexts.every(Boolean);
       if (this.generation !== generation) return;
       this.reviewing = data;
       content.empty();
@@ -458,7 +469,15 @@ class Inbox extends Modal {
         warn(content, "The preview changed. This is the latest version.");
       if (data.publication_blocker)
         warn(content, blockerMessage(data.publication_blocker));
-      notes(content, data, context);
+      if (files.length > 1)
+        warn(
+          content,
+          "One decision covers all " +
+            files.length +
+            " notes. Sync may deliver them at different times.",
+        );
+      for (const [index, file] of files.entries())
+        notes(content, file, contexts[index]);
       if (!context || data.publication_blocker)
         el.createEl("button", { text: "Reload preview" }).onclick = () =>
           void this.inspect(row);
@@ -487,7 +506,12 @@ class Inbox extends Modal {
         actions.addButton((b) => {
           if (data.media_warning)
             b.setButtonText("Accept warning and publish").setWarning();
-          else b.setButtonText("Approve and publish").setCta();
+          else
+            b.setButtonText(
+              files.length > 1
+                ? "Approve and publish all " + files.length + " notes"
+                : "Approve and publish",
+            ).setCta();
           b.onClick(() => {
             if (this.generation !== generation) return;
             b.setDisabled(true);
