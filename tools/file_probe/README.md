@@ -27,7 +27,8 @@ If ChatGPT cannot select the generated file, try downloading the test file
 and attaching it to a new message. This separates selection failures from
 download failures. A missing tool or missing native input metadata points
 to a discovery problem. `unsupported_download_host` means that the probe
-refused the URL before fetching. `download_rejected` means the allowed
+refused the URL before fetching. Share only the `host_hint` and error
+code if that happens. `download_rejected` means the allowed
 server returned a non-success response. `probe_expired` requires a new build.
 
 ## Deploy on Windows with Docker Desktop
@@ -64,7 +65,8 @@ The probe receives a file reference through the Gateway with call logging
 disabled. It consumes at most 8 MiB plus one overflow byte, hashes the raw
 bytes, and discards them. No filenames are interpreted, no content is
 rendered, and nothing goes into a vault or analysis service. Only HTTPS
-GETs to `files.oaiusercontent.com` on a pinned public IPv4 address are
-accepted. TLS validates that hostname. Redirects, encoded responses and
+GETs to `files.oaiusercontent.com`, its `files-REGION` variants or
+`files.openai.com` on a pinned public IPv4 address are accepted. Explicit
+port 443 is permitted. TLS validates the selected hostname. Redirects, encoded responses and
 arbitrary origins are refused. A URL query is required but only the file
 host can verify a signature. Treat signed URLs as bearer credentials.

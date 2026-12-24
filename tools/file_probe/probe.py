@@ -4,6 +4,7 @@ import http.client
 import ipaddress
 import json
 import os
+import re
 import secrets
 import signal
 import socket
@@ -15,6 +16,9 @@ from urllib.parse import urlsplit
 
 LIMIT = 8 * 1024 * 1024
 HOST = "files.oaiusercontent.com"
+# Only file-serving names. Do not accept arbitrary OpenAI APIs, custom
+# domains, or multi-tenant cloud storage endpoints.
+FILE_HOST = re.compile(r"files(?:-[a-z0-9]{1,32})?\.oaiusercontent\.com")
 TOOL = {
     "name": "probe_file_transfer",
     "description": (
@@ -41,6 +45,23 @@ class Refused(Exception):
     """Only constant diagnostic codes are safe to return."""
 
 
+class UnknownHost(Refused):
+    def __init__(self, host):
+        super().__init__("unsupported_download_host")
+        # Never echo a raw authority, tenant-supplied label or signed query.
+        self.hint = "other"
+        if re.fullmatch(r"oai[a-z0-9]{1,21}\.blob\.core\.windows\.net", host):
+            self.hint = host
+        elif re.fullmatch(r"[a-z][a-z-]{0,25}\.(?:oaiusercontent|openai|chatgpt)\.com", host):
+            self.hint = host
+        else:
+            for suffix in ("blob.core.windows.net", "oaiusercontent.com", "openai.com",
+                           "chatgpt.com", "oaistatic.com", "googleapis.com", "amazonaws.com"):
+                if host == suffix or host.endswith("." + suffix):
+                    self.hint = suffix if host == suffix else "*." + suffix
+                    break
+
+
 def target(file):
     fields = TOOL["inputSchema"]["properties"]["file"]["properties"]
     if (not isinstance(file, dict) or file.keys() - fields.keys()
@@ -51,12 +72,20 @@ def target(file):
     if (len(url) > 16384 or not url.isascii() or not url.isprintable()
             or any(c in url for c in (" ", "#", "\\"))):
         raise Refused("invalid_url")
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.netloc != HOST:
-        raise Refused("unsupported_download_host")
+    try:
+        parsed = urlsplit(url)
+    except ValueError:
+        raise Refused("invalid_url") from None
+    if parsed.scheme != "https":
+        raise Refused("expected_https")
+    host = parsed.hostname or ""
+    if not host or parsed.netloc.lower() not in (host, host + ":443"):
+        raise Refused("invalid_authority")
+    if not FILE_HOST.fullmatch(host) and host != "files.openai.com":
+        raise UnknownHost(host)
     if not parsed.path.startswith("/") or parsed.path.startswith("//") or not parsed.query:
         raise Refused("expected_signed_url")
-    return parsed.path + "?" + parsed.query
+    return host, parsed.path + "?" + parsed.query
 
 
 def receive(response):
@@ -85,17 +114,17 @@ def receive(response):
     return {"bytes": size, "sha256": digest.hexdigest()}
 
 
-def download(path):
+def download(host, path):
     # Pin a public IPv4 address and authenticate the original TLS hostname.
     # Never follow a redirect or pass a proxy, Referer, cookies or auth.
-    addresses = socket.getaddrinfo(HOST, 443, socket.AF_INET, socket.SOCK_STREAM)
+    addresses = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
     ip = ipaddress.ip_address(addresses[0][4][0])
     if not ip.is_global or ip.is_multicast:
         raise Refused("unsafe_address")
     context = ssl.create_default_context()
     with socket.create_connection((str(ip), 443), timeout=8) as raw:
-        with context.wrap_socket(raw, server_hostname=HOST) as tls:
-            conn = http.client.HTTPSConnection(HOST, timeout=8, context=context)
+        with context.wrap_socket(raw, server_hostname=host) as tls:
+            conn = http.client.HTTPSConnection(host, timeout=8, context=context)
             conn.sock = tls
             try:
                 conn.request("GET", path, headers={"Connection": "close"})
@@ -113,8 +142,10 @@ def call(params):
         args = params.get("arguments")
         if not isinstance(args, dict) or set(args) != {"file"}:
             raise Refused("expected_one_file")
-        path = target(args["file"])
-        result.update(download(path))
+        host, path = target(args["file"])
+        result.update(download(host, path))
+    except UnknownHost as error:
+        result.update(error=str(error), host_hint=error.hint)
     except Refused as error:
         result["error"] = str(error)
     except Exception:

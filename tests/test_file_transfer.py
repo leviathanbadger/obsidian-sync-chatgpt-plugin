@@ -34,9 +34,9 @@ class Transfer(unittest.TestCase):
 
     def test_receives_only_bytes(self):
         data = gateway_schema.TEST_FILE
-        with patch.object(probe, "download", side_effect=lambda path: probe.receive(Response(data))) as get:
+        with patch.object(probe, "download", side_effect=lambda host, path: probe.receive(Response(data))) as get:
             reply = probe.call({"arguments": {"file": dict(FILE, file_name="../private", mime_type="ignored")}})
-            get.assert_called_once_with("/a?sig=private")
+            get.assert_called_once_with(probe.HOST, "/a?sig=private")
         self.assertNotIn("private", json.dumps(reply))
         self.assertNotIn("file_example", json.dumps(reply))
         self.assertFalse(reply["isError"])
@@ -53,8 +53,30 @@ class Transfer(unittest.TestCase):
             with self.assertRaises(probe.Refused):
                 probe.receive(response)
 
+    def test_native_hosts_and_authority(self):
+        for authority, expected in [("FILES.OAIUSERCONTENT.COM:443",probe.HOST),
+                                    ("files-us.oaiusercontent.com","files-us.oaiusercontent.com"),
+                                    ("files.openai.com","files.openai.com")]:
+            file = dict(FILE, download_url=f"https://{authority}/a?sig=private")
+            self.assertEqual(probe.target(file), (expected, "/a?sig=private"))
+
+    def test_rejected_hosts_are_classified_without_echoing_credentials(self):
+        for authority, hint in [("chatgpt.com", "chatgpt.com"), ("oaitest.blob.core.windows.net", "oaitest.blob.core.windows.net"),
+                                ("private123.blob.core.windows.net","*.blob.core.windows.net"),
+                                ("private123.openai.com", "*.openai.com"), ("private.example", "other"),
+                                ("files.oaiusercontent.com.private.example", "other")]:
+            file = dict(FILE, download_url=f"https://{authority}/private?sig=private")
+            with patch("socket.getaddrinfo") as dns:
+                reply = probe.call({"arguments": {"file": file}})
+                dns.assert_not_called()
+            self.assertEqual(reply["structuredContent"]["error"], "unsupported_download_host")
+            self.assertEqual(reply["structuredContent"]["host_hint"], hint)
+            self.assertNotIn("private", json.dumps(reply))
+
     def test_no_arbitrary_urls(self):
-        for url in ["file:///etc/passwd", "https://127.0.0.1/a?b", "https://evil.example/a?b",
+        for url in ["https://files.openai.com@files.oaiusercontent.com/a?b",
+                    "https://files.oaiusercontent.com:/a?b", "https://other.oaiusercontent.com/a?b",
+                    "https://files-us.oaiusercontent.com.evil.example/a?b", "file:///etc/passwd", "https://127.0.0.1/a?b", "https://evil.example/a?b",
                     "https://files.oaiusercontent.com.evil.example/a?b", "https://files.oaiusercontent.com@evil.example/a?b",
                     "http://files.oaiusercontent.com/a?b", "https://files.oaiusercontent.com:444/a?b",
                     "https://files.oaiusercontent.com/a", FILE["download_url"]+"\n", FILE["download_url"]+"#x"]:
@@ -62,7 +84,7 @@ class Transfer(unittest.TestCase):
                 probe.target(dict(FILE, download_url=url))
         with patch("socket.getaddrinfo", return_value=[(0,0,0,0,("169.254.169.254",443))]), \
                 patch("socket.create_connection") as connect, self.assertRaises(probe.Refused):
-            probe.download("/a?b")
+            probe.download(probe.HOST, "/a?b")
         connect.assert_not_called()
 
     def test_expiry_and_invalid_inputs_never_fetch(self):
