@@ -211,12 +211,20 @@ class Lifecycle(Fixture):
         for success, size, status in [(False, len(content), "failed"), (True, 1, "other bytes"),
                                       (True, len(content), "matched synthetic file")]:
             gateway_schema.record_transfer({"isError": not success, "structuredContent": {
-                "bytes": size, "sha256": digest, "receipt": "private",
+                "bytes": size, "sha256": digest, "receipt": "private", "source": "untrusted",
             }})
             with events.store() as data:
                 self.assertTrue(data["tools_list"]["file_params"])
+                self.assertTrue(data["tools_list"]["presigned_url"])
                 self.assertEqual(set(data["file_probe"]), {"status", "at"})
                 self.assertEqual(data["file_probe"]["status"], status)
+        gateway_schema.record_transfer({"structuredContent": {
+            "source": "presigned_url", "presigned_url": "private", "sha256": digest, "bytes": len(content),
+        }})
+        with events.store() as data:
+            self.assertEqual(set(data["file_probe"]), {"status", "at", "source"})
+            self.assertEqual(data["file_probe"]["source"], "presigned_url")
+            self.assertNotIn("private", json.dumps(data["file_probe"]))
         events.attached()
         with events.store() as data:
             self.assertNotIn("file_probe", data)

@@ -31,6 +31,42 @@ class Transfer(unittest.TestCase):
         prop = probe.TOOL["inputSchema"]["properties"]["file"]
         self.assertEqual(set(prop["properties"]), set(FILE) | {"mime_type", "file_name"})
         self.assertEqual(set(prop["required"]), set(FILE))
+        schema = probe.TOOL["inputSchema"]
+        self.assertFalse(schema.get("required"))
+        self.assertEqual((schema["minProperties"], schema["maxProperties"]), (1, 1))
+        self.assertEqual(schema["properties"]["presigned_url"]["type"], "string")
+
+    def test_presigned_url_is_used_verbatim_and_never_returned(self):
+        path = "/x%2By?key=a+b&key=%20&sig=private%2F%3D"
+        args = {"presigned_url": "https://a7.files.oaiusercontent.com" + path}
+        body = gateway_schema.TEST_FILE
+        with patch.object(probe, "download", return_value=probe.receive(Response(body))) as get:
+            reply = probe.call({"arguments": args})
+            get.assert_called_once_with("a7.files.oaiusercontent.com", path)
+        self.assertNotIn("private", json.dumps(reply))
+        self.assertFalse(reply["isError"])
+        data = reply["structuredContent"]
+        self.assertEqual(data["source"], "presigned_url")
+        self.assertEqual(data["bytes"], len(body))
+        self.assertEqual(data["sha256"], hashlib.sha256(body).hexdigest())
+        with patch.object(probe, "download", side_effect=OSError(path)):
+            reply = probe.call({"arguments": args})
+        self.assertTrue(reply["isError"])
+        self.assertNotIn("private", json.dumps(reply))
+
+    def test_presigned_url_rejects_mixed_invalid_and_expired_requests_before_dns(self):
+        url = FILE["download_url"]
+        with patch("socket.getaddrinfo") as dns:
+            for args in [{"file": FILE, "presigned_url": url}, {"presigned_url": url, "file_id": "test"},
+                         *({"presigned_url": value} for value in
+                           (None, 2, {}, FILE, "", url + "x" * probe.MAX_URL, "data:image/png;base64,AA=="))]:
+                reply = probe.call({"arguments": args})
+                self.assertTrue(reply["isError"])
+                self.assertNotIn("private", json.dumps(reply))
+            with patch.dict(os.environ, PROBE_EXPIRES_AT="0"):
+                reply = probe.call({"arguments": {"presigned_url": url}})
+                self.assertEqual(reply["structuredContent"]["error"], "probe_expired")
+            dns.assert_not_called()
 
     def test_receives_only_bytes(self):
         data = gateway_schema.TEST_FILE
@@ -40,6 +76,7 @@ class Transfer(unittest.TestCase):
         self.assertNotIn("private", json.dumps(reply))
         self.assertNotIn("file_example", json.dumps(reply))
         self.assertFalse(reply["isError"])
+        self.assertEqual(reply["structuredContent"]["source"], "file")
         self.assertEqual(reply["structuredContent"]["bytes"], len(data))
         self.assertEqual(reply["structuredContent"]["sha256"], hashlib.sha256(data).hexdigest())
 
@@ -102,6 +139,8 @@ class Transfer(unittest.TestCase):
                     "https://files.oaiusercontent.com/a", FILE["download_url"]+"\n", FILE["download_url"]+"#x"]:
             with self.assertRaises(probe.Refused):
                 probe.target(dict(FILE, download_url=url))
+            with self.assertRaises(probe.Refused):
+                probe.signed_target(url)
         with patch("socket.getaddrinfo", return_value=[(0,0,0,0,("169.254.169.254",443))]), \
                 patch("socket.create_connection") as connect, self.assertRaises(probe.Refused):
             probe.download(probe.HOST, "/a?b")

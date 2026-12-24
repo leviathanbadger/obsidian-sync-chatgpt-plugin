@@ -155,7 +155,10 @@ raise SystemExit(toolkit_gateway.main())
                     self.assertCountEqual([tool["name"] for tool in result["tools"]], expected)
                     gateway = {tool["name"]: tool for tool in result["tools"]}
                     if "probe_file_transfer" in gateway:
-                        self.assertEqual(gateway["probe_file_transfer"]["_meta"]["openai/fileParams"], ["file"])
+                        probe = gateway["probe_file_transfer"]
+                        self.assertEqual(probe["_meta"]["openai/fileParams"], ["file"])
+                        self.assertNotIn("file", probe["inputSchema"].get("required", []))
+                        self.assertEqual(probe["inputSchema"]["properties"]["presigned_url"]["type"], "string")
                     if planner.version():
                         for name in ("preview_edits", "check_edit_conflicts"):
                             tool = gateway[name]

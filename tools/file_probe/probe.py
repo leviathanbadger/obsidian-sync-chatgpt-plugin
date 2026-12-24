@@ -15,24 +15,38 @@ from urllib.parse import urlsplit
 
 
 LIMIT = 8 * 1024 * 1024
+MAX_URL = 16384
 HOST = "files.oaiusercontent.com"
 DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TOOL = {
     "name": "probe_file_transfer",
     "description": (
-        "Temporary transfer test. Only on explicit request, pass one synthetic file "
-        "generated in this chat (up to 8 MiB) using ChatGPT's native file input. "
-        "Never invent a URL or file ID. Returns the received byte count and SHA-256 "
+        "Temporary transfer test for one authorized synthetic file up to 8 MiB. "
+        "Only on explicit request, supply exactly one of presigned_url or file. "
+        "For an existing Library image, prefer a fresh presigned_url from Library "
+        "prepare_materialize if available. Pass it directly without a local copy. "
+        "Never invent or print URLs or file IDs. Returns the byte count and SHA-256 "
         "and discards the bytes. No vault access or file creation."
     ),
     "inputSchema": {
-        "type": "object", "additionalProperties": False, "required": ["file"],
-        "properties": {"file": {
-            "type": "object", "additionalProperties": False,
-            "properties": {k: {"type": "string"} for k in
-                           ("download_url", "file_id", "mime_type", "file_name")},
-            "required": ["download_url", "file_id"],
-        }},
+        "type": "object", "additionalProperties": False, "minProperties": 1, "maxProperties": 1,
+        "properties": {
+            "presigned_url": {
+                "type": "string", "minLength": 1, "maxLength": MAX_URL,
+                "description": (
+                    "Temporary signed HTTPS download URL from ChatGPT Library. "
+                    "Pass unchanged as the sole argument. Treat as a secret. "
+                    "Never pass a local path, data URL, ID or public share link."
+                ),
+            },
+            "file": {
+                "type": "object", "additionalProperties": False,
+                "description": "Native file input for a local file. Omit when using presigned_url.",
+                "properties": {k: {"type": "string"} for k in
+                               ("download_url", "file_id", "mime_type", "file_name")},
+                "required": ["download_url", "file_id"],
+            },
+        },
     },
     "annotations": {"readOnlyHint": True, "destructiveHint": False, "openWorldHint": False},
     "_meta": {"openai/fileParams": ["file"]},
@@ -75,8 +89,14 @@ def target(file):
             or not all(isinstance(v, str) for v in file.values())
             or not file.get("file_id", "").strip() or not file.get("download_url")):
         raise Refused("invalid_file_argument")
-    url = file["download_url"]
-    if (len(url) > 16384 or not url.isascii() or not url.isprintable()
+    return signed_target(file["download_url"])
+
+
+def signed_target(url):
+    # Preserve the exact escaped request target, including query order and
+    # duplicate keys. Only the file host can authenticate the signature.
+    if (not isinstance(url, str) or not url or len(url) > MAX_URL
+            or not url.isascii() or not url.isprintable()
             or any(c in url for c in (" ", "#", "\\"))):
         raise Refused("invalid_url")
     try:
@@ -147,9 +167,14 @@ def call(params):
         if time.time() >= int(os.environ.get("PROBE_EXPIRES_AT", "0")):
             raise Refused("probe_expired")
         args = params.get("arguments")
-        if not isinstance(args, dict) or set(args) != {"file"}:
-            raise Refused("expected_one_file")
-        host, path = target(args["file"])
+        if not isinstance(args, dict) or set(args) not in ({"file"}, {"presigned_url"}):
+            raise Refused("expected_exactly_one_of_file_or_presigned_url")
+        if "presigned_url" in args:
+            result["source"] = "presigned_url"
+            host, path = signed_target(args["presigned_url"])
+        else:
+            result["source"] = "file"
+            host, path = target(args["file"])
         result.update(download(host, path))
     except UnknownHost as error:
         result.update(error=str(error), host_hint=error.hint)

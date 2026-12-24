@@ -48,6 +48,11 @@ def record(result, continuation=False):
             for tool in result["tools"]:
                 if tool["name"] == FILE_TOOL:
                     receipt["file_params"] = tool.get("_meta", {}).get("openai/fileParams") == ["file"]
+                    schema = tool.get("inputSchema", {})
+                    receipt["presigned_url"] = (
+                        schema.get("properties", {}).get("presigned_url", {}).get("type") == "string"
+                        and "file" not in schema.get("required", [])
+                    )
         with note_events.store() as data:
             if data:
                 data["tools_list"] = receipt
@@ -57,7 +62,7 @@ def record(result, continuation=False):
 
 
 def record_transfer(result):
-    """Store only a timestamp and a comparison against the public test vector."""
+    """Keep only the time, known input mode and comparison with the public test vector."""
     try:
         if not note_events.DATABASE.is_file():
             return
@@ -68,9 +73,12 @@ def record_transfer(result):
             if (output["sha256"] == hashlib.sha256(TEST_FILE).hexdigest()
                     and output.get("bytes") == len(TEST_FILE)):
                 status = "matched synthetic file"
+        receipt = {"at": iso(time.time()), "status": status}
+        if output.get("source") in ("file", "presigned_url"):
+            receipt["source"] = output["source"]
         with note_events.store() as data:
             if data:
-                data["file_probe"] = {"at": iso(time.time()), "status": status}
+                data["file_probe"] = receipt
     except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
         return
 
@@ -91,6 +99,8 @@ def describe(receipt, reader):
     lines = [f"{prefix} | matching reader schemas {matches}/{len(expected)}"]
     if "file_params" in receipt:
         lines.append(f"Transfer probe advertised with native file input: {receipt['file_params']}")
+    if "presigned_url" in receipt:
+        lines.append(f"Transfer probe advertised with presigned_url: {receipt['presigned_url']}")
     writers = sent.keys() & planner.NAMES
     if writers:
         lines.append(f"Tunnel planner tools advertised: {len(writers)}/{len(planner.NAMES)}")
@@ -112,6 +122,6 @@ def report(reader_tools):
             transfer = data.get("file_probe")
         print(describe(receipt, reader_tools() if receipt else None))
         if transfer:
-            print(f"Last transfer probe {transfer['at']} | {transfer['status']}")
+            print(f"Last transfer probe {transfer['at']} | {transfer.get('source', 'unknown')} | {transfer['status']}")
     except (OSError, ValueError, AttributeError, TypeError, KeyError, sqlite3.Error):
         print("Cannot read schema diagnostics. Check the relay account.")

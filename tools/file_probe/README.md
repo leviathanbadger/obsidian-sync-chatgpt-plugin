@@ -19,8 +19,8 @@ The expected result is **23 bytes**, with a single LF at the end and SHA-256
 `5a5affc742e590fc714145f9de4094934bd05e80ea6eb79d017de9001d3031df`.
 Run `python -B tools/tunnel_service.py status` with the event relay enabled.
 Look for a fresh discovery receipt with native file input and a subsequent
-`matched synthetic file`. The local diagnostic stores only the last timestamp
-and comparison result and clears on relay attachment. Do not share the file
+`matched synthetic file`. The local diagnostic stores only the last timestamp,
+input mode and comparison result and clears on relay attachment. Do not share the file
 reference or temporary download URL.
 
 If ChatGPT cannot select the generated file, try downloading the test file
@@ -30,6 +30,30 @@ to a discovery problem. `unsupported_download_host` means that the probe
 refused the URL before fetching. Share only the `host_hint` and error
 code if that happens. `download_rejected` means the allowed
 server returned a non-success response. `probe_expired` requires a new build.
+
+## Test an existing Library image with a presigned URL
+
+This route tests an existing synthetic image without generating a new one,
+making a local copy or handing its library ID to the probe. Use a chat with
+access to the original and permission to materialize it. Try this prompt.
+
+> Use the existing synthetic image's Library ID and `prepare_materialize` to
+> obtain a fresh presigned HTTPS download URL. If unavailable, stop and say so.
+> Call `probe_file_transfer` once with only `presigned_url` set to that exact
+> URL. Do not use `file`, download the image locally or re-upload it. Never
+> print the URL or ID. Report only the source, byte count and SHA-256, or the
+> error code and sanitized host hint.
+
+Only `file` is registered in `openai/fileParams`. `presigned_url` is a plain
+string. Pass exactly one argument, omitting the other entirely. The probe
+uses the same download restrictions for both routes. Use the signed link
+immediately and keep it out of messages, command lines, logs and bug reports.
+If the link expires, request a new one. The probe does not refresh it.
+
+Check `python -B tools/tunnel_service.py status` for `presigned_url` in the
+discovery receipt and the new transfer result. Compare the result with the
+original digest when available. A transfer alone does not establish that
+the Library returned the exact requested version.
 
 ## Test generated images
 
