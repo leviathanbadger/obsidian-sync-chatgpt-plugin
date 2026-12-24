@@ -138,7 +138,6 @@ export default class Companion extends Plugin {
       enabled ? this.reader.vault : null,
     );
     this.startApprovals();
-    this.approvals?.open();
   }
   enableSearch(value: boolean) {
     this.options.search = value;

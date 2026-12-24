@@ -37,7 +37,8 @@ the planner available to the private tunnel when deployed.
 1. Save the correct **Server vault name**. Enable **Review edits on this
    computer** in Vault Companion settings. This choice defaults off and is
    stored in local storage for this vault and server name. It is independent
-   of the reader's connection test.
+   of the reader's connection test. Enabling it starts background checks
+   and updates the status bar without opening the review window.
 2. Click **Edits** in the status bar or run **Vault Companion: Review pending
    edits**. The count covers requests awaiting a person and conflicts.
    Automatic submissions that already have approval are excluded. Media

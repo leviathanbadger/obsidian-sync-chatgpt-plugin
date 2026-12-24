@@ -1,3 +1,10 @@
+export class Plugin {}
+export class PluginSettingTab {}
+export class MarkdownView {}
+export const editorInfoField = {};
+export const editorLivePreviewField = {};
+export function setIcon() {}
+export function setTooltip() {}
 export class Modal {
   contentEl = globalThis.fixture.el;
   modalEl = globalThis.fixture.el;

@@ -318,6 +318,41 @@ test("Context requires exact local bytes, valid boundaries, both revisions and a
   assert.equal(await localContext(app, detail), undefined);
 });
 
+test("Enabling review polls quietly until the user clicks Edits", async (t) => {
+  const { Companion, Author } = await load("main", {
+    entryPoints: [],
+    stdin: {
+      contents:
+        'export {default as Companion} from "./src/main"; export {Author} from "./src/approval-client";',
+      resolveDir: process.cwd(),
+    },
+    alias: { obsidian: "./tests/obsidian-stub.mjs" },
+    define: { "process.platform": '"win32"' },
+  });
+  const { tick, text, buttons, author } = await reviewFixture(t);
+  Author.prototype.inspect = author.inspect;
+  const storage = new Map();
+  const plugin = new Companion();
+  plugin.app = {
+    saveLocalStorage: (key, value) => storage.set(key, value),
+    loadLocalStorage: (key) => storage.get(key),
+  };
+  plugin.reader = { vault };
+  plugin.approvalBar = globalThis.fixture.el;
+  for (const rows of [[], [row]]) {
+    Author.prototype.list = async () => rows;
+    plugin.enableApprovals(true);
+    await tick();
+    assert.equal(text.at(-1), "Edits · " + rows.length);
+    assert.equal(plugin.approvals.dialog, undefined);
+    assert.equal(buttons.size, 0);
+    plugin.approvalBar.onclick();
+    await tick();
+    assert.ok(plugin.approvals.dialog);
+    plugin.enableApprovals(false);
+  }
+});
+
 async function reviewFixture(t) {
   const buttons = new Map(),
     text = [],
