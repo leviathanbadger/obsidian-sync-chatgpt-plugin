@@ -65,8 +65,10 @@ The probe receives a file reference through the Gateway with call logging
 disabled. It consumes at most 8 MiB plus one overflow byte, hashes the raw
 bytes, and discards them. No filenames are interpreted, no content is
 rendered, and nothing goes into a vault or analysis service. Only HTTPS
-GETs to `files.oaiusercontent.com`, its `files-REGION` variants or
-`files.openai.com` on a pinned public IPv4 address are accepted. Explicit
+GETs to valid subdomains of `oaiusercontent.com` or to `files.openai.com`
+on a pinned public IPv4 address are accepted. ChatGPT can use dynamically
+named hosts in the [OpenAI file domain](https://help.openai.com/en/articles/9247338-network-recommendations-for-chatgpt-errors-on-web-and-apps).
+The bare domain and lookalike suffixes are refused. Explicit
 port 443 is permitted. TLS validates the selected hostname. Redirects, encoded responses and
 arbitrary origins are refused. A URL query is required but only the file
 host can verify a signature. Treat signed URLs as bearer credentials.

@@ -16,9 +16,7 @@ from urllib.parse import urlsplit
 
 LIMIT = 8 * 1024 * 1024
 HOST = "files.oaiusercontent.com"
-# Only file-serving names. Do not accept arbitrary OpenAI APIs, custom
-# domains, or multi-tenant cloud storage endpoints.
-FILE_HOST = re.compile(r"files(?:-[a-z0-9]{1,32})?\.oaiusercontent\.com")
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 TOOL = {
     "name": "probe_file_transfer",
     "description": (
@@ -62,6 +60,15 @@ class UnknownHost(Refused):
                     break
 
 
+def is_file_host(host):
+    # ChatGPT uses dynamic subdomains. Match a complete DNS suffix and
+    # validate each label before consulting DNS or using it for TLS.
+    if host == "files.openai.com":
+        return True
+    return (len(host) <= 253 and host.endswith(".oaiusercontent.com")
+            and all(DNS_LABEL.fullmatch(label) for label in host.split(".")))
+
+
 def target(file):
     fields = TOOL["inputSchema"]["properties"]["file"]["properties"]
     if (not isinstance(file, dict) or file.keys() - fields.keys()
@@ -81,7 +88,7 @@ def target(file):
     host = parsed.hostname or ""
     if not host or parsed.netloc.lower() not in (host, host + ":443"):
         raise Refused("invalid_authority")
-    if not FILE_HOST.fullmatch(host) and host != "files.openai.com":
+    if not is_file_host(host):
         raise UnknownHost(host)
     if not parsed.path.startswith("/") or parsed.path.startswith("//") or not parsed.query:
         raise Refused("expected_signed_url")
@@ -117,7 +124,7 @@ def receive(response):
 def download(host, path):
     # Pin a public IPv4 address and authenticate the original TLS hostname.
     # Never follow a redirect or pass a proxy, Referer, cookies or auth.
-    addresses = socket.getaddrinfo(host, 443, socket.AF_INET, socket.SOCK_STREAM)
+    addresses = socket.getaddrinfo(host + ".", 443, socket.AF_INET, socket.SOCK_STREAM)
     ip = ipaddress.ip_address(addresses[0][4][0])
     if not ip.is_global or ip.is_multicast:
         raise Refused("unsafe_address")
@@ -148,6 +155,12 @@ def call(params):
         result.update(error=str(error), host_hint=error.hint)
     except Refused as error:
         result["error"] = str(error)
+    except socket.gaierror:
+        result["error"] = "dns_failed"
+    except ssl.SSLError:
+        result["error"] = "tls_failed"
+    except TimeoutError:
+        result["error"] = "download_timeout"
     except Exception:
         # Exceptions may contain the signed URL. Never log or forward them.
         result["error"] = "download_failed"

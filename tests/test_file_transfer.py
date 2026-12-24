@@ -56,7 +56,9 @@ class Transfer(unittest.TestCase):
     def test_native_hosts_and_authority(self):
         for authority, expected in [("FILES.OAIUSERCONTENT.COM:443",probe.HOST),
                                     ("files-us.oaiusercontent.com","files-us.oaiusercontent.com"),
-                                    ("files.openai.com","files.openai.com")]:
+                                    ("files.openai.com","files.openai.com"),
+                                    ("a7-89.oaiusercontent.com","a7-89.oaiusercontent.com"),
+                                    ("a7.files.oaiusercontent.com","a7.files.oaiusercontent.com")]:
             file = dict(FILE, download_url=f"https://{authority}/a?sig=private")
             self.assertEqual(probe.target(file), (expected, "/a?sig=private"))
 
@@ -73,9 +75,27 @@ class Transfer(unittest.TestCase):
             self.assertEqual(reply["structuredContent"]["host_hint"], hint)
             self.assertNotIn("private", json.dumps(reply))
 
+    def test_invalid_labels_and_bare_domain_never_reach_dns(self):
+        for prefix in ("", ".", "bad..", "-bad.", "bad-.", "bad%.", "bad_.",
+                       "a" * 64 + ".", ("a" * 60 + ".") * 4):
+            file = dict(FILE, download_url=f"https://{prefix}oaiusercontent.com/a?sig=private")
+            with patch("socket.getaddrinfo") as dns:
+                reply = probe.call({"arguments": {"file": file}})
+            dns.assert_not_called()
+            self.assertTrue(reply["isError"])
+
+    def test_dynamic_file_host_checks_public_address_before_connecting(self):
+        file = dict(FILE, download_url="https://a7.files.oaiusercontent.com/a?sig=private")
+        with patch("socket.getaddrinfo", return_value=[(0, 0, 0, 0, ("127.0.0.1", 443))]) as dns, \
+                patch("socket.create_connection") as connect:
+            reply = probe.call({"arguments": {"file": file}})
+        self.assertEqual(dns.call_args.args[0], "a7.files.oaiusercontent.com.")
+        self.assertEqual(reply["structuredContent"]["error"], "unsafe_address")
+        connect.assert_not_called()
+
     def test_no_arbitrary_urls(self):
         for url in ["https://files.openai.com@files.oaiusercontent.com/a?b",
-                    "https://files.oaiusercontent.com:/a?b", "https://other.oaiusercontent.com/a?b",
+                    "https://files.oaiusercontent.com:/a?b", "https://otheroaiusercontent.com/a?b",
                     "https://files-us.oaiusercontent.com.evil.example/a?b", "file:///etc/passwd", "https://127.0.0.1/a?b", "https://evil.example/a?b",
                     "https://files.oaiusercontent.com.evil.example/a?b", "https://files.oaiusercontent.com@evil.example/a?b",
                     "http://files.oaiusercontent.com/a?b", "https://files.oaiusercontent.com:444/a?b",
