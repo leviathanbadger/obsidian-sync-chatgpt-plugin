@@ -2,7 +2,7 @@
 //! the search lock. Publish a user edit only after the durable compare-and-set.
 use super::*;
 use crate::comments::{Book, Capabilities, Comment, Edit, MAX_BODY, MAX_PER_NOTE, Options};
-use obsidian_cache::ResultCache;
+use obsidian_cache::{CacheError, ResultCache};
 use std::collections::BTreeMap;
 
 const OFFLINE: &str = "Comment storage unavailable. Check Redis and retry.";
@@ -21,6 +21,22 @@ pub(super) struct Stored {
     persisted: String,
     dirty: bool,
     reload: bool,
+}
+
+impl Stored {
+    fn flushed(&mut self, new: String, result: Result<(), CacheError>) {
+        match result {
+            Ok(()) => {
+                self.persisted = new;
+                self.dirty = false;
+            }
+            // A newer snapshot won the compare-and-set. Reconcile against
+            // that book on the next complete scan, never overwrite it.
+            Err(CacheError::Busy) => self.reload = true,
+            // On transport failure the same write is safe to retry.
+            Err(_) => {}
+        }
+    }
 }
 
 impl Library {
@@ -268,12 +284,14 @@ impl Watcher {
                 serde_json::to_string(&stored.book).unwrap(),
             )
         };
-        if cache.save_comments(name, &old, &new).is_ok() {
-            let mut state = self.state.write().unwrap();
-            let stored = state.comments.books.get_mut(name).unwrap();
-            stored.persisted = new;
-            stored.dirty = false;
-        }
+        let result = cache.save_comments(name, &old, &new);
+        let mut state = self.state.write().unwrap();
+        state
+            .comments
+            .books
+            .get_mut(name)
+            .unwrap()
+            .flushed(new, result);
     }
 
     pub(super) fn edit_comment(
@@ -518,6 +536,24 @@ mod tests {
     use super::*;
     use crate::comments::Record;
     use obsidian_vaults::content_revision;
+
+    #[test]
+    fn reconcile_retries_outages_but_reloads_on_a_superseded_snapshot() {
+        let mut stored = Stored {
+            dirty: true,
+            persisted: "old".into(),
+            ..Default::default()
+        };
+        stored.flushed("new".into(), Err(CacheError::Unavailable));
+        assert!(stored.dirty && !stored.reload);
+        stored.flushed("new".into(), Ok(()));
+        assert_eq!(stored.persisted, "new");
+        assert!(!stored.dirty);
+        stored.dirty = true;
+        stored.flushed("stale".into(), Err(CacheError::Busy));
+        assert!(stored.reload);
+        assert_eq!(stored.persisted, "new");
+    }
 
     fn create(body: &str) -> Edit {
         Edit::Create {
