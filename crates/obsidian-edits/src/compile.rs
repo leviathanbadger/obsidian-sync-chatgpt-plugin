@@ -92,6 +92,15 @@ struct Place {
 impl Request {
     pub fn validate(&self) -> Result<()> {
         let mut ids = BTreeSet::new();
+        if self
+            .client_reference
+            .as_deref()
+            .is_some_and(|value| !valid_id(value))
+        {
+            return Err(
+                "Invalid client_reference. Use 1-80 ASCII letters, digits, dots, underscores or hyphens",
+            );
+        }
         if !valid_id(&self.idempotency_key)
             || !(1..=64).contains(&self.operations.len())
             || self.sources.len() > 8

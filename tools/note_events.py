@@ -10,9 +10,10 @@ import sys
 import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import planner
 from event_store import iso, state
 from event_webhook import callback, CallbackError, post, signing_key
-from event_contracts import CATALOG, GAP, InvalidFilter, filters
+from event_contracts import CATALOG, EDIT, GAP, InvalidFilter, filters
 from event_sources import baseline
 from event_snapshots import SearchOverflow
 from note_changes import ReaderUnavailable
@@ -55,7 +56,7 @@ def catalog():
     with store() as data:
         if data:
             data["discovered"] = True
-            return list(CATALOG.values())
+            return [v for k, v in CATALOG.items() if k != EDIT or planner.feed_enabled()]
     return []
 
 
@@ -90,7 +91,7 @@ def subscribe(params, remove=False):
         ttl = params.get("ttlMs")
         if ttl is not None and (type(ttl) is not int or ttl < 1000):
             raise ValueError
-        # Validate access and baseline on the reader. Never trust a caller-provided
+        # Validate access and baseline on the source. Never trust a caller-provided
         # source cursor. A refresh must not skip edits or discard pending sends.
         lifetime = min(ttl // 1000, LIFETIME) if ttl else LIFETIME
         checkpoint = baseline(name, args, lifetime=lifetime)

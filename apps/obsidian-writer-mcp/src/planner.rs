@@ -125,15 +125,57 @@ impl Config {
     }
 }
 
+// The event relay never needs a credential that authorizes tool calls.
+fn feed_key(key: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let hash = Sha256::new()
+        .chain_update(b"obsidian-edit-feed-v1\0")
+        .chain_update(key)
+        .finalize();
+    let mut hex = String::with_capacity(64);
+    use std::fmt::Write;
+    for byte in hash {
+        write!(&mut hex, "{byte:02x}").unwrap();
+    }
+    hex
+}
+
+async fn edit_changes(
+    axum::extract::State(planner): axum::extract::State<Planner>,
+    axum::Json(query): axum::Json<crate::journal::ChangeQuery>,
+) -> Result<axum::Json<crate::journal::ChangePage>, StatusCode> {
+    let config = planner
+        .0
+        .get(&query.vault)
+        .ok_or(StatusCode::FORBIDDEN)?
+        .clone();
+    tokio::task::spawn_blocking(move || config.change_page(query))
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .map(axum::Json)
+        .map_err(|error| match error {
+            crate::journal::EXPIRED => StatusCode::CONFLICT,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        })
+}
+
 async fn authorize(request: Request<Body>, next: Next) -> Result<Response, StatusCode> {
     let key = tokio::fs::read("/run/planner/token")
         .await
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if key.len() != 64 || !key.iter().all(u8::is_ascii_hexdigit) {
+        return Err(StatusCode::SERVICE_UNAVAILABLE);
+    }
     let authorization = request
         .headers()
         .get("authorization")
         .and_then(|v| v.as_bytes().strip_prefix(b"Bearer "));
-    if key.len() != 64 || !authorization.is_some_and(|v| bool::from(v.ct_eq(&key))) {
+    let expected = if request.uri().path() == "/edit-changes" {
+        feed_key(&key).into_bytes()
+    } else {
+        key
+    };
+    if !authorization.is_some_and(|v| bool::from(v.ct_eq(&expected))) {
         return Err(StatusCode::UNAUTHORIZED);
     }
     // Absorb short bursts (for example four dry runs and a preview) without
@@ -157,12 +199,14 @@ fn http_config() -> StreamableHttpServerConfig {
 
 pub async fn serve() -> obsidian_edits::Result<()> {
     let planner = Planner(Arc::new(Config::planners()?));
+    let feed = axum::routing::post(edit_changes).with_state(planner.clone());
     let http = http_config();
     let _sessions = http.cancellation_token.clone().drop_guard();
     let mcp: StreamableHttpService<Planner, LocalSessionManager> =
         StreamableHttpService::new(move || Ok(planner.clone()), Default::default(), http);
     let app = axum::Router::new()
         .route_service("/mcp", mcp)
+        .route("/edit-changes", feed)
         .route_layer(axum::middleware::from_fn(authorize))
         .route("/livez", axum::routing::get(|| async { StatusCode::OK }));
     let socket = tokio::net::TcpListener::bind("127.0.0.1:8766")

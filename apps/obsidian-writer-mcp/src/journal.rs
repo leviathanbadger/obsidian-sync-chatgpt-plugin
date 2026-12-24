@@ -1,5 +1,8 @@
 //! Persist proposals independently. Only the author can serialize a save and Sync publication.
 mod approval;
+mod changes;
+pub(crate) use changes::EXPIRED;
+pub use changes::{ChangePage, ChangeQuery};
 mod desktop;
 mod frontmatter;
 mod notifications;
@@ -90,6 +93,9 @@ pub struct Receipt {
     #[serde(default)]
     pub conflicts: Vec<Conflict>,
     pub proposal_id: String,
+    /// Untrusted correlation label supplied at preview.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_reference: Option<String>,
     /// Null for queued proposals retained indefinitely.
     pub expires_at_unix: Option<u64>,
     #[serde(default)]
@@ -207,14 +213,13 @@ impl Config {
         self.state.join(format!("request-{key}.json"))
     }
 
-    fn save(&self, record: &Record) -> Result<()> {
+    fn persist(&self, path: PathBuf, bytes: &[u8]) -> Result<()> {
         let mut temp = NamedTempFile::new_in(&self.state).map_err(|_| "Journal unavailable")?;
-        serde_json::to_writer(&mut temp, record).map_err(|_| "Journal unavailable")?;
+        temp.write_all(bytes).map_err(|_| "Journal unavailable")?;
         temp.as_file()
             .sync_all()
             .map_err(|_| "Journal unavailable")?;
-        temp.persist(self.record_path(key(&record.receipt.proposal_id)?))
-            .map_err(|_| "Cannot persist journal")?;
+        temp.persist(path).map_err(|_| "Cannot persist journal")?;
         #[cfg(unix)]
         File::open(&self.state)
             .and_then(|dir| dir.sync_all())
@@ -346,6 +351,7 @@ impl Config {
             return Err("Input identity changed. Rediscover before editing");
         }
         let receipt = Receipt {
+            client_reference: request.client_reference.clone(),
             conflicts: Conflict::skipped(&plan.preview),
             origin,
             superseded_by: None,

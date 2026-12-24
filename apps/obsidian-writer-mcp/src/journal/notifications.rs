@@ -70,6 +70,7 @@ impl Config {
                     tool.name.as_ref(),
                     "get_edit_policy"
                         | "list_edit_queue"
+                        | "list_edit_changes"
                         | "get_note_properties"
                         | "list_blocks"
                         | "preview_edits"

@@ -67,7 +67,7 @@ fn stdio_client_can_queue_but_cannot_approve() {
     call(0, "notifications/initialized", json!({}));
     let tools = call(2, "tools/list", json!({}));
     let list = tools["tools"].as_array().unwrap();
-    assert_eq!(list.len(), 11);
+    assert_eq!(list.len(), 12);
     let queue = call(
         99,
         "tools/call",

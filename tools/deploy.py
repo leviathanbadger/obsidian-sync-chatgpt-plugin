@@ -195,6 +195,7 @@ def configure_access():
     if subprocess.run(["docker", "mcp", "secret", "set", "obsidian-writer-mcp.token"],
                       input=token, capture_output=True).returncode:
         sys.exit("Cannot configure the planner token in Docker Desktop.")
+    return planner.feed_key(token)
 
 
 def volumes_for(name):
@@ -375,8 +376,7 @@ def check_storage(releases):
 
 def deploy_obsidian(release):
     pod = release.pods[READER]
-    if WRITER in release.pods:
-        configure_access()
+    credential = configure_access() if WRITER in release.pods else None
     retired = displaced_readers(pod["volumes"])
     writer = None
     extra = []
@@ -401,7 +401,7 @@ def deploy_obsidian(release):
         manifest = b"\n".join(doc for doc in release.manifest.split(b"\n---\n")
                               if b"/templates/redis.yaml\n" not in doc)
         marker = hashlib.sha256(manifest + writer.encode()).hexdigest()
-    planner.install(marker)
+    planner.install(marker, credential)
 
 
 def deploy_releases(names, *, no_forward=False, standalone=False, check=False, external_secrets=False):

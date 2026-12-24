@@ -2,6 +2,7 @@
 import http.client
 import json
 import event_batch
+import planner
 
 NAME = "note.changed"
 DAILY = "daily_note.changed"
@@ -122,6 +123,30 @@ def read(tool, **arguments):
             raise ReaderUnavailable
         return result["structuredContent"]
     except (OSError, ValueError, http.client.HTTPException, KeyError, TypeError, AttributeError) as error:
+        raise ReaderUnavailable from error
+    finally:
+        conn.close()
+
+
+def edit_page(vault, cursor=None):
+    # Literal loopback target. Never send credentials to a proxy or follow redirects.
+    conn = http.client.HTTPConnection("127.0.0.1", 8766, timeout=10)
+    try:
+        conn.request("POST", "/edit-changes", json.dumps(dict(vault=vault, cursor=cursor, limit=PAGE)),
+                     {"Content-Type": "application/json", "Authorization": "Bearer " + planner.feed_token()})
+        response = conn.getresponse()
+        if response.status == 409:
+            raise ExpiredCursor
+        if response.status != 200:
+            raise ReaderUnavailable
+        data = json.loads(response.read(1024 * 1024))
+        if (data["vault"] != vault or data["baseline"] is not (cursor is None)
+                or not isinstance(data["next_cursor"], str) or not data["next_cursor"]
+                or type(data["has_more"]) is not bool or not isinstance(data["changes"], list)
+                or len(data["changes"]) > PAGE):
+            raise ReaderUnavailable
+        return data
+    except (OSError, ValueError, http.client.HTTPException, KeyError, TypeError) as error:
         raise ReaderUnavailable from error
     finally:
         conn.close()

@@ -294,7 +294,7 @@ fn tunnel_planner_excludes_recovery_and_superseding_tools() {
     cfg.tunnel_session = true;
     assert_eq!(cfg.policy(), policy);
     let tools = cfg.exposed_tools().list_all();
-    assert_eq!(tools.len(), 9);
+    assert_eq!(tools.len(), 10);
     let apply = tools
         .iter()
         .find(|tool| tool.name == "apply_edits")

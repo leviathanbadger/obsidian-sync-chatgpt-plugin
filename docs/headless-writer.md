@@ -3,7 +3,7 @@
 This opt-in pilot uses the official [Headless client](https://obsidian.md/help/sync/headless).
 The HTTP reader can only read notes. Docker MCP Gateway connects separately
 to the authenticated writer planner. The [private tunnel](#tunnel-access)
-exposes nine planner tools for enabled vaults. Only the author can publish.
+exposes ten planner tools for enabled vaults. Only the author can publish.
 Manual approval is the default. Automatic or [conditional](#conditional-approval) mode
 authorizes the author worker to publish submitted batches without a prompt.
 Use a trusted single-operator cluster. Kubernetes exec access to this pod
@@ -203,6 +203,13 @@ pre-provision `<release>-writer-access` with distinct `token` and
 `verification` keys, each 32 random bytes encoded as 64 lowercase hex
 characters. Keep them out of Helm values, environment files and shell history.
 
+When deployed from Windows under the tunnel worker's account, the helper
+also derives a separate read-only credential for `POST /edit-changes` on
+loopback port 8766. It stores only the DPAPI-encrypted derivative beside
+the local planner marker. It cannot authorize `/mcp`. Run the Windows
+deployment helper again after rotating the planner token. Removing the
+writer removes the local feed credential on successful deployment.
+
 For an existing reader-only Toolkit profile, add the server once in Git Bash.
 
 ```bash
@@ -224,7 +231,7 @@ rendered configuration and writer image in the ignored
 `target/tunnel-probe/planner-version`. This triggers discovery reloads.
 Direct Helm upgrades and `--secrets-only` do not update the marker.
 [Refresh ChatGPT discovery](../README.md#adding-obsidian-tools). With event
-diagnostics enabled, check the latest receipt for nine planner tools.
+diagnostics enabled, check the latest receipt for ten planner tools.
 To revoke access, set `writes.enabled: false` and redeploy. Review pending
 work before disabling writes. The persistent queue can resume when writes
 are enabled again.
@@ -237,7 +244,7 @@ for `allow_patches` on the actual vault. A manual rule for `operations: [patch]`
 can require a person while leaving patches available. Prefer semantic edits
 for their conflict checks.
 
-Supply the same `vault` on all nine calls, including lookups by proposal ID.
+Supply the same `vault` on all ten calls, including lookups by proposal ID.
 
 ChatGPT may show an array of `unknown` when each item is a union of
 operation types. The Gateway planner advertises a single object with an
@@ -269,6 +276,16 @@ lists which selectors can use an earlier result in a batch.
    This shared queue has no caller ownership. Cancellation is final and
    retries are safe. Replan with a new key. Approved work cannot be
    cancelled. `approved` still needs the author worker and publication still needs [verification](#verify-and-recover).
+
+### Track a proposal
+
+Use [`edit.status_changed`](note-events.md#watch-edit-proposals) for push
+notifications, or start `list_edit_changes` with just `vault` before
+previewing. Both read the same ordered writer journal. Pass an optional
+`client_reference` to `preview_edits` and reuse it unchanged on retries.
+The receipt, queue and subsequent transitions carry it through reassessment.
+A reference groups work and grants no authority. Use `proposal_id` for
+decisions and `idempotency_key` for replay protection.
 
 ### Concurrent planning and retries
 

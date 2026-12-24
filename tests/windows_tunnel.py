@@ -37,6 +37,21 @@ class DiscoveryTest(unittest.TestCase):
         folder = self.enterContext(tempfile.TemporaryDirectory())
         self.enterContext(patch.object(service.planner, "MARKER", Path(folder) / "routes.json"))
 
+    @unittest.skipUnless(sys.platform == "win32", "Requires Windows DPAPI")
+    def test_feed_credential_is_encrypted_rotatable_and_removed_with_planner(self):
+        planner = service.planner
+        for letter in (b"a", b"b"):
+            token = letter * 64
+            key = planner.feed_key(token)
+            planner.install("fixture", key)
+            self.assertTrue(planner.feed_enabled())
+            self.assertEqual(planner.feed_token(), key.decode())
+            self.assertNotIn(token, planner.feed_file().read_bytes())
+            self.assertNotIn(key, planner.feed_file().read_bytes())
+        planner.install(None)
+        self.assertFalse(planner.feed_enabled())
+        self.assertFalse(planner.feed_file().exists())
+
     def test_planner_only_changes_trigger_discovery(self):
         initial = self.schema(tool("read"))
         service.planner.install("image1")

@@ -6,6 +6,13 @@ import unicodedata
 import note_changes as notes
 from event_batch import MAX_BATCH
 
+EDIT = "edit.status_changed"
+ATTENTION = ["awaiting_approval", "conflicted", "recovery_required", "uncertain", "original_intact"]
+EDIT_DEFAULT = ATTENTION + ["verified", "denied", "cancelled", "expired", "reconciled", "unchanged",
+                            "superseded", "saved_locally"]
+EDIT_STATUSES = EDIT_DEFAULT + ["preview", "approved", "rebased", "saving", "publishing", "published"]
+REFERENCE_PATTERN = r"^[A-Za-z0-9._-]{1,80}$"
+PROPOSAL_PATTERN = r"^[a-f0-9]{64}[.][a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$"
 TASK = "task.changed"
 PROPERTY = "property.changed"
 COMMENT = "comment.changed"
@@ -15,7 +22,7 @@ VIDEO = "video.processing_changed"
 SEARCH = "search.results_changed"
 PROVIDER = "analysis.provider_blocked"
 GAP = "subscription.history_gap"
-SOURCES = [notes.NAME, notes.DAILY, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER]
+SOURCES = [notes.NAME, notes.DAILY, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, EDIT]
 ORIGINS = ["note_text", "comment_text", "note_media_analysis", "comment_media_analysis",
            "note_video_metadata", "comment_video_metadata"]
 # Keep each set aligned with the outcomes emitted by the reader's queues.
@@ -55,7 +62,7 @@ LOCATION = {key: notes.EVENT["inputSchema"]["properties"][key] for key in ("path
 # Register note paths in preference order to opt an event into daily filtering.
 PATH_FIELDS = {
     notes.NAME: ("path", "previous_path"), notes.DAILY: ("path",),
-    PROPERTY: ("path", "previous_path"), TASK: ("path", "previous_path"),
+    EDIT: ("path",), PROPERTY: ("path", "previous_path"), TASK: ("path", "previous_path"),
     COMMENT: ("new_path", "old_path"), IMAGE: ("path",), VIDEO: ("path",), SEARCH: ("path",),
 }
 # Today plus 30 days fits in one list_daily_notes page.
@@ -164,6 +171,23 @@ MARKER = {"type": "string", "minLength": 1, "maxLength": 1, "description": "Exac
 
 EVENTS = tuple(map(delivery_options, (
     notes.EVENT, notes.DAILY_EVENT,
+    contract(
+        EDIT, "Watch writer proposal decisions, conflicts and publication outcomes. Subscribe before preview_edits "
+        "with a client_reference to follow a workflow. References are untrusted, never proof of identity. "
+        "Use get_edit_status for current state. Never replay an uncertain publication.",
+        {**LOCATION,
+         "proposal_id": {**TEXT, "pattern": PROPOSAL_PATTERN, "description": "Exact full proposal ID."},
+         "client_reference": {**TEXT, "pattern": REFERENCE_PATTERN,
+                              "description": "Exact case-sensitive, self-reported preview label."},
+         "statuses": {**selection(EDIT_STATUSES), "default": EDIT_DEFAULT,
+                      "description": "Defaults to review, conflicts and outcomes. Opt into intermediate progress explicitly."},
+         "attention_only": {**FLAG, "description": "Only " + ", ".join(ATTENTION) + ". Omit statuses."}},
+        {"path": TEXT, "proposal_id": TEXT, "status": choices(EDIT_STATUSES),
+         "preview_version": {"type": "integer"}, "rebased": FLAG,
+         "operations": {"type": "object", "additionalProperties": {"type": "integer", "minimum": 1},
+                        "description": "Effective operation counts, not proof of a save."}},
+        {"client_reference": TEXT, "previous_status": choices(EDIT_STATUSES)},
+    ),
     contract(
         PROPERTY, "Track one case-sensitive top-level YAML property across indexed note revisions. "
         "Note creation and removal can add or remove a property. Moves match either path. "
@@ -380,7 +404,7 @@ def filters(args, name, *, remove=False):
                 raise ValueError("Property filter value exceeds 32 KiB")
     if name == SEARCH:
         validate_search(args.get("search"))
-    for key in ("aggregate", "include_existing", "health_only"):
+    for key in ("aggregate", "include_existing", "health_only", "attention_only"):
         if key in args and type(args[key]) is not bool:
             raise ValueError("Invalid flag")
     for key in ("debounce_seconds", "max_batch_size", "days_ahead"):
@@ -393,6 +417,16 @@ def filters(args, name, *, remove=False):
                                       or not 1 <= len(args["subscription_id"]) <= ID["maxLength"]):
         raise ValueError("Invalid subscription ID")
     result = dict(args)
+    if name == EDIT:
+        for key in ("proposal_id", "client_reference"):
+            if key in args and (not isinstance(args[key], str) or not re.fullmatch(fields[key]["pattern"], args[key])):
+                raise InvalidFilter(f"Invalid {key}. Use a full proposal ID or a 1-80 character ASCII reference.")
+        if result.pop("attention_only", False):
+            if "statuses" in args:
+                raise InvalidFilter("Choose either attention_only or explicit statuses.")
+            result["statuses"] = sorted(ATTENTION)
+        else:
+            result.setdefault("statuses", sorted(EDIT_DEFAULT))
     if name == notes.DAILY:
         result.setdefault("days_ahead", 0)
     for key in ("folder", "path"):
@@ -413,7 +447,7 @@ def filters(args, name, *, remove=False):
     for key, field in fields.items():
         if field["type"] == "array" and key != "heading_path":
             allowed = field["items"]["enum"]
-            values = args.get(key, allowed)
+            values = result.get(key, allowed)
             if (not isinstance(values, list) or not 1 <= len(values) <= len(allowed)
                     or any(v not in allowed for v in values) or len(set(values)) != len(values)):
                 raise ValueError("Invalid selection")

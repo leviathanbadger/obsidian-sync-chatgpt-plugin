@@ -1,9 +1,11 @@
 """Poll each vault subscription from its own checkpoint without starting analysis."""
+import re
 import time
 
 from event_paths import filter_paths, validate_daily_scope
 from event_contracts import (
-    DAILY_FIELDS, CATALOG, COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS, TASK,
+    DAILY_FIELDS, CATALOG, EDIT, REFERENCE_PATTERN, PROPOSAL_PATTERN,
+    COMMENT, SYNC, IMAGE, STATES, SEARCH, PROVIDER, GAP, PROPERTY, PROPERTY_KINDS, TASK,
 )
 from event_snapshots import search_baseline, search_changes, provider_baseline, provider_changes
 from event_store import iso
@@ -53,6 +55,8 @@ def sync_changes(sub):
 
 
 def journal_page(name, args, cursor=None):
+    if name == EDIT:
+        return notes.edit_page(args["vault"], cursor)
     if name == PROPERTY:
         selection = {k: args[k] for k in ("property", "from", "to") if k in args}
         return notes.page(args["vault"], cursor, property_filter=selection)
@@ -87,6 +91,9 @@ def baseline(name, args, *, lifetime=0):
 
 
 def matches(name, args, item):
+    if name == EDIT:
+        return (item["status"] in args["statuses"] and all(
+            item.get(key) == args[key] for key in ("client_reference", "proposal_id") if key in args))
     if "comment_id" in args and args["comment_id"] != item.get("comment_id"):
         return False
     if name == TASK:
@@ -128,6 +135,14 @@ def observations(name, args, changes):
             data[key] = value
         if not data.keys() >= set(schema["required"]):
             raise notes.ReaderUnavailable
+        if name == EDIT:
+            counts = data["operations"]
+            if (not re.fullmatch(PROPOSAL_PATTERN, data["proposal_id"])
+                    or "client_reference" in data and not re.fullmatch(REFERENCE_PATTERN, data["client_reference"])
+                    or type(data["rebased"]) is not bool or not isinstance(counts, dict) or len(counts) > 64
+                    or any(not re.fullmatch("[a-z_]{1,48}", op) or type(n) is not int or not 1 <= n <= 256
+                           for op, n in counts.items())):
+                raise notes.ReaderUnavailable
         yield data
 
 

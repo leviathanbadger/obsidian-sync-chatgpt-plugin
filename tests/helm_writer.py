@@ -291,10 +291,24 @@ def main():
         execute("planner", writer, "desktop-review", policy, data="{}", fail=True)
         execute("author", writer, "desktop-review", policy,
                 data='{"vault":"Wrong","action":{"kind":"list"}}', fail=True)
-        preview = call("preview_edits", **request)
+        feed_token = planner.feed_key(b"a"*64).decode()
+
+        def feed(token=feed_token, **kwargs):
+            return post("planner", "http://127.0.0.1:8766/edit-changes",
+                        json.dumps({"vault": "First", **kwargs}),
+                        {"authorization": "Bearer " + token, "content-type": "application/json"})
+
+        assert rpc("tools/list", {}, feed_token)[0] == 401
+        assert feed("wrong")[0] == 401 and feed(vault="Unknown")[0] == 403
+        assert feed(cursor="expired")[0] == 409
+        baseline = call("list_edit_changes")
+        assert baseline["baseline"] and json.loads(feed()[1]) == baseline
+        preview = call("preview_edits", client_reference="workflow-1", **request)
+        assert preview["client_reference"] == "workflow-1"
         assert preview["approval_preview"]["simulation"] and preview["approval_preview"]["would_auto_approve"]
         for tool in page["tools"]:
             if tool["name"] in ("preview_edits", "check_edit_conflicts"):
+                assert "client_reference" in tool["inputSchema"]["properties"]
                 assert "patch" not in json.dumps(tool["inputSchema"])
                 item = tool["inputSchema"]["properties"]["operations"]["items"]
                 assert item["type"] == "object" and "oneOf" not in item
@@ -324,6 +338,12 @@ def main():
         result = response["result"]
         assert result["transfer"]["state"] == "published"
         assert not desktop("list")["result"]["pending"]
+        changes = call("list_edit_changes", cursor=baseline["next_cursor"])
+        assert json.loads(feed(cursor=baseline["next_cursor"])[1]) == changes
+        rows = changes["changes"]
+        assert all(row["proposal_id"] == proposal and row["client_reference"] == "workflow-1" for row in rows)
+        assert [row["status"] for row in rows] == ["preview", "awaiting_approval", "saving", "publishing", "published"]
+        print("Read-only edit feed matches MCP across planner and author transitions.")
         print("Desktop approval rejected stale versions and published the exact reviewed change.")
         assert execute("author", "cat", "/tmp/remote") == "---\nstatus: done\n---\n## Tasks"
         # The simulated puller has a different export. Never infer confirmation.

@@ -40,6 +40,7 @@ pub struct Summary {
     /// Content requires inspection due to a media warning, unavailable check or moderation flag.
     pub media_warning: bool,
     pub proposal_id: String,
+    pub client_reference: Option<String>,
     pub path: String,
     pub status: Status,
     pub queued_at_unix_ms: Option<u64>,
@@ -92,6 +93,7 @@ impl Config {
                 items.push(Summary {
                     media_warning: r.review_warning(),
                     proposal_id: r.proposal_id,
+                    client_reference: r.client_reference,
                     path: record.batch.destination.path,
                     status: r.status,
                     queued_at_unix_ms: r.queued_at_unix_ms,
@@ -244,6 +246,7 @@ impl Config {
     }
 
     pub(super) fn prune_history(&self) -> Result<()> {
+        self.checkpoint_changes()?;
         let cutoff = now()?.saturating_sub(u64::from(self.approval.history_retention_days) * 86400);
         let mut keep = BTreeSet::new();
         let mut expired = Vec::new();

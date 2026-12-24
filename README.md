@@ -9,7 +9,7 @@ See the [implementation roadmap](docs/roadmap.md) for the proposed tool order,
 defaults to [manual approval](docs/headless-writer.md#approval-queue) and
 supports [conditional approvals and moderation](docs/headless-writer.md#conditional-approval)
 as well as [offline fixtures](docs/limited-writes.md#try-the-offline-writer).
-The [private tunnel can expose nine planner tools](docs/headless-writer.md#tunnel-access)
+The [private tunnel can expose ten planner tools](docs/headless-writer.md#tunnel-access)
 for every vault with `writes.enabled: true`.
 The reader indexes local files and can report observations from an independent Sync worker.
 It does not run Sync or modify notes. With Redis, callers can also write
@@ -1871,8 +1871,10 @@ read configured vaults, inspect the Kubernetes resources described above,
 and scale Deployments in `default`, including to zero.
 
 The [writer planner](docs/headless-writer.md#tunnel-access) uses a separate
-authenticated Gateway connection on loopback. The Gateway exposes nine
-planner tools and keeps the Kubernetes allowlist unchanged.
+authenticated Gateway connection on loopback. The Gateway exposes ten
+planner tools and keeps the Kubernetes allowlist unchanged. Track proposal
+outcomes with `list_edit_changes` or subscribe to
+[`edit.status_changed`](docs/note-events.md#watch-edit-proposals).
 With `writes.enabled: true`, every authorized tunnel caller can submit
 proposals for that vault. **Automatic approval permits unattended publication.**
 

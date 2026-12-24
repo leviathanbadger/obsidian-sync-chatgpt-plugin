@@ -9,6 +9,8 @@ MAX_BYTES = 32 * 1024
 
 
 def action(row):
+    if "proposal_id" in row:
+        return "edit " + row["status"].replace("_", " ")
     if "health_changes" in row:
         return ", ".join(label.replace("_", " ") for label in row["health_changes"]) + f" ({row['state']})"
     if "previous_state" in row:

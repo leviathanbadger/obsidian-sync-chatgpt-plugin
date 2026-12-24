@@ -115,6 +115,17 @@ impl Config {
             return Ok(receipt);
         };
         let id = &receipt.proposal_id;
+        if !self.publication_active(id)? {
+            return Ok(self.lookup(id)?.receipt);
+        }
+        if receipt.status == Status::RecoveryRequired {
+            receipt.status = Status::Saving;
+        }
+        receipt.transfer = Some(Transfer::Publishing { since });
+        Ok(receipt)
+    }
+
+    pub(super) fn publication_active(&self, id: &str) -> Result<bool> {
         let dir = obsidian_fs::open_root(&self.state).map_err(|_| "Private state unavailable")?;
         let active = match obsidian_fs::open_file(&dir, &publication_lock(id)?) {
             Ok((file, _)) => match file.into_std().try_lock_shared() {
@@ -125,16 +136,7 @@ impl Config {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
             Err(_) => return Err("Cannot inspect publication guard"),
         };
-        if !active {
-            // The author may have recorded success and released the guard
-            // between reading the receipt and checking the lock.
-            return Ok(self.lookup(id)?.receipt);
-        }
-        if receipt.status == Status::RecoveryRequired {
-            receipt.status = Status::Saving;
-        }
-        receipt.transfer = Some(Transfer::Publishing { since });
-        Ok(receipt)
+        Ok(active)
     }
 
     // Wait outside the writer lock. This loop only observes published

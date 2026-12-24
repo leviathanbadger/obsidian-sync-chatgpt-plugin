@@ -179,7 +179,7 @@ and credentials and plugin code outside the reader.
 
 The `obsidian-writer-mcp` Deployment serves authenticated HTTP to Docker
 Gateway. Direct operator access over stdio remains available through
-Kubernetes exec. The [Gateway planner](headless-writer.md#tunnel-access) offers nine
+Kubernetes exec. The [Gateway planner](headless-writer.md#tunnel-access) offers ten
 tools per enabled vault. Use `list_edit_blocks` there for writer discovery.
 The dedicated author owns the isolated writable replica, serializes Sync
 and edits, and defaults to human approval of the planned operations. Never grant

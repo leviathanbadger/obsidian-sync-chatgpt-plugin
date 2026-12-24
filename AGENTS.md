@@ -23,7 +23,7 @@ planned work. Keep working changes in focused local commits.
   resolved path and contents with `read_file` when testing changes.
 - The Windows port-forward exposes `127.0.0.1:8765/mcp` without HTTP auth.
   Keep both ends on loopback. The [Gateway](tools/toolkit_gateway.py) exposes
-  reader tools, an explicit Kubernetes allowlist and nine planner tools on
+  reader tools, an explicit Kubernetes allowlist and ten planner tools on
   authenticated loopback port 8766 when writes are enabled. Keep approval
   and publication private to the [author](docs/headless-writer.md). The
   signed verification API on 9092 is internal. A tool annotation alone

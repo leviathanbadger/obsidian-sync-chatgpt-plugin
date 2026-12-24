@@ -5,7 +5,7 @@ edition.workspace = true
 publish.workspace = true
 
 [dependencies]
-axum.workspace = true
+axum = { workspace = true, features = ["json"] }
 subtle = "2.6"
 media-client.workspace = true
 obsidian-images.workspace = true
@@ -13,6 +13,7 @@ obsidian-review.workspace = true
 obsidian-raster.workspace = true
 base64.workspace = true
 sha2.workspace = true
+jiff.workspace = true
 cap-std.workspace = true
 cap-fs-ext.workspace = true
 obsidian-edits.workspace = true

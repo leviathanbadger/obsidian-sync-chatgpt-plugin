@@ -12,7 +12,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "tools"), str(ROOT / "tests")]
-from event_contracts import PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
+from event_contracts import EDIT, PROPERTY, TASK, COMMENT, SYNC, IMAGE, VIDEO, SEARCH, PROVIDER, GAP, EVENTS, COMMENT_KINDS
 import event_delivery as worker
 import event_paths
 import event_probe
@@ -172,7 +172,10 @@ class Lifecycle(Fixture):
         worker.tick()
 
     def test_catalog_and_disabled_state(self):
-        self.assertEqual(self.rpc("list")["events"], list(EVENTS))
+        with patch.object(notes.planner, "feed_enabled", return_value=True):
+            self.assertEqual(self.rpc("list")["events"], list(EVENTS))
+        with patch.object(notes.planner, "feed_enabled", return_value=False):
+            self.assertNotIn(EDIT, [e["name"] for e in self.rpc("list")["events"]])
         result = {"result": {"tools": []}}
         relay.augment("tools/list", result)
         self.assertEqual(result["result"]["tools"], [])
@@ -212,7 +215,7 @@ class Lifecycle(Fixture):
         describe = gateway_schema.describe
         self.assertIn("matching reader schemas 1/1", describe(receipt, {"read": tool}))
         combined = dict(receipt, schemas={**receipt["schemas"], "apply_edits": "digest"})
-        self.assertIn("planner tools advertised: 1/9", describe(combined, {"read": tool}))
+        self.assertIn("planner tools advertised: 1/10", describe(combined, {"read": tool}))
         diff = describe(receipt, {"read": dict(tool, inputSchema={}), "new": dict(name="new")})
         self.assertIn("Missing from Gateway: new", diff)
         self.assertIn("Different on Gateway: read", diff)
@@ -551,6 +554,71 @@ class Lifecycle(Fixture):
         self.assertEqual(data["delta"]["tasks"], 2)
         self.assertEqual(data["change_count"], 2)
         self.assertIn("tasks +2", data["summary"])
+
+    def test_edit_reference_daily_outcomes_and_gap(self):
+        proposal = "a"*64 + ".12345678-1234-1234-1234-123456789abc"
+        stamp = event_store.iso(datetime(2026, 3, 1, 12).timestamp())
+        row = dict(path="Journal/2026-03-02.md", observed_at=stamp, client_reference="Batch-1",
+                   proposal_id=proposal, preview_version=1, rebased=False, operations={"copy_task": 2},
+                   status="verified", previous_status="published", idempotency_key="private", preview="private")
+        changes = [dict(row, status=s) for s in ("preview", "awaiting_approval", "saving", "publishing", "published")]
+        changes.extend([dict(row, client_reference="batch-1"), dict(row, path="Other.md"), row])
+        with patch.object(notes, "edit_page", side_effect=[
+                dict(next_cursor="start"), dict(next_cursor="end", changes=changes, has_more=False),
+                notes.ExpiredCursor(), dict(next_cursor="fresh")]):
+            self.rpc(name=EDIT, client_reference="Batch-1", days_ahead=1, aggregate=True, debounce_seconds=0)
+            self.rpc(name=GAP, source_events=[EDIT])
+            self.tick()
+            self.send.assert_called_once()
+            message = self.send.call_args.args[1]
+            self.assertNotIn("private", json.dumps(message))
+            data = message["data"]
+            self.assertIn("edit verified", data["summary"])
+            self.assertEqual([(c["status"], c["days_ahead"]) for c in data["changes"]],
+                             [("awaiting_approval", 1), ("verified", 1)])
+            self.assertEqual(data["operations"], {"copy_task": 2})
+            self.tick()
+            self.assertEqual(self.send.call_args.args[1]["data"]["source_event"], EDIT)
+            self.assertEqual(self.send.call_args.args[1]["data"]["reason"], "cursor_expired")
+
+    def test_edit_transport_uses_only_the_read_only_route(self):
+        with patch.object(notes.planner, "feed_token", return_value="fixture"), \
+                patch.object(notes.http.client, "HTTPConnection") as connection:
+            client = connection.return_value
+            response = client.getresponse.return_value
+            response.status = 200
+            response.read.return_value = json.dumps(dict(vault="Example", baseline=True,
+                                                         next_cursor="a", has_more=False, changes=[]))
+            self.assertEqual(notes.edit_page("Example")["next_cursor"], "a")
+            connection.assert_called_once_with("127.0.0.1", 8766, timeout=10)
+            method, route, body, headers = client.request.call_args.args
+            self.assertEqual((method, route), ("POST", "/edit-changes"))
+            self.assertEqual(headers["Authorization"], "Bearer fixture")
+            self.assertNotIn("fixture", body)
+            for code, error in [(409, notes.ExpiredCursor), (401, notes.ReaderUnavailable),
+                                (302, notes.ReaderUnavailable), (503, notes.ReaderUnavailable)]:
+                response.status = code
+                with self.assertRaises(error):
+                    notes.edit_page("Example", "a")
+            self.assertEqual(client.close.call_count, 5)
+
+    def test_edit_attention_and_scope(self):
+        proposal = "a"*64 + ".12345678-1234-1234-1234-123456789abc"
+        for args in [dict(attention_only=1), dict(attention_only=True, statuses=["verified"]),
+                     dict(client_reference="bad ref"), dict(client_reference="a"*81),
+                     dict(proposal_id="x"), dict(statuses=["missing"])]:
+            with self.assertRaises(ValueError):
+                events.filters({"vault": "Example", **args}, EDIT)
+        row = dict(path="Plans/Sub/Plan.md", observed_at="2026-03-02T12:00:00Z", proposal_id=proposal,
+                   preview_version=2, rebased=True, operations={}, status="uncertain")
+        changes = [dict(row, status="verified"), dict(row, path="Plans2/X.md"),
+                   dict(row, proposal_id=proposal.replace("a", "b")), row]
+        with patch.object(notes, "edit_page", side_effect=[
+                dict(next_cursor="a"), dict(next_cursor="b", changes=changes, has_more=False)]):
+            self.rpc(name=EDIT, folder="Plans", proposal_id=proposal, attention_only=True)
+            self.tick()
+            self.send.assert_called_once()
+            self.assertEqual(self.send.call_args.args[1]["data"]["status"], "uncertain")
 
     def test_daily_nested_tasks_keep_ordered_headings_and_omit_text(self):
         selector = dict(heading_path=["Tasks", "Home"], include_subheadings=False)

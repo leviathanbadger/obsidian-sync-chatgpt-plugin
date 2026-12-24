@@ -11,6 +11,11 @@ pub struct Request {
     /// Reuse only for retries of exactly the same request. Keys, operation IDs and source aliases
     /// use 1-80 ASCII letters, digits, dots, underscores or hyphens.
     pub idempotency_key: String,
+    /// Optional self-reported correlation label for edit.status_changed and list_edit_changes.
+    /// 1-80 ASCII letters, digits, dots, underscores or hyphens. Public to vault clients.
+    /// Never put secrets here. This grants no permissions and need not be unique.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_reference: Option<String>,
     #[serde(default)]
     pub failure_policy: Policy,
     /// rebase_safe (default) checks a saved writer block snapshot at preview.

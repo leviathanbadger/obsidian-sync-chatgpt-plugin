@@ -78,6 +78,7 @@ impl Config {
             operations: vec![],
         };
         let receipt = Receipt {
+            client_reference: saved.receipt.client_reference,
             sync_observation: None,
             transfer: None,
             superseded_by: None,

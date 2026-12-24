@@ -39,7 +39,7 @@ the `kinds` filter. This event accepts no fixed date, folder or path.
 ### Limit other events to daily notes
 
 The same top-level `days_ahead` argument works on `note.changed`, `task.changed`, `property.changed`,
-`comment.changed`, `image.processing_changed`, `video.processing_changed`
+`comment.changed`, `edit.status_changed`, `image.processing_changed`, `video.processing_changed`
 and `search.results_changed`. On these events, omit it for unrestricted
 dates or set it to 0 for today only. For example, to follow new and edited
 comments on today's and tomorrow's notes, subscribe to `comment.changed` with
@@ -132,6 +132,55 @@ Paths and revision hashes may reveal private information. The relay omits
 note text, titles, task lists, comments and media. Treat filenames as
 untrusted. Check the current revision when reading a note after delivery.
 If a note has since moved or disappeared, the old path may be unavailable.
+
+## Watch edit proposals
+
+Use `edit.status_changed` in a [writer-enabled vault](headless-writer.md#tunnel-access).
+To follow a batch before you know its proposal ID, subscribe first with
+
+```json
+{"vault":"Example","client_reference":"planning-42","aggregate":true,"debounce_seconds":5}
+```
+
+Then put `"client_reference":"planning-42"` at the top level of
+`preview_edits`. References use 1-80 ASCII letters, digits, dots, underscores
+or hyphens. They are optional, exact, case-sensitive and visible to other
+clients. Anyone can reuse a label. Keep secrets out of it. A retry must
+retain the same label and idempotency key. Each proposal still has its
+own ID. Always check `get_edit_status` before acting on a notification.
+
+- Filter one proposal by `proposal_id`. Further narrow the destination by
+  exact `path` or recursive `folder` and optionally `days_ahead`. Filters
+  combine with AND. Source notes never match the destination filter.
+- With no `statuses`, expect `awaiting_approval`, `conflicted`, `denied`,
+  `cancelled`, `expired`, `superseded`, `unchanged`, `verified`, `reconciled`,
+  `original_intact`, `saved_locally`, `uncertain` and `recovery_required`.
+- `attention_only: true` selects `awaiting_approval`, `conflicted`,
+  `uncertain`, `recovery_required` and `original_intact`. Alternatively use
+  an explicit `statuses` array. It replaces the defaults and can include
+  `preview`, `approved`, `rebased`, `saving`, `publishing` and `published`.
+  A rebase can be followed by a new review decision at the same preview version.
+- `publishing` indicates an active upload. `published` awaits independent
+  verification. `verified` confirms the pulled bytes. Stop on `uncertain`
+  or `recovery_required` and seek operator help. Never retry an upload.
+
+Notifications identify the destination, proposal, optional label, current
+and previous status when known, preview version, rebase flag, observation
+time and effective operation counts. Counts describe the plan. They do
+not prove a write occurred. The event omits diffs, source paths, review
+text, idempotency keys and note contents. A proposal can change state
+without a Markdown change, and edits outside this writer produce only
+reader events.
+
+For polling, call `list_edit_changes` with `vault` alone to get an empty
+baseline. Pass `next_cursor` as `cursor` and drain while `has_more` is true.
+Pages are oldest first, with `limit` 1-100 (default 50). The writer retains
+1,024 transitions per vault on its private author volume across restarts.
+History begins with the upgrade. No older events are synthesized. A policy
+change resets the feed so previous grants cannot leak paths. After an
+invalid or expired cursor, take a fresh baseline, reconcile `list_edit_queue`
+and known proposal IDs via `get_edit_status`, then resume from that baseline.
+The relay also signals `subscription.history_gap` for expired edit cursors.
 
 ## Watch task changes
 

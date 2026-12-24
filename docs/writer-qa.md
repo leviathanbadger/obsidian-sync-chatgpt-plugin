@@ -25,12 +25,17 @@ work around a tool limitation. These edits can sync to my real devices.
 
 ## First check what ChatGPT can see
 
-1. Look for these **nine writer tools**. Report any missing tools or
+1. Look for these **ten writer tools**. Report any missing tools or
    parameters exactly as you see them. If the writer is missing, continue
    with reader checks and ask me to refresh the plugin.
    - `get_edit_policy`, `list_edit_blocks`, `get_note_properties`
    - `check_edit_conflicts`, `preview_edits`, `apply_edits`
-   - `list_edit_queue`, `get_edit_status`, `cancel_edits`
+   - `list_edit_queue`, `list_edit_changes`, `get_edit_status`, `cancel_edits`
+   Before your first preview, call `list_edit_changes` with just the vault.
+   Save its `next_cursor`. Assign a fresh `client_reference` to a batch,
+   keep it unchanged on retries, and compare subsequent feed pages with
+   `get_edit_status`. Check ordering, duplicate transitions and whether
+   the reference survives review. Report any leaked diff or source text.
 2. Inspect the schemas of both batch tools before using the hints below.
    Can you see the fields inside `destination`, the values of `sources`, the
    `operations[].op` choices and their selector fields? Can you find a

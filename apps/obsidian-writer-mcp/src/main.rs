@@ -10,7 +10,7 @@ mod tests;
 mod workspace;
 use access::{PolicyQuery, PolicyReport};
 use discovery::{Properties, ReadProperties};
-use journal::{Conflict, QueuePage, QueueQuery, Receipt};
+use journal::{ChangePage, ChangeQuery, Conflict, QueuePage, QueueQuery, Receipt};
 use obsidian_edits::{Batch, request::Request};
 use obsidian_markdown::catalog::{BlockPage, ListBlocks};
 use rmcp::{
@@ -46,6 +46,17 @@ struct ConflictReport {
 
 #[tool_router]
 impl Config {
+    #[tool(
+        description = "Track proposal and publication transitions in one writer vault. Omit cursor for a baseline with no history, then pass next_cursor until has_more is false. Persist the last cursor. If expired, reconcile list_edit_queue and known IDs with get_edit_status and start a new baseline. Self-reported client_reference is for correlation only. Historical changes are not authorization to retry a save.",
+        annotations(read_only_hint = true, open_world_hint = false)
+    )]
+    fn list_edit_changes(
+        &self,
+        Parameters(query): Parameters<ChangeQuery>,
+    ) -> std::result::Result<Json<ChangePage>, rmcp::ErrorData> {
+        self.change_page(query).map(Json).map_err(Conflict::error)
+    }
+
     #[tool(
         description = "List pending, approved and conflicted edit proposals in submission order. Check get_edit_status for the latest diff and its preview_version. Conflicts require a new preview or operator dismissal.",
         annotations(read_only_hint = true, open_world_hint = false)
